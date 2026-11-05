@@ -574,3 +574,74 @@ def export_analysis(
         media_type="text/csv; charset=utf-8",
         headers={"Content-Disposition": f'attachment; filename="analysis-{safe_job_id}.csv"'},
     )
+
+
+@router.get("/{job_id}/fairness")
+async def get_fairness_audit(
+    job_id: str,
+    sensitive_feature: str = Query(..., description="Column name of sensitive/protected attribute"),
+    privileged_group: str | None = Query(None, description="Privileged group value (optional)"),
+    positive_label: str | None = Query(None, description="Positive outcome class label (optional)"),
+    db: Session = Depends(get_db),
+):
+    """Returns algorithmic fairness, disparate impact, and demographic parity diagnostics.
+
+    Evaluates demographic parity difference, disparate impact ratio (80% rule),
+    equal opportunity difference, and group-wise metrics across sensitive features.
+    """
+    _verify_job_completed(job_id, db)
+
+    analysis_type = get_analysis_type(job_id, db)
+    if analysis_type != "classification":
+        raise HTTPException(
+            status_code=400,
+            detail="Fairness audit is currently supported for tabular classification models.",
+        )
+
+    import hashlib
+
+    key_raw = f"{sensitive_feature}:{privileged_group or 'auto'}:{positive_label or 'default'}"
+    key_hash = hashlib.sha256(key_raw.encode("utf-8")).hexdigest()[:16]
+    was_cached = _service.cache.get_cached(job_id, f"fairness_{key_hash}", db) is not None
+
+    try:
+        result = await _service.compute_fairness_audit_async(
+            job_id, sensitive_feature, privileged_group, db, positive_label=positive_label
+        )
+    except FileNotFoundError as exc:
+        raise HTTPException(
+            status_code=404,
+            detail="Model file not found. Training may not be completed yet.",
+        ) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except Exception as exc:
+        logger.exception("Fairness audit failed for job %s", job_id)
+        raise HTTPException(status_code=500, detail="Fairness audit computation failed") from exc
+
+    return JSONResponse(status_code=200, content={**result, "cached": was_cached})
+
+
+@router.get("/{job_id}/layer-diagnostics")
+async def get_layer_diagnostics(
+    job_id: str,
+    db: Session = Depends(get_db),
+):
+    """Returns layer-wise weight distribution, health status, and dead weight sparsity diagnostics."""
+    _verify_job_completed(job_id, db)
+
+    was_cached = _service.cache.get_cached(job_id, "layer_diagnostics", db) is not None
+    try:
+        result = await _service.compute_layer_diagnostics_async(job_id, db)
+    except FileNotFoundError as exc:
+        raise HTTPException(
+            status_code=404,
+            detail="Model file not found. Training may not be completed yet.",
+        ) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except Exception as exc:
+        logger.exception("Layer diagnostics failed for job %s", job_id)
+        raise HTTPException(status_code=500, detail="Layer diagnostics computation failed") from exc
+
+    return JSONResponse(status_code=200, content={**result, "cached": was_cached})

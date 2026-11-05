@@ -334,12 +334,13 @@ def _build_training_callbacks(
 
     Without a job_id (legacy/direct calls) we keep the text-based
     ``CustomProgressBar``. With a job_id we use the persistent ``MetricsCallback``
-    (DB + room-scoped Socket.IO) plus ``CancellationCheckCallback``, along with
-    optional adaptive training callbacks (EarlyStopping, ReduceLROnPlateau).
+    (DB + room-scoped Socket.IO), ``CancellationCheckCallback``, and optional
+    adaptive training callbacks (EarlyStopping, BestModelCheckpoint, ReduceLROnPlateau).
     """
     if job_id is None:
         return [CustomProgressBar()]
 
+    from app.callbacks.checkpoint_callback import BestModelCheckpointCallback
     from app.callbacks.early_stopping import (
         EarlyStoppingNotificationCallback,
     )
@@ -376,6 +377,21 @@ def _build_training_callbacks(
                 min_delta=min_delta,
                 restore_best_weights=restore_best_weights,
                 verbose=0,
+            )
+        )
+
+    if hyperparams.get("restore_best_weights"):
+        raw_ckpt_delta = hyperparams.get("checkpoint_min_delta")
+        ckpt_min_delta = float(raw_ckpt_delta) if raw_ckpt_delta is not None else 1e-4
+        callbacks.append(
+            BestModelCheckpointCallback(
+                job_id,
+                make_session,
+                monitor=hyperparams.get("checkpoint_monitor") or monitor_metric,
+                mode=hyperparams.get("checkpoint_mode") or "auto",
+                min_delta=ckpt_min_delta,
+                sio=sio,
+                loop=loop,
             )
         )
 

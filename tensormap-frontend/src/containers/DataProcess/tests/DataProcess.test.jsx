@@ -43,6 +43,12 @@ vi.mock("../../../components/Process/DatasetDriftPanel", () => ({
   default: ({ fileId }) => <div data-testid="dataset-drift-panel">Dataset Drift: {fileId}</div>,
 }));
 
+vi.mock("../../../components/Process/VIFMulticollinearityPanel", () => ({
+  default: ({ fileId }) => (
+    <div data-testid="vif-multicollinearity-panel">VIF Multicollinearity: {fileId}</div>
+  ),
+}));
+
 const CSV_FILE = {
   file_id: "csv-1",
   file_name: "iris.csv",
@@ -100,6 +106,7 @@ describe("DataProcess Container", () => {
       expect(screen.getByTestId("column-stats-panel")).toBeTruthy();
       expect(screen.getByTestId("feature-distribution-panel")).toBeTruthy();
       expect(screen.getByTestId("correlation-heatmap")).toBeTruthy();
+      expect(screen.getByTestId("vif-multicollinearity-panel")).toBeTruthy();
     });
 
     expect(screen.getByText("Display Dataset: csv-1")).toBeTruthy();

@@ -125,6 +125,11 @@ def test_training_config_endpoint_rejects_unknown_loss(client):
 def _db_returning(model: ModelBasic) -> MagicMock:
     db = MagicMock()
     db.exec.return_value.first.return_value = model
+    fake_file = MagicMock()
+    fake_file.file_type = "csv"
+    fake_file.columns = ["label", "feature1"]
+    fake_file.project_id = None
+    db.get.return_value = fake_file
     return db
 
 
@@ -180,6 +185,8 @@ class TestUpdateTrainingConfigServiceLoss:
     def test_defaults_from_problem_type_when_loss_omitted(self, problem_type, expected):
         model = ModelBasic(model_name="my_model")
         db = _db_returning(model)
+        if problem_type == ProblemType.IMAGE_CLASSIFICATION:
+            db.get.return_value.file_type = "zip"
 
         _, status = update_training_config_service(
             db, "my_model", _training_config(problem_type_id=problem_type, loss=None)
@@ -321,6 +328,25 @@ class TestTrainingConfigOptimizerMetricValidation:
         assert body["success"] is False
         assert "Tabular models require a CSV dataset" in body["message"]
 
+    def test_service_rejects_missing_file_type(self):
+        model = ModelBasic(model_name="my_model")
+        db = _db_returning(model)
+        fake_file = MagicMock()
+        fake_file.file_type = None
+        fake_file.project_id = None
+        db.get.return_value = fake_file
+
+        body, status = update_training_config_service(
+            db,
+            "my_model",
+            _training_config(
+                problem_type_id=ProblemType.CLASSIFICATION,
+            ),
+        )
+        assert status == 400
+        assert body["success"] is False
+        assert "invalid or missing file type" in body["message"]
+
     @pytest.mark.parametrize("bad_target", [None, "", "   "])
     def test_service_rejects_missing_or_blank_target_for_tabular(self, bad_target):
         model = ModelBasic(model_name="my_model")
@@ -341,6 +367,27 @@ class TestTrainingConfigOptimizerMetricValidation:
         assert status == 400
         assert body["success"] is False
         assert "Target field is required for tabular datasets" in body["message"]
+
+    def test_service_allows_saving_when_columns_metadata_is_none(self):
+        model = ModelBasic(model_name="my_model")
+        db = _db_returning(model)
+        fake_file = MagicMock()
+        fake_file.file_type = "csv"
+        fake_file.columns = None
+        fake_file.project_id = None
+        db.get.return_value = fake_file
+
+        body, status = update_training_config_service(
+            db,
+            "my_model",
+            _training_config(
+                problem_type_id=ProblemType.CLASSIFICATION,
+                target_field="label",
+            ),
+        )
+        assert status == 200
+        assert body["success"] is True
+        assert model.target_field == "label"
 
     def test_service_rejects_target_field_not_in_dataset_columns(self):
         model = ModelBasic(model_name="my_model")
@@ -363,8 +410,67 @@ class TestTrainingConfigOptimizerMetricValidation:
         assert body["success"] is False
         assert "Target field 'nonexistent_column' not found in dataset columns" in body["message"]
 
-    @pytest.mark.parametrize("bad_split", [0, -10, 100, 150])
-    def test_service_rejects_out_of_bounds_training_split(self, bad_split):
+    def test_service_rejects_mismatched_whitespace_in_target_field(self):
+        model = ModelBasic(model_name="my_model")
+        db = _db_returning(model)
+        fake_file = MagicMock()
+        fake_file.file_type = "csv"
+        fake_file.columns = ["feature1", "feature2", "  label  "]
+        fake_file.project_id = None
+        db.get.return_value = fake_file
+
+        body, status = update_training_config_service(
+            db,
+            "my_model",
+            _training_config(
+                problem_type_id=ProblemType.CLASSIFICATION,
+                target_field="label",
+            ),
+        )
+        assert status == 400
+        assert body["success"] is False
+        assert "Target field 'label' not found in dataset columns" in body["message"]
+
+    def test_service_allows_saving_when_columns_metadata_empty(self):
+        model = ModelBasic(model_name="my_model")
+        db = _db_returning(model)
+        fake_file = MagicMock()
+        fake_file.file_type = "csv"
+        fake_file.columns = []
+        fake_file.project_id = None
+        db.get.return_value = fake_file
+
+        body, status = update_training_config_service(
+            db,
+            "my_model",
+            _training_config(
+                problem_type_id=ProblemType.CLASSIFICATION,
+                target_field="label",
+                batch_size=None,
+            ),
+        )
+        assert status == 200
+        assert body["success"] is True
+        assert model.target_field == "label"
+        assert model.batch_size == 32
+
+    @pytest.mark.parametrize(
+        ("bad_split", "expected_msg"),
+        [
+            (0, "training_split must be between 0 and 100"),
+            (-10, "training_split must be between 0 and 100"),
+            (100, "training_split must be between 0 and 100"),
+            (150, "training_split must be between 0 and 100"),
+            ("abc", "training_split must be a number"),
+            ("nan", "training_split must be between 0 and 100"),
+            ("inf", "training_split must be between 0 and 100"),
+            ("-inf", "training_split must be between 0 and 100"),
+            (True, "Training split is required and must be a valid number"),
+            (False, "Training split is required and must be a valid number"),
+            (None, "Training split is required and must be a valid number"),
+        ],
+    )
+    def test_service_rejects_invalid_training_split(self, bad_split, expected_msg):
         model = ModelBasic(model_name="my_model")
         db = _db_returning(model)
         fake_file = MagicMock()
@@ -382,10 +488,22 @@ class TestTrainingConfigOptimizerMetricValidation:
         )
         assert status == 400
         assert body["success"] is False
-        assert "training_split must be between 0 and 100" in body["message"]
+        assert expected_msg in body["message"]
 
-    @pytest.mark.parametrize("bad_epochs", [0, -1])
-    def test_service_rejects_invalid_epochs(self, bad_epochs):
+    @pytest.mark.parametrize(
+        ("bad_epochs", "expected_msg"),
+        [
+            (0, "epochs must be a positive integer"),
+            (-1, "epochs must be a positive integer"),
+            ("abc", "epochs must be an integer"),
+            (3.7, "epochs must be an integer"),
+            ("3.7", "epochs must be an integer"),
+            (True, "epochs must be a positive integer"),
+            (False, "epochs must be a positive integer"),
+            (None, "epochs is required"),
+        ],
+    )
+    def test_service_rejects_invalid_epochs(self, bad_epochs, expected_msg):
         model = ModelBasic(model_name="my_model")
         db = _db_returning(model)
         fake_file = MagicMock()
@@ -403,10 +521,21 @@ class TestTrainingConfigOptimizerMetricValidation:
         )
         assert status == 400
         assert body["success"] is False
-        assert "epochs must be a positive integer" in body["message"]
+        assert expected_msg in body["message"]
 
-    @pytest.mark.parametrize("bad_batch_size", [0, -1])
-    def test_service_rejects_invalid_batch_size(self, bad_batch_size):
+    @pytest.mark.parametrize(
+        ("bad_batch_size", "expected_msg"),
+        [
+            (0, "batch_size must be a positive integer"),
+            (-1, "batch_size must be a positive integer"),
+            ("abc", "batch_size must be an integer"),
+            (32.5, "batch_size must be an integer"),
+            ("32.5", "batch_size must be an integer"),
+            (True, "batch_size must be a positive integer"),
+            (False, "batch_size must be a positive integer"),
+        ],
+    )
+    def test_service_rejects_invalid_batch_size(self, bad_batch_size, expected_msg):
         model = ModelBasic(model_name="my_model")
         db = _db_returning(model)
         fake_file = MagicMock()
@@ -424,7 +553,7 @@ class TestTrainingConfigOptimizerMetricValidation:
         )
         assert status == 400
         assert body["success"] is False
-        assert "batch_size must be a positive integer" in body["message"]
+        assert expected_msg in body["message"]
 
     def test_service_accepts_valid_image_classification_config(self):
         model = ModelBasic(model_name="my_model")
@@ -440,7 +569,7 @@ class TestTrainingConfigOptimizerMetricValidation:
             _training_config(
                 problem_type_id=ProblemType.IMAGE_CLASSIFICATION,
                 loss=LossFunction.SPARSE_CATEGORICAL_CROSSENTROPY,
-                target_field=None,
+                target_field="unexpected_field",
             ),
         )
         assert status == 200

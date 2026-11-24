@@ -300,6 +300,16 @@ export default function AnalysisDashboard({ jobId }: AnalysisDashboardProps) {
 
           {/* Neural Network Layer Health & Weight Diagnostics */}
           <LayerHealthPanel jobId={jobId} />
+
+          {/* ROC & Precision-Recall Diagnostic Curves */}
+          <RocPrCurvePanel
+            data={rocData}
+            isLoading={isLoadingRoc}
+            error={rocError}
+          />
+
+          {/* Probability Calibration & Reliability Analysis */}
+          <CalibrationCurvePanel jobId={jobId} />
         </>
       )}
 

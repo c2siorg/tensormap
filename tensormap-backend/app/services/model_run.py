@@ -333,13 +333,15 @@ def _build_training_callbacks(
 
     Without a job_id (legacy/direct calls) we keep the text-based
     ``CustomProgressBar``. With a job_id we use the persistent ``MetricsCallback``
-    (DB + room-scoped Socket.IO) plus ``CancellationCheckCallback``.
-    When reduce_lr_on_plateau is enabled in hyperparams, attaches
-    ``ReduceLROnPlateauCallback`` (Issue #558).
+    (DB + room-scoped Socket.IO) plus ``CancellationCheckCallback``, along with
+    optional adaptive training callbacks (EarlyStopping, ReduceLROnPlateau).
     """
     if job_id is None:
         return [CustomProgressBar()]
 
+    from app.callbacks.early_stopping import (
+        EarlyStoppingNotificationCallback,
+    )
     from app.callbacks.lr_schedulers import create_lr_scheduler_callback
     from app.services.training_service import make_session
 
@@ -348,6 +350,33 @@ def _build_training_callbacks(
         MetricsCallback(job_id, make_session, sio, loop),
         CancellationCheckCallback(job_id, make_session),
     ]
+
+    hyperparams = hyperparams or {}
+    monitor_metric = "val_loss" if has_validation else "loss"
+
+    if hyperparams.get("early_stopping"):
+        raw_patience = hyperparams.get("early_stopping_patience")
+        patience = int(raw_patience) if raw_patience is not None else 5
+        raw_delta = hyperparams.get("early_stopping_min_delta")
+        min_delta = float(raw_delta) if raw_delta is not None else 0.001
+        raw_restore = hyperparams.get("early_stopping_restore_best_weights")
+        restore_best_weights = bool(raw_restore) if raw_restore is not None else True
+        custom_monitor = hyperparams.get("early_stopping_monitor") or monitor_metric
+        if not has_validation and str(custom_monitor).startswith("val_"):
+            custom_monitor = str(custom_monitor).replace("val_", "", 1)
+            logger.info("Validation data absent; adjusted EarlyStopping monitor to '%s'", custom_monitor)
+        callbacks.append(
+            EarlyStoppingNotificationCallback(
+                job_id,
+                sio,
+                loop,
+                monitor=custom_monitor,
+                patience=patience,
+                min_delta=min_delta,
+                restore_best_weights=restore_best_weights,
+                verbose=0,
+            )
+        )
 
     lr_cb = create_lr_scheduler_callback(
         job_id=job_id,
@@ -462,6 +491,12 @@ def _should_skip_evaluation(callbacks: list[tf.keras.callbacks.Callback], model:
     for cb in callbacks:
         if isinstance(cb, CancellationCheckCallback) and (getattr(cb, "cancelled", False) or cb.check_cancelled()):
             return True
+
+    # If stopped early by EarlyStopping, training converged naturally so evaluation should proceed
+    for cb in callbacks:
+        if isinstance(cb, tf.keras.callbacks.EarlyStopping) and getattr(cb, "stopped_epoch", 0) > 0:
+            return False
+
     return bool(getattr(model, "stop_training", False))
 
 

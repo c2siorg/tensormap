@@ -93,6 +93,16 @@ async def start_training(request: TrainingStartRequest, db: Session = Depends(ge
         "epochs": request.epochs or model.epochs,
         "batch_size": request.batch_size or model.batch_size,
     }
+    if request.early_stopping:
+        hyperparams["early_stopping"] = True
+        if request.early_stopping_patience is not None:
+            hyperparams["early_stopping_patience"] = request.early_stopping_patience
+        if request.early_stopping_min_delta is not None:
+            hyperparams["early_stopping_min_delta"] = request.early_stopping_min_delta
+        if request.early_stopping_restore_best_weights is not None:
+            hyperparams["early_stopping_restore_best_weights"] = request.early_stopping_restore_best_weights
+        if request.early_stopping_monitor is not None:
+            hyperparams["early_stopping_monitor"] = request.early_stopping_monitor
     if request.reduce_lr_on_plateau:
         hyperparams["reduce_lr_on_plateau"] = True
         if request.reduce_lr_patience is not None:

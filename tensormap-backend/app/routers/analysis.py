@@ -35,7 +35,7 @@ router = APIRouter(prefix="/model/analysis", tags=["analysis"])
 _service = InterpretabilityService()
 
 _EXPORT_KEYS_BY_TYPE = {
-    "classification": ("confusion_matrix", "roc_curve", "feature_importance"),
+    "classification": ("confusion_matrix", "roc_curve", "feature_importance", "uncertainty"),
     "regression": ("regression_analysis", "feature_importance"),
     "image_classification": ("confusion_matrix", "roc_curve"),
 }
@@ -302,6 +302,88 @@ async def get_calibration_curve(
         logger.exception("Calibration curve computation failed for job %s", job_id)
         raise HTTPException(status_code=500, detail=f"Analysis computation failed: {exc}") from exc
     return JSONResponse(status_code=200, content={**result, "cached": False})
+
+
+@router.get("/{job_id}/uncertainty")
+async def get_prediction_uncertainty(
+    job_id: str,
+    top_n: int = Query(10, ge=1, le=100, description="Number of top ambiguous samples to return"),
+    db: Session = Depends(get_db),
+):
+    """Returns prediction uncertainty metrics, Shannon entropy distribution, and top ambiguous test samples.
+
+    Args:
+        job_id: Training job ID
+        top_n: Number of most ambiguous samples to return (default: 10, between 1 and 100)
+
+    Returns:
+        {
+            "summary": {
+                "mean_entropy": float,
+                "median_entropy": float,
+                "std_entropy": float,
+                "p90_entropy": float,
+                "mean_margin_uncertainty": float,
+                "mean_least_confidence": float,
+            },
+            "tiers": {
+                "low": {"count": int, "percentage": float},
+                "moderate": {"count": int, "percentage": float},
+                "high": {"count": int, "percentage": float},
+            },
+            "histogram": [
+                {"bin_start": float, "bin_end": float, "count": int, "frequency": float}, ...
+            ],
+            "top_ambiguous_samples": [
+                {
+                    "sample_index": int,
+                    "true_class": str,
+                    "predicted_class": str,
+                    "predicted_probability": float,
+                    "second_probability": float,
+                    "entropy": float,
+                    "margin_uncertainty": float,
+                    "is_correct": bool,
+                }, ...
+            ],
+            "n_samples": int,
+            "num_classes": int,
+            "class_names": [str, ...],
+            "analysis_type": "classification",
+            "cached": bool
+        }
+    """
+    _verify_job_completed(job_id, db)
+
+    analysis_type = get_analysis_type(job_id, db)
+    if analysis_type == "regression":
+        raise HTTPException(
+            status_code=400,
+            detail="Prediction uncertainty analysis is only available for classification models.",
+        )
+    if analysis_type == "image_classification":
+        raise HTTPException(
+            status_code=400,
+            detail="Prediction uncertainty analysis is not available for image classification models.",
+        )
+
+    try:
+        result, was_cached = await _service.compute_prediction_uncertainty_async(job_id, db)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except (FileNotFoundError, OSError) as exc:
+        logger.exception("Model artifact or dataset missing for job %s: %s", job_id, exc)
+        raise HTTPException(status_code=404, detail="Model artifact or dataset not found") from exc
+    except Exception as exc:
+        logger.exception("Prediction uncertainty computation failed for job %s: %s", job_id, exc)
+        raise HTTPException(status_code=500, detail="Prediction uncertainty computation failed") from exc
+
+    response_data = {
+        **result,
+        "top_ambiguous_samples": result.get("top_ambiguous_samples", [])[:top_n],
+        "cached": was_cached,
+    }
+    return JSONResponse(status_code=200, content=response_data)
 
 
 @router.get("/{job_id}/feature-importance")

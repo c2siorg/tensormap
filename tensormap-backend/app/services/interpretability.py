@@ -470,19 +470,21 @@ class InterpretabilityService:
 
     def _load_test_data(self, job_id: str, session: Session) -> tuple[np.ndarray, np.ndarray, list[str]]:
         """Loads test split of dataset returning (X_test, y_test, class_names)."""
-        X_test, y_test, class_names, _, _ = self._load_split_dataset(job_id, session)
+        X_test, y_test, class_names, _, _ = self._load_split_dataset(job_id, session, require_non_empty_test=True)
         return X_test, y_test, class_names
 
     def _load_test_data_with_features(self, job_id: str, session: Session) -> tuple[np.ndarray, np.ndarray, list[str]]:
         """Loads test split returning (X_test, y_test, feature_names)."""
-        X_test, y_test, _, feature_names, _ = self._load_split_dataset(job_id, session)
+        X_test, y_test, _, feature_names, _ = self._load_split_dataset(job_id, session, require_non_empty_test=True)
         return X_test, y_test, feature_names
 
     def _load_test_data_complete(
         self, job_id: str, session: Session
     ) -> tuple[np.ndarray, np.ndarray, list[str], list[str]]:
         """Loads test split returning (X_test, y_test, class_names, feature_names)."""
-        X_test, y_test, class_names, feature_names, _ = self._load_split_dataset(job_id, session)
+        X_test, y_test, class_names, feature_names, _ = self._load_split_dataset(
+            job_id, session, require_non_empty_test=True
+        )
         return X_test, y_test, class_names, feature_names
 
     def _load_test_data_with_raw_features(

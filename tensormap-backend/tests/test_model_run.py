@@ -11,6 +11,7 @@ from app.services.model_run import (
     ModelRunError,
     _build_optimizer,
     _helper_generate_file_location,
+    _prepare_training_data,
     _run,
     _validate_training_params,
     model_run,
@@ -454,3 +455,71 @@ class TestTabularValidationData:
         assert np.isfinite(x_test.values).all()
         assert len(y_train) == len(x_train)
         assert len(y_test) == len(x_test)
+
+
+class TestPrepareTrainingDataBoundaryChecks:
+    def test_prepare_training_data_raises_on_empty_dataset(self):
+        df = pd.DataFrame({"feat": [None, None], "target": [1, 2]})
+        with (
+            patch("app.services.model_run._model_result"),
+            pytest.raises(ValueError, match="No usable rows remaining in dataset"),
+        ):
+            _prepare_training_data(df, "target", training_split=80)
+
+    def test_prepare_training_data_raises_on_zero_training_samples(self):
+        # 5 rows with 5% split -> int(5 * 0.05) = 0 training samples
+        df = pd.DataFrame({"feat": [1, 2, 3, 4, 5], "target": [0, 1, 0, 1, 0]})
+        with (
+            patch("app.services.model_run._model_result"),
+            pytest.raises(ValueError, match="resulted in 0 training samples"),
+        ):
+            _prepare_training_data(df, "target", training_split=5)
+
+    def test_prepare_training_data_allows_100_percent_split_without_evaluation_samples(self):
+        df = pd.DataFrame({"feat": [1, 2, 3, 4], "target": [0, 1, 0, 1]})
+        with patch("app.services.model_run._model_result"):
+            x_tr, y_tr, x_te, y_te = _prepare_training_data(df, "target", training_split=100)
+            assert len(x_tr) == 4
+            assert len(x_te) == 0
+
+        df_one = pd.DataFrame({"feat": [1], "target": [0]})
+        with patch("app.services.model_run._model_result"):
+            x_tr, y_tr, x_te, y_te = _prepare_training_data(df_one, "target", training_split=100)
+            assert len(x_tr) == 1
+            assert len(x_te) == 0
+
+    @pytest.mark.parametrize("bad_split", [0, -10, 105])
+    def test_prepare_training_data_rejects_out_of_range_split(self, bad_split):
+        df = pd.DataFrame({"feat": [1, 2, 3, 4], "target": [0, 1, 0, 1]})
+        with (
+            patch("app.services.model_run._model_result"),
+            pytest.raises(ValueError, match="Training split must be in"),
+        ):
+            _prepare_training_data(df, "target", training_split=bad_split)
+
+    def test_interpretability_loaders_reject_empty_evaluation_split(self, tmp_path):
+        from app.models.data import DataFile
+        from app.models.ml import ModelBasic
+        from app.services.interpretability import InterpretabilityService
+
+        csv_path = tmp_path / "split100.csv"
+        csv_path.write_text("f1,target\n1.0,0\n2.0,1\n3.0,0\n", encoding="utf-8")
+
+        mock_job = MagicMock(spec=TrainingJob, model_id=1)
+        mock_model = MagicMock(spec=ModelBasic, file_id=1, target_field="target", training_split=100, model_name="m")
+        mock_file = MagicMock(spec=DataFile, file_type="csv", disk_name="split100.csv")
+
+        mock_session = MagicMock()
+        rows = {TrainingJob: mock_job, ModelBasic: mock_model, DataFile: mock_file}
+        mock_session.get.side_effect = lambda model_cls, _id: rows[model_cls]
+
+        service = InterpretabilityService()
+        mock_settings = MagicMock(upload_folder=str(tmp_path))
+
+        with patch("app.config.get_settings", return_value=mock_settings):
+            with pytest.raises(ValueError, match="leaves no test samples"):
+                service._load_test_data("job-1", mock_session)
+            with pytest.raises(ValueError, match="leaves no test samples"):
+                service._load_test_data_with_features("job-1", mock_session)
+            with pytest.raises(ValueError, match="leaves no test samples"):
+                service._load_test_data_complete("job-1", mock_session)

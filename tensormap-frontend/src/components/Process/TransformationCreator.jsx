@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import PropTypes from "prop-types";
 import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
 import {
   Select,
   SelectContent,
@@ -24,6 +25,8 @@ function TransformationCreator({ features, onAdd }) {
   ];
   const [selectedFeature, setSelectedFeature] = useState(features[0] || "");
   const [selectedTransformation, setSelectedTransformation] = useState(transformations[0]);
+  const [fillStrategy, setFillStrategy] = useState("auto");
+  const [fillValue, setFillValue] = useState("");
   const [disabledButton, setDisabledButton] = useState(true);
 
   useEffect(() => {
@@ -37,12 +40,34 @@ function TransformationCreator({ features, onAdd }) {
   }, [features, selectedFeature]);
 
   useEffect(() => {
-    if (selectedFeature && selectedTransformation) setDisabledButton(false);
-    else setDisabledButton(true);
-  }, [selectedFeature, selectedTransformation]);
+    const missingConstant =
+      selectedTransformation === "Fill Missing Values" &&
+      fillStrategy === "constant" &&
+      fillValue.trim() === "";
+    if (selectedFeature && selectedTransformation && !missingConstant) {
+      setDisabledButton(false);
+    } else {
+      setDisabledButton(true);
+    }
+  }, [selectedFeature, selectedTransformation, fillStrategy, fillValue]);
+
+  const handleTransformationChange = (value) => {
+    setSelectedTransformation(value);
+    setFillStrategy("auto");
+    setFillValue("");
+  };
 
   const handleAdd = () => {
-    onAdd({ feature: selectedFeature, transformation: selectedTransformation });
+    const item = { feature: selectedFeature, transformation: selectedTransformation };
+    if (selectedTransformation === "Fill Missing Values") {
+      item.params = { strategy: fillStrategy };
+      if (fillStrategy === "constant" && fillValue.trim() !== "") {
+        item.params.fill_value = fillValue.trim();
+      }
+    }
+    onAdd(item);
+    setFillStrategy("auto");
+    setFillValue("");
   };
 
   return (
@@ -62,10 +87,7 @@ function TransformationCreator({ features, onAdd }) {
         </Select>
       </div>
       <div className="w-[40%]">
-        <Select
-          value={selectedTransformation}
-          onValueChange={(value) => setSelectedTransformation(value)}
-        >
+        <Select value={selectedTransformation} onValueChange={handleTransformationChange}>
           <SelectTrigger>
             <SelectValue placeholder="Transformation" />
           </SelectTrigger>
@@ -78,6 +100,34 @@ function TransformationCreator({ features, onAdd }) {
           </SelectContent>
         </Select>
       </div>
+      {selectedTransformation === "Fill Missing Values" && (
+        <div className="flex items-center gap-2">
+          <div className="w-28">
+            <Select value={fillStrategy} onValueChange={(val) => setFillStrategy(val)}>
+              <SelectTrigger aria-label="Fill Strategy">
+                <SelectValue placeholder="Strategy" />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="auto">Auto</SelectItem>
+                <SelectItem value="mean">Mean</SelectItem>
+                <SelectItem value="median">Median</SelectItem>
+                <SelectItem value="mode">Mode</SelectItem>
+                <SelectItem value="constant">Constant</SelectItem>
+              </SelectContent>
+            </Select>
+          </div>
+          {fillStrategy === "constant" && (
+            <Input
+              type="text"
+              aria-label="Constant Fill Value"
+              placeholder="Value"
+              value={fillValue}
+              onChange={(e) => setFillValue(e.target.value)}
+              className="w-24"
+            />
+          )}
+        </div>
+      )}
       <Button onClick={handleAdd} disabled={disabledButton}>
         Add Transformation
       </Button>

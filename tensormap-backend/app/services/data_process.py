@@ -890,8 +890,12 @@ def _drop_missing_rows(df: pd.DataFrame, col: str, _params: dict | None) -> pd.D
 
 
 def _fill_missing(df: pd.DataFrame, col: str, params: dict | None) -> pd.DataFrame:
-    strategy = (params or {}).get("strategy", "mean")
-    if strategy in {"mean", "median"} and not pd.api.types.is_numeric_dtype(df[col]):
+    strategy = (params or {}).get("strategy")
+    is_numeric = pd.api.types.is_numeric_dtype(df[col])
+    if not strategy or strategy == "auto":
+        strategy = "mean" if is_numeric else "mode"
+
+    if strategy in {"mean", "median"} and not is_numeric:
         raise ValueError(
             f"Fill Missing Values with strategy='{strategy}' requires a numeric column, "
             f"but '{col}' has dtype '{df[col].dtype}'. Use strategy='mode' for categorical columns."
@@ -907,8 +911,26 @@ def _fill_missing(df: pd.DataFrame, col: str, params: dict | None) -> pd.DataFra
         df[col] = df[col].fillna(mode_vals[0])
     elif strategy == "mean":
         df[col] = df[col].fillna(df[col].mean())
+    elif strategy == "constant":
+        fill_val = (params or {}).get("fill_value")
+        if fill_val is None:
+            fill_val = 0 if is_numeric else "missing"
+        elif is_numeric:
+            if isinstance(fill_val, bool):
+                raise ValueError(
+                    f"Fill Missing Values: Constant fill_value '{fill_val}' is not valid for numeric column '{col}'."
+                )
+            if not isinstance(fill_val, (int, float, np.number)):
+                try:
+                    fill_val = int(fill_val) if pd.api.types.is_integer_dtype(df[col]) else float(fill_val)
+                except (ValueError, TypeError) as err:
+                    raise ValueError(
+                        f"Fill Missing Values: Constant fill_value '{fill_val}' "
+                        f"is not valid for numeric column '{col}'."
+                    ) from err
+        df[col] = df[col].fillna(fill_val)
     else:
-        raise ValueError(f"Unknown fill strategy '{strategy}'. Valid: 'mean', 'median', 'mode'")
+        raise ValueError(f"Unknown fill strategy '{strategy}'. Valid: 'auto', 'mean', 'median', 'mode', 'constant'")
     return df
 
 

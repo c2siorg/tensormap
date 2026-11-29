@@ -1280,3 +1280,49 @@ def test_export_download_updates_timestamp(client: TestClient, db_session: Sessi
 
     db_session.refresh(job)
     assert job.last_export_download_at is not None
+
+
+def test_sanitize_filename_dots_underscores_fallback():
+    """_sanitize_filename returns 'model' when input reduces to dots, underscores, or empty."""
+    from app.services.model_export import _sanitize_filename
+
+    assert _sanitize_filename("") == "model"
+    assert _sanitize_filename("...") == "model"
+    assert _sanitize_filename("___") == "model"
+    assert _sanitize_filename("..my_model..") == "my_model"
+
+
+def test_get_expiry_date_handles_invalid_and_non_positive_env(tmp_path, monkeypatch):
+    """_get_expiry_date falls back to 7 days on invalid env and clamps to at least 1 day."""
+    from datetime import datetime
+
+    from app.services.model_export import _get_expiry_date
+
+    target = tmp_path / "model.keras"
+    target.write_text("x")
+    mtime = datetime.fromtimestamp(target.stat().st_mtime)
+
+    monkeypatch.setenv("EXPORT_RETENTION_DAYS", "not-a-number")
+    expires_invalid = datetime.fromisoformat(_get_expiry_date(target)).replace(tzinfo=None)
+    assert (expires_invalid - mtime).days >= 6
+
+    monkeypatch.setenv("EXPORT_RETENTION_DAYS", "-5")
+    expires_neg = datetime.fromisoformat(_get_expiry_date(target)).replace(tzinfo=None)
+    assert 0 <= (expires_neg - mtime).days <= 1
+
+
+def test_delete_job_exports_blocks_traversal(tmp_path):
+    """delete_job_exports raises ValueError when job_id escapes EXPORTS_BASE."""
+    from app.services.model_export import delete_job_exports
+
+    exports_base = tmp_path / "exports"
+    exports_base.mkdir()
+    outside = tmp_path / "outside"
+    outside.mkdir()
+
+    with patch("app.services.model_export.EXPORTS_BASE", exports_base):
+        with pytest.raises(ValueError, match="Invalid job_id"):
+            delete_job_exports("../outside")
+        with pytest.raises(ValueError, match="Invalid job_id"):
+            delete_job_exports(".")
+        assert outside.exists()

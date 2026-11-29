@@ -37,6 +37,8 @@ def _sanitize_filename(name: str) -> str:
     # Ensure it doesn't start with a dot (hidden file)
     if name.startswith("."):
         name = "_" + name[1:]
+    # Strip leading/trailing dots/underscores and fallback if empty
+    name = name.strip("._") or "model"
     # Limit length
     if len(name) > 100:
         name = name[:100]
@@ -419,7 +421,10 @@ def _get_expiry_date(file_path: Path) -> str:
     """Calculate expiry date for an export file using configured retention."""
     import os
 
-    retention_days = int(os.getenv("EXPORT_RETENTION_DAYS", "7"))
+    try:
+        retention_days = max(1, int(os.getenv("EXPORT_RETENTION_DAYS", "7")))
+    except (TypeError, ValueError):
+        retention_days = 7
     mtime = datetime.fromtimestamp(file_path.stat().st_mtime, UTC)
     expires_at = mtime + timedelta(days=retention_days)
     return expires_at.isoformat()
@@ -478,7 +483,10 @@ def delete_job_exports(job_id: str) -> bool:
     Returns True if directory was deleted, False if it didn't exist.
     Raises exception on deletion failure.
     """
-    export_dir = EXPORTS_BASE / job_id
+    base_dir = EXPORTS_BASE.resolve()
+    export_dir = (base_dir / job_id).resolve()
+    if export_dir == base_dir or base_dir not in export_dir.parents:
+        raise ValueError(f"Invalid job_id for export deletion: {job_id}")
     if export_dir.exists():
         shutil.rmtree(export_dir)
         logger.info(f"Deleted export directory for job {job_id}")

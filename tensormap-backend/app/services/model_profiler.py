@@ -50,8 +50,18 @@ def _count_weight_params(weights: list[Any]) -> int:
     return sum(int(math.prod(w.shape)) for w in weights if getattr(w, "shape", None) is not None)
 
 
+def _shape_elements(shape: tuple[Any, ...], batch_size: int) -> int:
+    """Calculate total tensor elements for a single output shape tuple."""
+    elems = 1
+    for dim in shape:
+        elems *= max(1, batch_size if dim is None else int(dim))
+    return elems
+
+
 def profile_keras_model(model: Any, batch_size: int = 32) -> ModelComplexityProfile:
     """Profiles a built Keras model architecture for parameter distribution and memory usage."""
+    if batch_size < 1:
+        raise ValueError("batch_size must be at least 1")
     if not getattr(model, "built", False):
         in_shape = getattr(model, "input_shape", None)
         if in_shape is not None:
@@ -80,12 +90,12 @@ def profile_keras_model(model: Any, batch_size: int = 32) -> ModelComplexityProf
                 current_shape = raw_shape
             if isinstance(raw_shape, tuple):
                 out_shape_list = list(raw_shape)
-                layer_elems = 1
-                for dim in raw_shape:
-                    layer_elems *= max(1, batch_size if dim is None else int(dim))
-                total_activation_bytes += layer_elems * 4
+                total_activation_bytes += _shape_elements(raw_shape, batch_size) * 4
             elif isinstance(raw_shape, list):
                 out_shape_list = [list(s) if isinstance(s, tuple) else str(s) for s in raw_shape]
+                for sub_shape in raw_shape:
+                    if isinstance(sub_shape, tuple):
+                        total_activation_bytes += _shape_elements(sub_shape, batch_size) * 4
         except Exception as e:
             logger.debug("Could not inspect output_shape for %s: %s", layer.name, e)
 
@@ -171,12 +181,19 @@ def profile_model_service(db: Session, model_id: int, batch_size: int = 32) -> t
     if not os.path.exists(model_path):
         return {"success": False, "message": f"Model architecture file not found: '{model_name}'", "data": None}, 404
 
+    if batch_size < 1:
+        return {"success": False, "message": "batch_size must be at least 1.", "data": None}, 400
+
     try:
         with open(model_path, encoding="utf-8") as f:
             json_string = f.read()
 
         tf_module = _get_tensorflow()
-        k_model = tf_module.keras.models.model_from_json(json_string)
+        try:
+            k_model = tf_module.keras.models.model_from_json(json_string)
+        except (ValueError, KeyError, TypeError) as e:
+            logger.warning("Invalid model architecture JSON for '%s': %s", model_name, e)
+            return {"success": False, "message": "Invalid model architecture JSON.", "data": None}, 400
 
         profile = profile_keras_model(k_model, batch_size=batch_size)
         return {

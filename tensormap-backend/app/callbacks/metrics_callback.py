@@ -86,7 +86,10 @@ class MetricsCallback(tf.keras.callbacks.Callback):
                         self.model.stop_training = True
                     return
                 job.status = TrainingStatus.RUNNING
-                job.started_at = self.start_time
+                # Keep the original start time when a job is resumed so charts
+                # report total run time rather than only the resumed segment.
+                if job.started_at is None:
+                    job.started_at = self.start_time
                 session.add(job)
                 session.commit()
 

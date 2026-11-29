@@ -23,6 +23,7 @@ from app.models.ml import ModelBasic
 from app.models.training_job import TrainingJob, TrainingStatus
 from app.schemas.training import JobReproducibilityResponse, TrainingStartRequest
 from app.services.dataset_quality import analyze_dataset_quality
+from app.services.training_resume import mark_resume_launch_failed, prepare_resume, resume_state
 from app.services.training_service import (
     check_concurrency_limit,
     create_training_job,
@@ -171,6 +172,7 @@ def get_training_job(job: TrainingJob = Depends(get_job_or_404), db: Session = D
         "error_message": job.error_message,
         "latest_metrics": get_latest_metrics(job.id, db),
         "reproducibility": job.reproducibility,
+        **resume_state(job),
     }
     return JSONResponse(status_code=200, content=_envelope("Training job retrieved", data))
 
@@ -218,6 +220,37 @@ async def cancel_training_job(job: TrainingJob = Depends(get_job_or_404), db: Se
         except Exception:
             logger.warning("Failed to emit cancellation event to room for job %s", job.id)
     return Response(status_code=204)
+
+
+@router.post("/training-job/{job_id}/resume", status_code=202)
+async def resume_training_job(job_id: str, db: Session = Depends(get_db)) -> JSONResponse:
+    """Continue a failed or cancelled job from its latest per-epoch checkpoint.
+
+    The dataset fingerprint and effective training configuration must still match
+    the job's reproducibility snapshot; otherwise resuming would silently train on
+    different data. The job moves back to PENDING before the worker is launched.
+    """
+    prepared = await run_in_threadpool(prepare_resume, db, job_id)
+    loop = asyncio.get_running_loop()
+    try:
+        launch_training_job(prepared["model_name"], prepared["job_id"], loop, resume=True)
+    except Exception as exc:  # noqa: BLE001 - surface a failed launch as a 500
+        logger.exception("Failed to launch resumed training job %s", job_id)
+        await run_in_threadpool(mark_resume_launch_failed, db, job_id, str(exc))
+        raise AppException(500, "Could not start the resumed training job") from exc
+
+    return JSONResponse(
+        status_code=202,
+        content=_envelope(
+            "Training job resumed",
+            {
+                "job_id": prepared["job_id"],
+                "status": prepared["status"],
+                "resumed_from_epoch": prepared["resumed_from_epoch"],
+                "total_epochs": prepared["total_epochs"],
+            },
+        ),
+    )
 
 
 @router.get("/compare")

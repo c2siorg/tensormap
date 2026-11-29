@@ -60,6 +60,7 @@
 | GET | /api/v1/model/training-job/{job_id}/metrics | Full per-epoch metric history |
 | GET | /api/v1/model/training-job/{job_id}/reproducibility | Reproducibility metadata and snapshot details |
 | DELETE | /api/v1/model/training-job/{job_id} | Request job cancellation (204 No Content) |
+| POST | /api/v1/model/training-job/{job_id}/resume | Resume a failed or cancelled job from its latest checkpoint (202 Accepted) |
 | GET | /api/v1/model/compare | Compare training metrics across multiple jobs (max 5) |
 
 ### Hyperparameter Tuning
@@ -119,10 +120,13 @@ and 422 when `graph_ir` does not parse. It does not use the `{success, message, 
 
 - 200: Success
 - 201: Created
+- 202: Accepted (background training or tuning job)
 - 400: Bad Request
 - 404: Not Found
+- 409: Conflict (job state or dataset changed)
 - 413: Payload Too Large (file uploads)
 - 422: Validation Error
+- 429: Too Many Requests (concurrency limit)
 - 500: Server Error
 
 ## Pagination

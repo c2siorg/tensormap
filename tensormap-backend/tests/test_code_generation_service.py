@@ -872,3 +872,30 @@ class TestTemplateErrorHandling:
 
         assert exc_info.value.status_code == 500
         assert "Template rendering failed: render failure in variable lookup" in str(exc_info.value)
+
+
+class TestDatasetLinkAndFilenameSanitization:
+    """Tests for missing dataset link and filename sanitization in code generation."""
+
+    def test_unlinked_file_id_raises_400(self, mock_db):
+        model = _make_model(ProblemType.CLASSIFICATION)
+        model.file_id = None
+        mock_db.exec.return_value.first.return_value = model
+
+        with pytest.raises(CodeGenerationError) as exc_info:
+            generate_code("unlinked_model", mock_db)
+
+        assert exc_info.value.status_code == 400
+        assert "Dataset not linked to model" in str(exc_info.value)
+
+    def test_file_location_empty_or_none_fallback(self):
+        from app.services.code_generation import _file_location
+
+        assert _file_location(_make_file(file_type="csv", file_name=None)) == "dataset.csv"
+        assert _file_location(_make_file(file_type="zip", file_name="")) == "dataset"
+
+    def test_file_location_strips_path_traversal(self):
+        from app.services.code_generation import _file_location
+
+        assert _file_location(_make_file(file_type="csv", file_name="../../etc/passwd")) == "passwd.csv"
+        assert _file_location(_make_file(file_type="zip", file_name="..\\..\\images.zip")) == "images"

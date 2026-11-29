@@ -145,3 +145,61 @@ def test_profile_model_service_and_api(db_session: Session, client: TestClient):
     finally:
         if os.path.exists(model_path):
             os.remove(model_path)
+
+
+def test_profile_keras_model_invalid_batch_size_raises():
+    """Tests that profile_keras_model rejects non-positive batch_size values."""
+    import pytest
+
+    model = tf.keras.Sequential([tf.keras.layers.Input(shape=(4,)), tf.keras.layers.Dense(2)])
+    with pytest.raises(ValueError, match="batch_size must be at least 1"):
+        profile_keras_model(model, batch_size=0)
+
+
+def test_profile_keras_model_multi_output_list_shape_activation_memory():
+    """Tests that multi-output list shapes contribute to activation memory estimation."""
+    from unittest.mock import MagicMock
+
+    layer = MagicMock()
+    layer.name = "split_layer"
+    layer.__class__.__name__ = "Lambda"
+    layer.count_params.return_value = 0
+    layer.trainable_weights = []
+    layer.non_trainable_weights = []
+    layer.output_shape = [(None, 256), (None, 256)]
+
+    fake_model = MagicMock()
+    fake_model.layers = [layer]
+    fake_model.name = "multi_out"
+
+    profile = profile_keras_model(fake_model, batch_size=64)
+    # 64 * 256 * 2 outputs * 4 bytes = 131072 bytes (~0.125 MB)
+    assert profile.estimated_activation_memory_mb > 0
+    assert profile.layers[0].output_shape == [[None, 256], [None, 256]]
+
+
+def test_profile_model_service_invalid_batch_and_corrupted_json_400(db_session: Session):
+    """Tests 400 responses for invalid batch_size and corrupted model JSON."""
+    model_name = "corrupted_json_test_model"
+    model_path = _validate_model_path(model_name)
+    os.makedirs(os.path.dirname(model_path), exist_ok=True)
+    with open(model_path, "w", encoding="utf-8") as f:
+        f.write("{not valid keras json")
+
+    try:
+        model_record = ModelBasic(model_name=model_name, model_type=1, epochs=5, batch_size=32)
+        db_session.add(model_record)
+        db_session.commit()
+        db_session.refresh(model_record)
+
+        body_batch, status_batch = profile_model_service(db_session, model_id=model_record.id, batch_size=0)
+        assert status_batch == 400
+        assert body_batch["success"] is False
+
+        body_json, status_json = profile_model_service(db_session, model_id=model_record.id, batch_size=32)
+        assert status_json == 400
+        assert body_json["success"] is False
+        assert "Invalid model architecture JSON" in body_json["message"]
+    finally:
+        if os.path.exists(model_path):
+            os.remove(model_path)

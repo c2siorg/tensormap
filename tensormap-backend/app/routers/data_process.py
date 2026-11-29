@@ -131,22 +131,28 @@ def get_metrics(file_id: uuid_pkg.UUID, db: Session = Depends(get_db)):
     return JSONResponse(status_code=status_code, content=body)
 
 
+# The handlers below read and analyse whole CSV files with synchronous pandas and
+# DB calls. They are declared ``def`` on purpose: FastAPI runs sync handlers in its
+# threadpool, whereas an ``async def`` handler would execute this work on the event
+# loop and block every other request (including Socket.IO training progress) until
+# the CSV work finishes. Do not change them back to ``async def`` without moving the
+# blocking work into a threadpool.
 @router.get("/data/process/stats/{file_id}")
-async def get_column_stats(file_id: uuid_pkg.UUID, db: Session = Depends(get_db)):
+def get_column_stats(file_id: uuid_pkg.UUID, db: Session = Depends(get_db)):
     """Return per-column descriptive statistics for a CSV file."""
     body, status_code = get_column_stats_service(db, file_id=file_id)
     return JSONResponse(status_code=status_code, content=body)
 
 
 @router.get("/data/process/distribution/{file_id}")
-async def get_feature_distribution(file_id: uuid_pkg.UUID, db: Session = Depends(get_db)):
+def get_feature_distribution(file_id: uuid_pkg.UUID, db: Session = Depends(get_db)):
     """Return distribution profiles, histograms, and outlier statistics for a CSV file."""
     body, status_code = get_feature_distribution_service(db, file_id=file_id)
     return JSONResponse(status_code=status_code, content=body)
 
 
 @router.get("/data/process/correlation/{file_id}")
-async def get_correlation(file_id: uuid_pkg.UUID, db: Session = Depends(get_db)):
+def get_correlation(file_id: uuid_pkg.UUID, db: Session = Depends(get_db)):
     """Return the pairwise correlation matrix for all numeric columns in a CSV file."""
     body, status_code = get_correlation_matrix(db, file_id=file_id)
     return JSONResponse(status_code=status_code, content=body)
@@ -160,7 +166,7 @@ async def get_vif(file_id: uuid_pkg.UUID, db: Session = Depends(get_db)):
 
 
 @router.get("/data/process/file/{file_id}")
-async def get_file(
+def get_file(
     file_id: uuid_pkg.UUID,
     page: int = Query(1, ge=1),
     page_size: int = Query(50, ge=1, le=1000),

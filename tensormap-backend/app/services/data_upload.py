@@ -55,8 +55,12 @@ def add_file_service(db: Session, file_wrapper: Any, project_id: uuid_pkg.UUID |
 
     # Generate unique filename to prevent collisions. The client sends the filename, so keep
     # only a safe base name: "../x.csv" must not be written outside the upload folder.
-    original_name = secure_filename(file_wrapper.filename.rsplit(".", 1)[0].lower()) or "file"
-    original_ext = file_wrapper.filename.rsplit(".", 1)[1].lower()
+    raw_filename = getattr(file_wrapper, "filename", "") or ""
+    if "." not in raw_filename:
+        return _resp(400, False, "Invalid filename: missing file extension.")
+    base_part, ext_part = raw_filename.rsplit(".", 1)
+    original_name = secure_filename(base_part.lower()) or "file"
+    original_ext = ext_part.lower()
     unique_id = uuid_pkg.uuid4().hex[:8]
     safe_filename = f"{original_name}_{unique_id}.{original_ext}"
     file_path = os.path.join(upload_folder, safe_filename)
@@ -108,13 +112,18 @@ def add_file_service(db: Session, file_wrapper: Any, project_id: uuid_pkg.UUID |
         success = False
         try:
             os.makedirs(extract_path, exist_ok=True)
+            real_extract = os.path.realpath(extract_path)
             with zipfile.ZipFile(file_path, "r") as zf:
                 for member in zf.namelist():
+                    info = zf.getinfo(member)
+                    ext_attr = getattr(info, "external_attr", 0)
+                    if isinstance(ext_attr, int) and (ext_attr >> 16) & 0o170000 == 0o120000:
+                        return _resp(400, False, "Invalid ZIP: symbolic links are not allowed")
                     member_path = os.path.realpath(os.path.join(extract_path, member))
-                    if not member_path.startswith(os.path.realpath(extract_path) + os.sep):
+                    if member_path != real_extract and not member_path.startswith(real_extract + os.sep):
                         return _resp(400, False, "Invalid ZIP: path traversal detected")
 
-                    total_extracted += zf.getinfo(member).file_size
+                    total_extracted += info.file_size
                     if total_extracted > max_extracted:
                         return _resp(413, False, "ZIP too large after extraction. Maximum extracted size is 2 GB.")
 
@@ -280,7 +289,10 @@ def delete_one_file_by_id_service(db: Session, file_id: uuid_pkg.UUID) -> tuple:
         if not file:
             return _resp(400, False, "File not in the DB")
 
-        file_path = os.path.join(upload_folder, file.disk_name)
+        real_upload = os.path.realpath(upload_folder)
+        file_path = os.path.realpath(os.path.join(real_upload, file.disk_name))
+        if not file_path.startswith(real_upload + os.sep):
+            return _resp(400, False, "Invalid file path: escapes upload directory")
 
         # Null out every ModelBasic that references this DataFile so FK
         # constraints do not block the DB delete.
@@ -323,10 +335,11 @@ def delete_one_file_by_id_service(db: Session, file_id: uuid_pkg.UUID) -> tuple:
             with contextlib.suppress(FileNotFoundError):
                 os.remove(bak_path)
 
-        if file.file_type == "zip":
+        if file.file_type == "zip" and "." in file.disk_name:
             extract_dir_name = file.disk_name.rsplit(".", 1)[0]
-            extract_path = os.path.join(upload_folder, extract_dir_name)
-            shutil.rmtree(extract_path, ignore_errors=True)
+            extract_path = os.path.realpath(os.path.join(real_upload, extract_dir_name))
+            if extract_path.startswith(real_upload + os.sep):
+                shutil.rmtree(extract_path, ignore_errors=True)
     except OSError:
         logger.exception("Failed to remove disk file for id=%s", file_id)
         return _resp(200, True, "File record deleted, but the physical file could not be removed from storage")

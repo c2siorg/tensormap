@@ -889,3 +889,86 @@ class TestGetAllFilesService:
         assert body["success"] is False
         assert body["message"] == "Project not found"
         db.get.assert_called_once_with(Project, non_existent_id)
+
+
+class TestDataUploadSecurityAndZipEdges:
+    def test_rejects_filename_without_extension(self, tmp_path):
+        db = MagicMock()
+        fw = MagicMock()
+        fw.filename = "no_extension_file"
+        fw.file.tell.return_value = 10
+
+        with patch("app.services.data_upload.get_settings") as ms:
+            ms.return_value.upload_folder = str(tmp_path)
+            ms.return_value.max_content_length = 1024 * 1024
+            body, status = add_file_service(db, fw)
+
+        assert status == 400
+        assert body["success"] is False
+        assert "missing file extension" in body["message"]
+
+    def test_zip_allows_root_directory_entry(self, tmp_path):
+        import io
+        import zipfile
+        from pathlib import Path
+
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w") as zf:
+            zf.writestr("./", "")
+            zf.writestr("class_a/img.png", b"pngbytes")
+        zip_bytes = buf.getvalue()
+
+        fw = MagicMock()
+        fw.filename = "images.zip"
+        fw.file = io.BytesIO(zip_bytes)
+        fw.save = lambda p: Path(p).write_bytes(zip_bytes)
+
+        db = MagicMock()
+        with patch("app.services.data_upload.get_settings") as ms:
+            ms.return_value.upload_folder = str(tmp_path)
+            ms.return_value.max_content_length = 10 * 1024 * 1024
+            body, status = add_file_service(db, fw)
+
+        assert status == 201
+        assert body["success"] is True
+
+    def test_zip_rejects_symlink_member(self, tmp_path):
+        import io
+        import zipfile
+        from pathlib import Path
+
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w") as zf:
+            info = zipfile.ZipInfo("link.txt")
+            info.external_attr = 0o120777 << 16
+            zf.writestr(info, "/etc/passwd")
+        zip_bytes = buf.getvalue()
+
+        fw = MagicMock()
+        fw.filename = "symlink.zip"
+        fw.file = io.BytesIO(zip_bytes)
+        fw.save = lambda p: Path(p).write_bytes(zip_bytes)
+
+        db = MagicMock()
+        with patch("app.services.data_upload.get_settings") as ms:
+            ms.return_value.upload_folder = str(tmp_path)
+            ms.return_value.max_content_length = 10 * 1024 * 1024
+            body, status = add_file_service(db, fw)
+
+        assert status == 400
+        assert body["success"] is False
+        assert "symbolic links" in body["message"]
+
+    def test_delete_rejects_path_traversal_disk_name(self, tmp_path):
+        db = MagicMock()
+        fake_file = MagicMock()
+        fake_file.disk_name = "../outside.csv"
+        db.exec.return_value.first.return_value = fake_file
+
+        with patch("app.services.data_upload.get_settings") as ms:
+            ms.return_value.upload_folder = str(tmp_path)
+            body, status = delete_one_file_by_id_service(db, uuid.uuid4())
+
+        assert status == 400
+        assert body["success"] is False
+        assert "escapes upload directory" in body["message"]

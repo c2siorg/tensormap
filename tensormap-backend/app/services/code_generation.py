@@ -88,6 +88,8 @@ def generate_code(model_name: str, db: Session) -> str:
     model_configs = db.exec(select(ModelBasic).where(ModelBasic.model_name == model_name)).first()
     if model_configs is None:
         raise CodeGenerationError(f"Model not found: {model_name}")
+    if model_configs.file_id is None:
+        raise CodeGenerationError("Dataset not linked to model. Please link a dataset first.", status_code=400)
     file = db.exec(select(DataFile).where(DataFile.id == model_configs.file_id)).first()
     if file is None:
         raise CodeGenerationError(f"Dataset file not found (id={model_configs.file_id})")
@@ -165,8 +167,10 @@ def _file_location(file: DataFile) -> str:
     The user places the dataset beside the script; the server-local
     storage path is not embedded in the generated code.
     """
+    raw_name = (file.file_name or "").replace("\\", "/")
+    safe_name = os.path.basename(raw_name) or "dataset"
     if file.file_type == "zip":
-        return file.file_name.rsplit(".", 1)[0]
-    if file.file_type == "csv" and not file.file_name.lower().endswith(".csv"):
-        return f"{file.file_name}.csv"
-    return file.file_name
+        return safe_name.rsplit(".", 1)[0] or "dataset"
+    if file.file_type == "csv" and not safe_name.lower().endswith(".csv"):
+        return f"{safe_name}.csv"
+    return safe_name

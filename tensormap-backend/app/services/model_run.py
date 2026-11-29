@@ -11,6 +11,7 @@ import tensorflow as tf
 from sqlmodel import Session, select
 
 from app.callbacks import CancellationCheckCallback, MetricsCallback
+from app.callbacks.resume_checkpoint import LatestCheckpointCallback, clear_checkpoints, latest_checkpoint
 from app.config import get_settings
 from app.models.data import DataFile, ImageProperties
 from app.models.ml import ModelBasic
@@ -396,6 +397,7 @@ def model_run(
     db: Session,
     loop: asyncio.AbstractEventLoop | None = None,
     job_id: str | None = None,
+    resume: bool = False,
 ) -> None:
     """Load, compile, and train a Keras model, emitting progress via Socket.IO.
 
@@ -405,10 +407,12 @@ def model_run(
     When ``job_id`` is given, training progress is persisted to the
     ``training_metric`` table and the job's lifecycle (running/completed/failed)
     is recorded; on failure the job is marked FAILED with the error message.
+    With ``resume`` the latest per-epoch checkpoint is loaded and training
+    continues from the next epoch instead of starting over.
     """
     token = _training_loop_ctx.set(loop)
     try:
-        _run(model_name, db, job_id=job_id)
+        _run(model_name, db, job_id=job_id, resume=resume)
     except Exception as e:
         logger.exception("Training failed for model '%s': %s", model_name, str(e))
         if job_id is not None:
@@ -500,7 +504,7 @@ def _should_skip_evaluation(callbacks: list[tf.keras.callbacks.Callback], model:
     return bool(getattr(model, "stop_training", False))
 
 
-def _run(model_name: str, db: Session, job_id: str | None = None) -> None:
+def _run(model_name: str, db: Session, job_id: str | None = None, resume: bool = False) -> None:
     model_configs = db.exec(select(ModelBasic).where(ModelBasic.model_name == model_name)).first()
     if model_configs is None:
         raise ModelRunError(f"Model configuration not found: {model_name}")
@@ -536,6 +540,21 @@ def _run(model_name: str, db: Session, job_id: str | None = None) -> None:
         epochs=epochs,
         training_split=training_split,
     )
+
+    checkpoint_path = None
+    initial_epoch = 0
+    if resume:
+        if job_id is None:
+            raise ModelRunError("Cannot resume a training run without a job id")
+        checkpoint = latest_checkpoint(job_id)
+        if checkpoint is None:
+            raise ModelRunError("No checkpoint is available to resume this job")
+        checkpoint_path, initial_epoch = checkpoint
+        if initial_epoch >= epochs:
+            raise ModelRunError(
+                f"The checkpoint is already at epoch {initial_epoch} of {epochs}; there is nothing to resume"
+            )
+        logger.info("Resuming job %s from checkpoint epoch %d", job_id, initial_epoch)
 
     if model_configs.model_type == ProblemType.IMAGE_CLASSIFICATION:
         image_properties = db.exec(select(ImageProperties).where(ImageProperties.id == model_configs.file_id)).first()
@@ -588,16 +607,24 @@ def _run(model_name: str, db: Session, job_id: str | None = None) -> None:
 
         effective_batch_size = batch_size if batch_size is not None else 32
 
-    with open(_helper_generate_json_model_file_location(model_name=model_name)) as f:
-        json_string = f.read()
-    model = tf.keras.models.model_from_json(json_string, custom_objects=None)
-    model.summary()
-    optimizer = _build_optimizer(optimizer_name, lr)
-    model.compile(
-        optimizer=optimizer,
-        loss=resolve_loss(model_configs.loss, from_logits=_emits_logits(model)),
-        metrics=[model_configs.metric],
-    )
+    if resume and checkpoint_path is not None:
+        # load_model restores the architecture, weights, optimizer state and
+        # compile configuration, so training continues exactly where it stopped.
+        model = tf.keras.models.load_model(str(checkpoint_path))
+        if getattr(model, "optimizer", None) is None:
+            raise ModelRunError("The saved checkpoint does not contain a compiled model")
+        logger.info("Loaded checkpoint %s for job %s", checkpoint_path, job_id)
+    else:
+        with open(_helper_generate_json_model_file_location(model_name=model_name)) as f:
+            json_string = f.read()
+        model = tf.keras.models.model_from_json(json_string, custom_objects=None)
+        model.summary()
+        optimizer = _build_optimizer(optimizer_name, lr)
+        model.compile(
+            optimizer=optimizer,
+            loss=resolve_loss(model_configs.loss, from_logits=_emits_logits(model)),
+            metrics=[model_configs.metric],
+        )
 
     class_weights = None
     if getattr(model_configs, "class_weight_mode", None) == "balanced":
@@ -645,10 +672,13 @@ def _run(model_name: str, db: Session, job_id: str | None = None) -> None:
 
     if model_configs.model_type == ProblemType.IMAGE_CLASSIFICATION:
         callbacks = _build_training_callbacks(job_id, hyperparams=hyperparams, has_validation=True)
+        if job_id is not None:
+            callbacks.append(LatestCheckpointCallback(job_id))
         model.fit(
             train_data,
             validation_data=test_data,
             epochs=epochs,
+            initial_epoch=initial_epoch,
             callbacks=callbacks,
             class_weight=class_weights,
             verbose=0,
@@ -676,11 +706,14 @@ def _run(model_name: str, db: Session, job_id: str | None = None) -> None:
             hyperparams=hyperparams,
             has_validation=validation_data is not None,
         )
+        if job_id is not None:
+            callbacks.append(LatestCheckpointCallback(job_id))
         model.fit(
             x_training,
             y_training,
             validation_data=validation_data,
             epochs=epochs,
+            initial_epoch=initial_epoch,
             batch_size=effective_batch_size,
             callbacks=callbacks,
             class_weight=class_weights,
@@ -695,3 +728,19 @@ def _run(model_name: str, db: Session, job_id: str | None = None) -> None:
         else:
             if validation_data is not None or not hasattr(x_testing, "__len__") or len(x_testing) > 0:
                 model.evaluate(x_testing, y_testing, callbacks=callbacks, verbose=0)
+
+    # A completed job no longer needs resume checkpoints; keep them for failed or
+    # cancelled jobs so ``POST .../resume`` can continue the run. This is
+    # best-effort cleanup and must not turn a successful run into a failure.
+    if job_id is not None:
+        from app.services.training_service import make_session
+
+        try:
+            with make_session() as session:
+                finished_job = session.get(TrainingJob, job_id)
+                completed = finished_job is not None and finished_job.status == TrainingStatus.COMPLETED
+        except Exception:  # noqa: BLE001 - cleanup must never fail a completed run
+            logger.warning("Could not inspect job %s for checkpoint cleanup", job_id)
+        else:
+            if completed:
+                clear_checkpoints(job_id)

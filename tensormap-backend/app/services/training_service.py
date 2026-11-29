@@ -31,6 +31,12 @@ MAX_CONCURRENT_TRAINING_JOBS = int(os.getenv("MAX_CONCURRENT_TRAINING_JOBS", "3"
 # garbage-collect a fire-and-forget task mid-run (see asyncio.create_task docs).
 _background_tasks: set[asyncio.Task] = set()
 
+# Tasks keyed by job so a resume can wait until the previous worker has actually
+# exited. A cancellation only flips the DB status; the Keras loop stops at the
+# next epoch/batch boundary, and resuming before that would run two workers for
+# the same job.
+_active_job_tasks: dict[str, asyncio.Task] = {}
+
 
 def _utcnow() -> datetime:
     return datetime.now(UTC)
@@ -153,12 +159,18 @@ def orphan_recovery(session: Session | None = None) -> int:
             session.close()
 
 
-def _train_in_thread(model_name: str, job_id: str, loop: asyncio.AbstractEventLoop) -> None:
+def _train_in_thread(
+    model_name: str,
+    job_id: str,
+    loop: asyncio.AbstractEventLoop,
+    resume: bool = False,
+) -> None:
     """Run a training job in a worker thread with its own DB session.
 
     Owns the full lifecycle for the background run: status flips happen inside
     ``model_run`` via the callbacks; here we only guarantee the job is marked
-    FAILED if training raises before/around the callbacks.
+    FAILED if training raises before/around the callbacks. ``resume`` continues
+    a failed or cancelled job from its latest per-epoch checkpoint.
     """
     # Imported lazily to avoid importing TensorFlow at app startup.
     from app.callbacks.metrics_callback import schedule_room_emit
@@ -188,7 +200,7 @@ def _train_in_thread(model_name: str, job_id: str, loop: asyncio.AbstractEventLo
 
     with make_session() as session:
         try:
-            model_run(model_name, session, loop=loop, job_id=job_id)
+            model_run(model_name, session, loop=loop, job_id=job_id, resume=resume)
         except Exception as e:  # noqa: BLE001 - last-resort guard for the background thread
             logger.exception("Background training failed for job %s: %s", job_id, e)
             try:
@@ -214,12 +226,30 @@ def _train_in_thread(model_name: str, job_id: str, loop: asyncio.AbstractEventLo
                 )
 
 
-def launch_training_job(model_name: str, job_id: str, loop: asyncio.AbstractEventLoop) -> None:
+def is_training_active(job_id: str) -> bool:
+    """Return True while a worker task for ``job_id`` is still running in this process."""
+    task = _active_job_tasks.get(job_id)
+    return task is not None and not task.done()
+
+
+def launch_training_job(
+    model_name: str,
+    job_id: str,
+    loop: asyncio.AbstractEventLoop,
+    resume: bool = False,
+) -> None:
     """Schedule a training job to run in the background and return immediately.
 
     Uses ``asyncio.to_thread`` (training is blocking/CPU-bound) wrapped in a
     tracked task so the event loop keeps a strong reference until it finishes.
     """
-    task = asyncio.create_task(asyncio.to_thread(_train_in_thread, model_name, job_id, loop))
+    task = asyncio.create_task(asyncio.to_thread(_train_in_thread, model_name, job_id, loop, resume))
     _background_tasks.add(task)
-    task.add_done_callback(_background_tasks.discard)
+    _active_job_tasks[job_id] = task
+
+    def _forget(done: asyncio.Task) -> None:
+        _background_tasks.discard(done)
+        if _active_job_tasks.get(job_id) is done:
+            _active_job_tasks.pop(job_id, None)
+
+    task.add_done_callback(_forget)

@@ -309,3 +309,61 @@ def test_get_training_job_reproducibility_not_found(client: TestClient):
     """Non-existent job ID returns 404."""
     resp = client.get(f"{BASE}/training-job/non-existent-uuid/reproducibility")
     assert resp.status_code == 404
+
+
+def test_compute_file_fingerprint_skips_symlinks(tmp_path, monkeypatch):
+    """Directory fingerprinting skips symlink entries rather than hashing external targets."""
+    import os
+
+    from app.services.reproducibility import compute_file_fingerprint
+
+    data_dir = tmp_path / "dataset"
+    data_dir.mkdir()
+    real_file = data_dir / "a.txt"
+    real_file.write_text("hello")
+    link_file = data_dir / "link.txt"
+    link_file.write_text("external_secret")
+
+    expected_hash = compute_file_fingerprint(str(data_dir))
+    link_file.unlink()
+    hash_without_link = compute_file_fingerprint(str(data_dir))
+    assert expected_hash != hash_without_link
+
+    # Recreate link_file and simulate os.path.islink returning True for it
+    link_file.write_text("external_secret")
+    orig_islink = os.path.islink
+    monkeypatch.setattr(os.path, "islink", lambda p: p.endswith("link.txt") or orig_islink(p))
+    assert compute_file_fingerprint(str(data_dir)) == hash_without_link
+
+
+def test_resolve_dataset_snapshot_blocks_traversal(db_session: Session, tmp_path, monkeypatch):
+    """resolve_dataset_snapshot refuses to hash or stat files outside upload_folder."""
+    from types import SimpleNamespace
+
+    from app.models import DataFile
+    from app.services.reproducibility import resolve_dataset_snapshot
+
+    upload_dir = tmp_path / "uploads"
+    upload_dir.mkdir()
+    secret = tmp_path / "secret.csv"
+    secret.write_text("col1\n1\n")
+
+    df = DataFile(
+        file_name="secret.csv",
+        disk_name="../secret.csv",
+        file_type="csv",
+        target_column="col1",
+        row_count=1,
+    )
+    db_session.add(df)
+    db_session.commit()
+    db_session.refresh(df)
+
+    monkeypatch.setattr(
+        "app.services.reproducibility.get_settings",
+        lambda: SimpleNamespace(upload_folder=str(upload_dir)),
+    )
+    snapshot = resolve_dataset_snapshot(db_session, df.id)
+    assert snapshot is not None
+    assert snapshot["fingerprint"] is None
+    assert snapshot["file_size_bytes"] is None

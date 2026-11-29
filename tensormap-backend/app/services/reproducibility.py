@@ -69,9 +69,15 @@ def compute_file_fingerprint(
         if os.path.isdir(path):
             # Sort paths recursively for cross-platform deterministic order
             file_count = 0
+            real_root = os.path.realpath(path)
             for root, _, files in sorted(os.walk(path)):
                 for filename in sorted(files):
                     file_full_path = os.path.join(root, filename)
+                    if os.path.islink(file_full_path):
+                        continue
+                    real_file = os.path.realpath(file_full_path)
+                    if os.path.commonpath([real_root, real_file]) != real_root:
+                        continue
                     rel_path = os.path.relpath(file_full_path, path).replace("\\", "/")
                     hasher.update(rel_path.encode("utf-8"))
                     with open(file_full_path, "rb") as f:
@@ -123,21 +129,29 @@ def resolve_dataset_snapshot(session: Session, file_id: uuid_pkg.UUID | str | No
         return None
 
     upload_folder = get_settings().upload_folder
-    raw_file_path = os.path.join(upload_folder, file.disk_name)
+    real_upload = os.path.realpath(upload_folder)
+    raw_file_path = os.path.realpath(os.path.join(real_upload, file.disk_name))
+    in_bounds = os.path.commonpath([real_upload, raw_file_path]) == real_upload and raw_file_path != real_upload
 
-    # For zip datasets (images), preferentially hash the raw zip archive which is
-    # fast and single-pass. Fall back to extracted directory if the zip was removed.
-    fingerprint_target = raw_file_path
-    if not os.path.exists(raw_file_path) and file.file_type == "zip":
-        extracted_dir = os.path.join(upload_folder, file.disk_name.rsplit(".", 1)[0])
-        if os.path.isdir(extracted_dir):
-            fingerprint_target = extracted_dir
-
-    fingerprint = compute_file_fingerprint(fingerprint_target)
+    fingerprint = None
     file_size_bytes = None
-    if os.path.exists(raw_file_path):
-        with contextlib.suppress(OSError):
-            file_size_bytes = os.path.getsize(raw_file_path)
+    if in_bounds:
+        # For zip datasets (images), preferentially hash the raw zip archive which is
+        # fast and single-pass. Fall back to extracted directory if the zip was removed.
+        fingerprint_target = raw_file_path
+        if not os.path.exists(raw_file_path) and file.file_type == "zip":
+            extracted_dir = os.path.realpath(os.path.join(real_upload, file.disk_name.rsplit(".", 1)[0]))
+            if (
+                os.path.commonpath([real_upload, extracted_dir]) == real_upload
+                and extracted_dir != real_upload
+                and os.path.isdir(extracted_dir)
+            ):
+                fingerprint_target = extracted_dir
+
+        fingerprint = compute_file_fingerprint(fingerprint_target)
+        if os.path.exists(raw_file_path):
+            with contextlib.suppress(OSError):
+                file_size_bytes = os.path.getsize(raw_file_path)
 
     return {
         "file_id": str(file.id),

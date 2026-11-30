@@ -105,6 +105,7 @@ export default function Training() {
 
   const [selectedModel, setSelectedModel] = useState(null);
   const [activeJobId, setActiveJobId] = useState(null);
+  const [chartKey, setChartKey] = useState(0);
   const [completedJobInfo, setCompletedJobInfo] = useState(null); // { jobId, modelName }
   const [resultValues, setResultValues] = useState([]);
   const [isLoading, setIsLoading] = useState(false);
@@ -1066,8 +1067,10 @@ export default function Training() {
       {/* NEW: Live Training Metrics Chart */}
       {activeJobId && (
         <TrainingMetricsChart
+          key={`${activeJobId}-${chartKey}`}
           jobId={activeJobId}
           totalEpochs={Number(trainingConfig.epochs) || 0}
+          onResumed={() => setChartKey((value) => value + 1)}
           onComplete={(jobId) => {
             // When training completes, show export panel
             setCompletedJobInfo({ jobId, modelName: selectedModel });

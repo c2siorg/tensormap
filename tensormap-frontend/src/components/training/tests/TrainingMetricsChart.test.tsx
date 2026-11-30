@@ -291,6 +291,8 @@ describe("TrainingMetricsChart Integration", () => {
       cancelRequested: false,
       startedAt: null,
       error: null,
+      resumable: false,
+      checkpointEpoch: null,
     });
   });
 
@@ -314,6 +316,8 @@ describe("TrainingMetricsChart Integration", () => {
       cancelRequested: false,
       startedAt: new Date().toISOString(),
       error: null,
+      resumable: false,
+      checkpointEpoch: null,
     });
 
     const { container } = render(<TrainingMetricsChart jobId="test-job" totalEpochs={50} />);
@@ -340,6 +344,8 @@ describe("TrainingMetricsChart Integration", () => {
       cancelRequested: false,
       startedAt: new Date().toISOString(),
       error: null,
+      resumable: false,
+      checkpointEpoch: null,
     });
 
     rerender(<TrainingMetricsChart jobId="test-job" totalEpochs={50} />);
@@ -356,6 +362,8 @@ describe("TrainingMetricsChart Integration", () => {
       cancelRequested: false,
       startedAt: new Date().toISOString(),
       error: null,
+      resumable: false,
+      checkpointEpoch: null,
     });
 
     rerender(<TrainingMetricsChart jobId="test-job" totalEpochs={50} />);
@@ -363,6 +371,25 @@ describe("TrainingMetricsChart Integration", () => {
     await waitFor(() => {
       expect(screen.getByText(/Epoch 3/)).toBeTruthy();
     });
+  });
+
+  it("renders the resume action for a cancelled job with a checkpoint", () => {
+    vi.mocked(useTrainingMetrics).mockReturnValue({
+      metrics: [{ epoch: 1, loss: 0.9 }],
+      status: "cancelled",
+      currentEpoch: 1,
+      totalEpochs: 20,
+      cancel: vi.fn(),
+      cancelRequested: false,
+      startedAt: new Date().toISOString(),
+      error: null,
+      resumable: true,
+      checkpointEpoch: 1,
+    });
+
+    render(<TrainingMetricsChart jobId="test-job" totalEpochs={20} />);
+
+    expect(screen.getByRole("button", { name: "Resume from epoch 1" })).toBeInTheDocument();
   });
 
   it("chart is responsive", () => {
@@ -380,6 +407,8 @@ describe("TrainingMetricsChart Integration", () => {
       cancelRequested: false,
       startedAt: new Date().toISOString(),
       error: null,
+      resumable: false,
+      checkpointEpoch: null,
     });
 
     const { container } = render(

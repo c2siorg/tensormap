@@ -11,15 +11,27 @@ import LossChart from "./LossChart";
 import AccuracyChart from "./AccuracyChart";
 import MetricsSummaryBar from "./MetricsSummaryBar";
 import ReproducibilityDetails from "./ReproducibilityDetails";
+import ResumeTrainingPanel from "./ResumeTrainingPanel";
 import { TrainingMetricsChartProps } from "@/types/training";
 
 export default function TrainingMetricsChart({
   jobId,
   totalEpochs,
   onComplete,
+  onResumed,
 }: TrainingMetricsChartProps) {
-  const { metrics, status, currentEpoch, cancel, cancelRequested, startedAt, error, isCompleted } =
-    useTrainingMetrics(jobId, totalEpochs);
+  const {
+    metrics,
+    status,
+    currentEpoch,
+    cancel,
+    cancelRequested,
+    startedAt,
+    error,
+    isCompleted,
+    resumable,
+    checkpointEpoch,
+  } = useTrainingMetrics(jobId, totalEpochs);
 
   // Call onComplete when training finishes
   useEffect(() => {
@@ -83,6 +95,15 @@ export default function TrainingMetricsChart({
           </p>
         </div>
       )}
+
+      <ResumeTrainingPanel
+        jobId={jobId}
+        status={status}
+        resumable={resumable}
+        checkpointEpoch={checkpointEpoch}
+        totalEpochs={totalEpochs}
+        onResumed={onResumed}
+      />
 
       {/* Charts Grid */}
       {metrics.length > 0 && (

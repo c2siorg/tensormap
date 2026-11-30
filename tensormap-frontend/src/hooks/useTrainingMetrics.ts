@@ -20,6 +20,7 @@ import {
   cancelJob,
   getTrainingSocket,
 } from "../services/socketService";
+import { getTrainingJob } from "../services/ModelServices";
 import {
   EpochMetric,
   EpochMetricUpdate,
@@ -41,6 +42,8 @@ interface UseTrainingMetricsReturn {
   error: string | null;
   isCompleted: boolean;
   isCancelled: boolean;
+  resumable: boolean;
+  checkpointEpoch: number | null;
 }
 
 export function mergeEpochMetric(
@@ -134,8 +137,11 @@ export function useTrainingMetrics(
   const [startedAt, setStartedAt] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [isSocketConnected, setIsSocketConnected] = useState(true);
+  const [resumable, setResumable] = useState(false);
+  const [checkpointEpoch, setCheckpointEpoch] = useState<number | null>(null);
 
   const cleanupRef = useRef<(() => void) | null>(null);
+  const jobMetaRequestRef = useRef(0);
   const pollingIntervalRef = useRef<NodeJS.Timeout | null>(null);
 
   // Fetch metrics from API (fallback or initial load)
@@ -151,6 +157,22 @@ export function useTrainingMetrics(
       }
     } catch (err) {
       logger.error("Failed to fetch metrics:", err);
+    }
+  }, [jobId]);
+
+  // Read resume metadata for terminal jobs (cancelled/failed -> button).
+  const fetchJobMeta = useCallback(async () => {
+    if (!jobId) return;
+    const requestId = ++jobMetaRequestRef.current;
+    try {
+      const job = await getTrainingJob(jobId);
+      if (requestId !== jobMetaRequestRef.current) return;
+      setResumable(Boolean(job?.resumable));
+      setCheckpointEpoch(typeof job?.checkpoint_epoch === "number" ? job.checkpoint_epoch : null);
+    } catch (err) {
+      if (requestId === jobMetaRequestRef.current) {
+        logger.error("Failed to fetch training job metadata:", err);
+      }
     }
   }, [jobId]);
 
@@ -223,6 +245,17 @@ export function useTrainingMetrics(
     };
   }, [jobId, handleJobEvent, fetchMetrics]);
 
+  // Initial metadata load, and again once the job reaches a terminal state.
+  useEffect(() => {
+    fetchJobMeta();
+  }, [fetchJobMeta]);
+
+  useEffect(() => {
+    if (status === "failed" || status === "cancelled") {
+      fetchJobMeta();
+    }
+  }, [status, fetchJobMeta]);
+
   // Fallback polling when Socket.IO disconnects
   useEffect(() => {
     if (!shouldPollTrainingMetrics(jobId, isSocketConnected, status)) {
@@ -270,5 +303,7 @@ export function useTrainingMetrics(
     error,
     isCompleted: status === "completed",
     isCancelled: status === "cancelled",
+    resumable,
+    checkpointEpoch,
   };
 }

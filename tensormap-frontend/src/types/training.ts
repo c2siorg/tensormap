@@ -152,6 +152,7 @@ export interface TrainingMetricsChartProps {
   jobId: string;
   totalEpochs: number;
   onComplete?: (jobId: string) => void;
+  onResumed?: (jobId: string) => void;
 }
 
 export interface TrainingHeaderProps {

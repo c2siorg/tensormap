@@ -194,3 +194,48 @@ export const runModel = async (modelName, projectId) => {
       throw err;
     });
 };
+
+/**
+ * Reads a training job's status and resume metadata.
+ *
+ * @param {string} jobId
+ * @returns {Promise<{resumable?: boolean, checkpoint_epoch?: number|null}>}
+ */
+export const getTrainingJob = async (jobId) =>
+  axios
+    .get(`${urls.BACKEND_TRAINING_JOB}/${jobId}`)
+    .then((resp) => resp.data?.data ?? null)
+    .catch((err) => {
+      logger.error(err);
+      throw err;
+    });
+
+const RESUME_RETRY_ATTEMPTS = 10;
+const RESUME_RETRY_DELAY_MS = 1000;
+
+/**
+ * Continues a failed/cancelled job from its latest checkpoint.
+ *
+ * A cancelled worker exits at the next epoch/batch boundary, so the backend can
+ * answer "still stopping" for a moment. Only that response is retried; a
+ * changed dataset/config must surface immediately.
+ *
+ * @param {string} jobId
+ * @returns {Promise<object>} Response body from POST /model/training-job/{id}/resume
+ */
+export const resumeModelTraining = async (jobId) => {
+  for (let attempt = 1; ; attempt += 1) {
+    try {
+      const response = await axios.post(`${urls.BACKEND_TRAINING_JOB}/${jobId}/resume`);
+      return response.data;
+    } catch (error) {
+      const status = error?.response?.status;
+      const message = error?.response?.data?.message ?? "";
+      const stillStopping = status === 409 && message.toLowerCase().includes("still stopping");
+      if (!stillStopping || attempt >= RESUME_RETRY_ATTEMPTS) {
+        throw error;
+      }
+      await new Promise((resolve) => setTimeout(resolve, RESUME_RETRY_DELAY_MS));
+    }
+  }
+};

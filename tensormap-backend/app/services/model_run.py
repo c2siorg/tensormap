@@ -490,6 +490,45 @@ def _prepare_training_data(features, target_field, training_split):
     return X[:split_index], y[:split_index], X[split_index:], y[split_index:]
 
 
+def _encode_targets_for_loss(
+    y_train: Any,
+    y_test: Any,
+    loss: str | None,
+    num_classes: int | None = None,
+) -> tuple[Any, Any]:
+    """One-hot encode 1-D integer targets when using categorical_crossentropy."""
+    if loss != LossFunction.CATEGORICAL_CROSSENTROPY.value:
+        return y_train, y_test
+
+    y_train_arr = np.asarray(y_train)
+    if y_train_arr.ndim > 1 and y_train_arr.shape[1] > 1:
+        return y_train, y_test
+
+    y_test_arr = np.asarray(y_test) if y_test is not None else np.empty((0,), dtype=int)
+    inferred_classes = num_classes
+    if not inferred_classes or inferred_classes < 2:
+        max_train = int(np.max(y_train_arr)) if y_train_arr.size > 0 else 0
+        max_test = int(np.max(y_test_arr)) if y_test_arr.size > 0 else 0
+        inferred_classes = max(max_train, max_test) + 1
+
+    y_train_oh = tf.keras.utils.to_categorical(y_train_arr.ravel().astype(int), num_classes=inferred_classes)
+    y_test_oh = (
+        tf.keras.utils.to_categorical(y_test_arr.ravel().astype(int), num_classes=inferred_classes)
+        if y_test is not None and y_test_arr.size > 0
+        else y_test
+    )
+    return y_train_oh, y_test_oh
+
+
+def _resolve_image_label_mode(configured_label_mode: str, loss: str | None) -> str:
+    """Align image_dataset_from_directory label_mode with the selected loss function."""
+    if loss == LossFunction.CATEGORICAL_CROSSENTROPY.value:
+        return "categorical"
+    if loss == LossFunction.SPARSE_CATEGORICAL_CROSSENTROPY.value:
+        return "int"
+    return configured_label_mode
+
+
 def _should_skip_evaluation(callbacks: list[tf.keras.callbacks.Callback], model: tf.keras.Model) -> bool:
     """Return True if training was cancelled or stopped prematurely, skipping evaluation."""
     for cb in callbacks:
@@ -563,7 +602,7 @@ def _run(model_name: str, db: Session, job_id: str | None = None, resume: bool =
         image_size = (image_properties.image_size, image_properties.image_size)
         effective_batch_size = batch_size or image_properties.batch_size or 32
         color_mode = image_properties.color_mode
-        label_mode = image_properties.label_mode
+        label_mode = _resolve_image_label_mode(image_properties.label_mode, model_configs.loss)
 
         directory = _helper_generate_file_location(db, file_id=model_configs.file_id)
         logger.debug(
@@ -624,6 +663,16 @@ def _run(model_name: str, db: Session, job_id: str | None = None, resume: bool =
             optimizer=optimizer,
             loss=resolve_loss(model_configs.loss, from_logits=_emits_logits(model)),
             metrics=[model_configs.metric],
+        )
+
+    if model_configs.model_type == ProblemType.CLASSIFICATION:
+        out_shape = getattr(model, "output_shape", None)
+        num_classes = out_shape[-1] if isinstance(out_shape, tuple) and len(out_shape) >= 2 else None
+        y_training, y_testing = _encode_targets_for_loss(
+            y_training,
+            y_testing,
+            model_configs.loss,
+            num_classes=num_classes,
         )
 
     class_weights = None

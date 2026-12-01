@@ -81,7 +81,9 @@ export default function RocPrCurvePanel({
           className: cls.class_name,
         }));
         return {
-          name: isMultiClass ? `${cls.class_name} (AUC: ${cls.roc.auc?.toFixed(3) ?? "N/A"})` : "ROC Curve",
+          name: isMultiClass
+            ? `${cls.class_name} (AUC: ${cls.roc.auc?.toFixed(3) ?? "N/A"})`
+            : "ROC Curve",
           points,
           color,
           auc: cls.roc.auc,
@@ -94,7 +96,9 @@ export default function RocPrCurvePanel({
           className: cls.class_name,
         }));
         return {
-          name: isMultiClass ? `${cls.class_name} (PR-AUC: ${cls.pr.auc?.toFixed(3) ?? "N/A"})` : "PR Curve",
+          name: isMultiClass
+            ? `${cls.class_name} (PR-AUC: ${cls.pr.auc?.toFixed(3) ?? "N/A"})`
+            : "PR Curve",
           points,
           color,
           auc: cls.pr.auc,
@@ -152,7 +156,8 @@ export default function RocPrCurvePanel({
   }
 
   // Active single class AUC if filtered
-  const singleClass = selectedClassIndex !== "all" && activeClasses.length === 1 ? activeClasses[0] : null;
+  const singleClass =
+    selectedClassIndex !== "all" && activeClasses.length === 1 ? activeClasses[0] : null;
 
   return (
     <Card>
@@ -168,22 +173,32 @@ export default function RocPrCurvePanel({
           <div className="flex flex-wrap items-center gap-2">
             {/* Macro AUC Badges */}
             {curveType === "roc" && data.macro_roc_auc !== null && (
-              <Badge variant="outline" className="bg-blue-50 text-blue-700 border-blue-200 font-medium">
+              <Badge
+                variant="outline"
+                className="bg-blue-50 text-blue-700 border-blue-200 font-medium"
+              >
                 Macro ROC-AUC: {data.macro_roc_auc.toFixed(4)}
               </Badge>
             )}
 
             {curveType === "pr" && data.macro_pr_auc !== null && (
-              <Badge variant="outline" className="bg-purple-50 text-purple-700 border-purple-200 font-medium">
+              <Badge
+                variant="outline"
+                className="bg-purple-50 text-purple-700 border-purple-200 font-medium"
+              >
                 Macro PR-AUC: {data.macro_pr_auc.toFixed(4)}
               </Badge>
             )}
 
             {/* Single class AUC badge */}
             {singleClass && (
-              <Badge variant="outline" className="bg-emerald-50 text-emerald-700 border-emerald-200 font-medium">
+              <Badge
+                variant="outline"
+                className="bg-emerald-50 text-emerald-700 border-emerald-200 font-medium"
+              >
                 {singleClass.class_name} {curveType === "roc" ? "AUC" : "PR-AUC"}:{" "}
-                {(curveType === "roc" ? singleClass.roc.auc : singleClass.pr.auc)?.toFixed(4) ?? "N/A"}
+                {(curveType === "roc" ? singleClass.roc.auc : singleClass.pr.auc)?.toFixed(4) ??
+                  "N/A"}
               </Badge>
             )}
           </div>
@@ -204,7 +219,9 @@ export default function RocPrCurvePanel({
 
           {isMultiClass && (
             <div className="flex items-center gap-2">
-              <span className="text-xs text-gray-500 font-medium whitespace-nowrap">Class View:</span>
+              <span className="text-xs text-gray-500 font-medium whitespace-nowrap">
+                Class View:
+              </span>
               <Select
                 value={selectedClassIndex}
                 onValueChange={(val) => setSelectedClassIndex(val)}
@@ -289,13 +306,16 @@ export default function RocPrCurvePanel({
                       {curveType === "roc" ? "FPR" : "Recall"}: {Number(pt.x).toFixed(4)}
                     </p>
                     <p>
-                      {curveType === "roc" ? "TPR (Sensitivity)" : "Precision"}: {Number(pt.y).toFixed(4)}
+                      {curveType === "roc" ? "TPR (Sensitivity)" : "Precision"}:{" "}
+                      {Number(pt.y).toFixed(4)}
                     </p>
-                    {pt.threshold !== undefined && Number.isFinite(pt.threshold) && Math.abs(pt.threshold) < 1000 && (
-                      <p className="text-gray-400">
-                        Threshold: {Number(pt.threshold).toFixed(4)}
-                      </p>
-                    )}
+                    {pt.threshold !== undefined &&
+                      Number.isFinite(pt.threshold) &&
+                      Math.abs(pt.threshold) < 1000 && (
+                        <p className="text-gray-400">
+                          Threshold: {Number(pt.threshold).toFixed(4)}
+                        </p>
+                      )}
                   </div>
                 );
               }}

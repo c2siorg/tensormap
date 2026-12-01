@@ -139,7 +139,9 @@ export default function PredictionExplorer({ jobId }: PredictionExplorerProps) {
                     <th className="text-left p-2">Predicted Label</th>
                     <th
                       className="text-right p-2 cursor-pointer hover:bg-gray-100"
-                      onClick={() => setSortByConfidence(sortByConfidence === "desc" ? "asc" : "desc")}
+                      onClick={() =>
+                        setSortByConfidence(sortByConfidence === "desc" ? "asc" : "desc")
+                      }
                     >
                       Confidence {sortByConfidence === "desc" ? "↓" : "↑"}
                     </th>
@@ -152,7 +154,7 @@ export default function PredictionExplorer({ jobId }: PredictionExplorerProps) {
                     .sort((a, b) =>
                       sortByConfidence === "desc"
                         ? b.confidence - a.confidence
-                        : a.confidence - b.confidence
+                        : a.confidence - b.confidence,
                     )
                     .map((pred: Prediction) => (
                       <Fragment key={pred.index}>
@@ -193,7 +195,9 @@ export default function PredictionExplorer({ jobId }: PredictionExplorerProps) {
                               <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                                 {/* Probability Breakdown */}
                                 <div>
-                                  <h4 className="text-sm font-semibold mb-2">Probability Breakdown</h4>
+                                  <h4 className="text-sm font-semibold mb-2">
+                                    Probability Breakdown
+                                  </h4>
                                   <div className="space-y-1">
                                     {pred.probabilities.map((prob, idx) => (
                                       <div key={idx} className="flex items-center gap-2">
@@ -204,7 +208,9 @@ export default function PredictionExplorer({ jobId }: PredictionExplorerProps) {
                                             style={{ width: `${(prob * 100).toFixed(0)}%` }}
                                           />
                                         </div>
-                                        <span className="text-xs w-12 text-right">{(prob * 100).toFixed(1)}%</span>
+                                        <span className="text-xs w-12 text-right">
+                                          {(prob * 100).toFixed(1)}%
+                                        </span>
                                       </div>
                                     ))}
                                   </div>
@@ -235,7 +241,8 @@ export default function PredictionExplorer({ jobId }: PredictionExplorerProps) {
             {/* Pagination */}
             <div className="mt-4 flex items-center justify-between">
               <div className="text-sm text-gray-600">
-                Showing {data.offset + 1} - {Math.min(data.offset + ITEMS_PER_PAGE, data.total)} of {data.total}
+                Showing {data.offset + 1} - {Math.min(data.offset + ITEMS_PER_PAGE, data.total)} of{" "}
+                {data.total}
               </div>
               <div className="flex items-center gap-2">
                 <Button

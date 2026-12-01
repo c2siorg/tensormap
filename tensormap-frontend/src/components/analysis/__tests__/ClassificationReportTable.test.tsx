@@ -46,14 +46,14 @@ describe("ClassificationReportTable", () => {
 
   it("sorts by F1 on click", () => {
     render(<ClassificationReportTable {...mockData} />);
-    
+
     // Find F1-Score header
     const f1Header = screen.getByText(/F1-Score/);
     expect(f1Header).toBeInTheDocument();
-    
+
     // Click to sort
     fireEvent.click(f1Header);
-    
+
     // Component should re-render with sorted data
     // We verify by checking the table is still rendered
     expect(screen.getByText("Class A")).toBeInTheDocument();
@@ -61,7 +61,7 @@ describe("ClassificationReportTable", () => {
 
   it("renders all metrics columns", () => {
     render(<ClassificationReportTable {...mockData} />);
-    
+
     expect(screen.getByText(/Precision/)).toBeInTheDocument();
     expect(screen.getByText(/Recall/)).toBeInTheDocument();
     expect(screen.getByText(/F1-Score/)).toBeInTheDocument();
@@ -70,14 +70,14 @@ describe("ClassificationReportTable", () => {
 
   it("shows macro and weighted averages", () => {
     render(<ClassificationReportTable {...mockData} />);
-    
+
     expect(screen.getByText("Macro Avg")).toBeInTheDocument();
     expect(screen.getByText("Weighted Avg")).toBeInTheDocument();
   });
 
   it("displays per-class metrics", () => {
     render(<ClassificationReportTable {...mockData} />);
-    
+
     mockData.classNames.forEach((className) => {
       expect(screen.getByText(className)).toBeInTheDocument();
     });

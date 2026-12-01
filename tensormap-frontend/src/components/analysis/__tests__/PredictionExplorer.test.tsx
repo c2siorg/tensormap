@@ -34,7 +34,7 @@ describe("PredictionExplorer", () => {
           predicted_class: 2,
           predicted_class_name: "Class C",
           confidence: 0.65,
-          probabilities: [0.15, 0.20, 0.65],
+          probabilities: [0.15, 0.2, 0.65],
           features: { f1: 2.1, f2: 4.5 },
           is_correct: false,
         },

@@ -54,11 +54,11 @@ async function fetchRegistry(): Promise<LayerRegistryResponse> {
     }
 
     const rawData: LayerSpec[] = await response.json();
-    
+
     // Transform flat array into categorized structure
     const layersByCategory: Record<string, LayerSpec[]> = {};
     const categoriesSet = new Set<string>();
-    
+
     for (const layer of rawData) {
       if (!layersByCategory[layer.category]) {
         layersByCategory[layer.category] = [];
@@ -66,12 +66,12 @@ async function fetchRegistry(): Promise<LayerRegistryResponse> {
       layersByCategory[layer.category].push(layer);
       categoriesSet.add(layer.category);
     }
-    
+
     const data: LayerRegistryResponse = {
       categories: Array.from(categoriesSet).sort(),
       layers: layersByCategory,
     };
-    
+
     cachedRegistry = data;
 
     // Notify all waiting listeners

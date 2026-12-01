@@ -65,7 +65,9 @@ export default function ReproducibilityDetails({ jobId }: ReproducibilityDetails
       } catch (err: any) {
         if (!isMounted) return;
         logger.error("Failed to load reproducibility snapshot:", err);
-        setError(err.response?.data?.message || err.message || "Failed to load reproducibility metadata");
+        setError(
+          err.response?.data?.message || err.message || "Failed to load reproducibility metadata",
+        );
       } finally {
         if (isMounted) setLoading(false);
       }
@@ -129,7 +131,8 @@ export default function ReproducibilityDetails({ jobId }: ReproducibilityDetails
         </CardHeader>
         <CardContent>
           <p className="text-xs text-muted-foreground">
-            Legacy jobs executed prior to snapshot tracking do not include content fingerprints or runtime environment archives.
+            Legacy jobs executed prior to snapshot tracking do not include content fingerprints or
+            runtime environment archives.
           </p>
         </CardContent>
       </Card>
@@ -145,7 +148,9 @@ export default function ReproducibilityDetails({ jobId }: ReproducibilityDetails
           <div>
             <div className="flex items-center gap-2">
               <Fingerprint className="h-5 w-5 text-primary" />
-              <CardTitle className="text-base font-semibold">Reproducibility & Execution Context</CardTitle>
+              <CardTitle className="text-base font-semibold">
+                Reproducibility & Execution Context
+              </CardTitle>
               <Badge variant="outline" className="text-xs font-mono">
                 Job {jobId.slice(0, 8)}
               </Badge>
@@ -187,7 +192,10 @@ export default function ReproducibilityDetails({ jobId }: ReproducibilityDetails
             <div className="space-y-1.5 text-xs">
               <div className="flex justify-between">
                 <span className="text-muted-foreground">File:</span>
-                <span className="font-medium truncate max-w-[150px]" title={dataset?.file_name || ""}>
+                <span
+                  className="font-medium truncate max-w-[150px]"
+                  title={dataset?.file_name || ""}
+                >
                   {dataset?.file_name || "Unavailable"}
                 </span>
               </div>
@@ -207,7 +215,9 @@ export default function ReproducibilityDetails({ jobId }: ReproducibilityDetails
               </div>
 
               <div className="pt-1">
-                <span className="text-muted-foreground block mb-1">Content Fingerprint (SHA-256):</span>
+                <span className="text-muted-foreground block mb-1">
+                  Content Fingerprint (SHA-256):
+                </span>
                 {dataset?.fingerprint ? (
                   <div className="flex items-center justify-between gap-1 bg-muted px-2 py-1 rounded font-mono text-[11px]">
                     <span className="truncate" title={dataset.fingerprint}>
@@ -255,7 +265,9 @@ export default function ReproducibilityDetails({ jobId }: ReproducibilityDetails
               </div>
               <div className="flex justify-between">
                 <span className="text-muted-foreground">Optimizer:</span>
-                <span className="font-medium capitalize">{training_config?.optimizer || "Unavailable"}</span>
+                <span className="font-medium capitalize">
+                  {training_config?.optimizer || "Unavailable"}
+                </span>
               </div>
               <div className="flex justify-between">
                 <span className="text-muted-foreground">Learning Rate:</span>
@@ -267,8 +279,12 @@ export default function ReproducibilityDetails({ jobId }: ReproducibilityDetails
               </div>
               <div className="flex justify-between">
                 <span className="text-muted-foreground">Loss / Metric:</span>
-                <span className="font-medium truncate max-w-[140px]" title={`${training_config?.loss || ""} / ${training_config?.metric || ""}`}>
-                  {training_config?.loss || "Unavailable"} / {training_config?.metric || "Unavailable"}
+                <span
+                  className="font-medium truncate max-w-[140px]"
+                  title={`${training_config?.loss || ""} / ${training_config?.metric || ""}`}
+                >
+                  {training_config?.loss || "Unavailable"} /{" "}
+                  {training_config?.metric || "Unavailable"}
                 </span>
               </div>
               <div className="flex justify-between">

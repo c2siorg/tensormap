@@ -45,7 +45,7 @@ describe("RocPrCurvePanel", () => {
       },
     ],
     macro_roc_auc: 0.895,
-    macro_pr_auc: 0.860,
+    macro_pr_auc: 0.86,
     is_binary: false,
     class_names: ["Setosa", "Versicolor"],
     n_samples: 100,
@@ -86,7 +86,7 @@ describe("RocPrCurvePanel", () => {
 
     expect(screen.getByText("ROC & Precision-Recall Curves")).toBeInTheDocument();
     expect(
-      screen.getByText("Threshold-varying diagnostic performance across decision boundaries")
+      screen.getByText("Threshold-varying diagnostic performance across decision boundaries"),
     ).toBeInTheDocument();
     expect(screen.getByText(/Macro ROC-AUC:/)).toBeInTheDocument();
     expect(screen.getByRole("tab", { name: "ROC Curve" })).toBeInTheDocument();
@@ -134,7 +134,7 @@ describe("RocPrCurvePanel", () => {
     render(<RocPrCurvePanel data={null} />);
 
     expect(
-      screen.getByText("No curve evaluation data available for this model.")
+      screen.getByText("No curve evaluation data available for this model."),
     ).toBeInTheDocument();
   });
 });

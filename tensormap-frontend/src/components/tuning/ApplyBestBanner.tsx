@@ -51,8 +51,12 @@ export default function ApplyBestBanner({
         <div className="flex items-start justify-between gap-4">
           <div className="flex-1">
             <div className="flex items-center gap-2 mb-3">
-              <CheckCircle2 className={applied ? "w-5 h-5 text-green-600" : "w-5 h-5 text-blue-600"} />
-              <h3 className={applied ? "font-semibold text-green-900" : "font-semibold text-blue-900"}>
+              <CheckCircle2
+                className={applied ? "w-5 h-5 text-green-600" : "w-5 h-5 text-blue-600"}
+              />
+              <h3
+                className={applied ? "font-semibold text-green-900" : "font-semibold text-blue-900"}
+              >
                 {applied ? "✓ Best parameters applied" : "Best Parameters Found"}
               </h3>
             </div>
@@ -67,9 +71,7 @@ export default function ApplyBestBanner({
               {bestParams.lr != null && (
                 <div>
                   <span className="text-xs text-gray-600 uppercase">Learning Rate</span>
-                  <p className="font-medium font-mono">
-                    {Number(bestParams.lr).toExponential(2)}
-                  </p>
+                  <p className="font-medium font-mono">{Number(bestParams.lr).toExponential(2)}</p>
                 </div>
               )}
               {bestParams.batch_size != null && (

@@ -49,7 +49,7 @@ jobs:
       - name: Prettier
         id: prettier
         continue-on-error: true
-        run: npx prettier --check "src/**/*.{js,jsx,json,css}"
+        run: npx prettier --check "src/**/*.{js,jsx,ts,tsx,json,css}"
 
       - name: Fail if checks failed
         if: steps.eslint.outcome == 'failure' || steps.prettier.outcome == 'failure'

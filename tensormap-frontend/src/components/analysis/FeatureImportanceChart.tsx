@@ -63,7 +63,8 @@ export default function FeatureImportanceChart({
       <CardHeader>
         <CardTitle className="text-base">Feature Importance</CardTitle>
         <p className="text-xs text-gray-500 mt-1">
-          Permutation importance (mean ± std across {importancesMean.length > 0 ? "10 repeats" : "N/A"})
+          Permutation importance (mean ± std across{" "}
+          {importancesMean.length > 0 ? "10 repeats" : "N/A"})
         </p>
       </CardHeader>
       <CardContent>
@@ -75,12 +76,7 @@ export default function FeatureImportanceChart({
           >
             <CartesianGrid strokeDasharray="3 3" />
             <XAxis type="number" />
-            <YAxis
-              type="category"
-              dataKey="feature"
-              width={90}
-              tick={{ fontSize: 11 }}
-            />
+            <YAxis type="category" dataKey="feature" width={90} tick={{ fontSize: 11 }} />
             <Tooltip
               formatter={(value: number) => value.toFixed(4)}
               labelFormatter={(label) => `Feature: ${label}`}

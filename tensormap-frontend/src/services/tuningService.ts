@@ -148,8 +148,7 @@ export function subscribeToTuning(
   s.on("tuning_progress", handler);
 
   // Re-subscribe on reconnect (server forgets room membership).
-  const emitSubscribe = () =>
-    s.emit("subscribe_tuning", { tuning_id: tuningId });
+  const emitSubscribe = () => s.emit("subscribe_tuning", { tuning_id: tuningId });
   s.on("connect", emitSubscribe);
   if (s.connected) {
     emitSubscribe();

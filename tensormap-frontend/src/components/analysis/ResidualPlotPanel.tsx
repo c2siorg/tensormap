@@ -61,7 +61,10 @@ export default function ResidualPlotPanel({
               MSE: {mse.toFixed(4)}
             </Badge>
             {typeof rmse === "number" && (
-              <Badge variant="outline" className="bg-emerald-50 text-emerald-700 border-emerald-200">
+              <Badge
+                variant="outline"
+                className="bg-emerald-50 text-emerald-700 border-emerald-200"
+              >
                 RMSE: {rmse.toFixed(4)}
               </Badge>
             )}
@@ -93,12 +96,7 @@ export default function ResidualPlotPanel({
               cursor={{ strokeDasharray: "3 3" }}
               formatter={(value: number) => value.toFixed(4)}
             />
-            <Scatter
-              name="Predictions"
-              data={scatterData}
-              fill="#3b82f6"
-              fillOpacity={0.6}
-            />
+            <Scatter name="Predictions" data={scatterData} fill="#3b82f6" fillOpacity={0.6} />
             {/* Perfect prediction line (y=x) */}
             <ReferenceLine
               segment={[
@@ -118,7 +116,8 @@ export default function ResidualPlotPanel({
             <strong>Red dashed line:</strong> Perfect predictions (actual = predicted)
           </p>
           <p>
-            <strong>Blue dots:</strong> Model predictions. Closer to the red line indicates better performance.
+            <strong>Blue dots:</strong> Model predictions. Closer to the red line indicates better
+            performance.
           </p>
         </div>
       </CardContent>

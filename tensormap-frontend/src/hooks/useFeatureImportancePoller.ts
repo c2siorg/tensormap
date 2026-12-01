@@ -34,9 +34,7 @@ interface UseFeatureImportancePollerReturn {
  * @param jobId - Training job ID to fetch feature importance for.
  *                Pass null to disable polling.
  */
-export function useFeatureImportancePoller(
-  jobId: string | null,
-): UseFeatureImportancePollerReturn {
+export function useFeatureImportancePoller(jobId: string | null): UseFeatureImportancePollerReturn {
   const [data, setData] = useState<FeatureImportanceData | null>(null);
   const [isLoading, setIsLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -54,13 +52,10 @@ export function useFeatureImportancePoller(
     if (!jobId) return;
 
     try {
-      const response = await axios.get(
-        `${BACKEND_MODEL_ANALYSIS}/${jobId}/feature-importance`,
-        {
-          // Don't throw on 202 — it's expected during computation
-          validateStatus: (status: number) => status === 200 || status === 202,
-        },
-      );
+      const response = await axios.get(`${BACKEND_MODEL_ANALYSIS}/${jobId}/feature-importance`, {
+        // Don't throw on 202 — it's expected during computation
+        validateStatus: (status: number) => status === 200 || status === 202,
+      });
 
       if (response.status === 200) {
         setData(response.data as FeatureImportanceData);

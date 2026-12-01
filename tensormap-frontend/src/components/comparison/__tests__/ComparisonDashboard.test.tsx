@@ -141,7 +141,9 @@ describe("ComparisonDashboard", () => {
     rerender(<ComparisonDashboard modelName="model_b" />);
 
     await waitFor(() => {
-      expect(screen.getByText("Select training runs above to compare their metrics")).toBeInTheDocument();
+      expect(
+        screen.getByText("Select training runs above to compare their metrics"),
+      ).toBeInTheDocument();
     });
     expect(screen.queryByText("Comparison Summary")).not.toBeInTheDocument();
   });

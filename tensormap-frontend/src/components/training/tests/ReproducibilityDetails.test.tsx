@@ -117,7 +117,9 @@ describe("ReproducibilityDetails", () => {
     await waitFor(() => {
       expect(screen.getByText(/no reproducibility snapshot recorded/i)).toBeInTheDocument();
     });
-    expect(screen.getByText(/legacy jobs executed prior to snapshot tracking/i)).toBeInTheDocument();
+    expect(
+      screen.getByText(/legacy jobs executed prior to snapshot tracking/i),
+    ).toBeInTheDocument();
   });
 
   it("distinguishes unconfigured values from unavailable values", async () => {

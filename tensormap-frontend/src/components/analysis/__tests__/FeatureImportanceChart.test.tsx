@@ -15,28 +15,28 @@ describe("FeatureImportanceChart", () => {
 
   it("shows error bars", () => {
     const { container } = render(<FeatureImportanceChart {...mockData} />);
-    
+
     // Recharts renders in responsive container
     expect(container.querySelector(".recharts-responsive-container")).toBeInTheDocument();
   });
 
   it("collapses low-importance features", () => {
     render(<FeatureImportanceChart {...mockData} />);
-    
+
     // Should show toggle button for low-importance features
     const toggleButton = screen.getByText(/low-importance features/i);
     expect(toggleButton).toBeInTheDocument();
-    
+
     // Click to expand
     fireEvent.click(toggleButton);
-    
+
     // Button text should change
     expect(screen.getByText(/Hide.*low-importance features/i)).toBeInTheDocument();
   });
 
   it("renders legend with color categories", () => {
     render(<FeatureImportanceChart {...mockData} />);
-    
+
     expect(screen.getByText(/High importance/)).toBeInTheDocument();
     expect(screen.getByText(/Medium importance/)).toBeInTheDocument();
     expect(screen.getByText(/Low importance/)).toBeInTheDocument();
@@ -44,7 +44,7 @@ describe("FeatureImportanceChart", () => {
 
   it("renders all features", () => {
     render(<FeatureImportanceChart {...mockData} />);
-    
+
     // High importance features should be visible initially
     // Recharts may not render text in test environment due to SVG rendering
     // Verify structure instead

@@ -51,13 +51,19 @@ export default function ConfusionMatrixPanel({
         <div className="overflow-x-auto">
           <div className="inline-block min-w-full">
             {/* Matrix Grid */}
-            <div className="grid gap-0" style={{ gridTemplateColumns: `auto repeat(${numClasses}, 1fr)` }}>
+            <div
+              className="grid gap-0"
+              style={{ gridTemplateColumns: `auto repeat(${numClasses}, 1fr)` }}
+            >
               {/* Top-left corner (empty) */}
               <div className="p-2 text-xs font-medium text-gray-500"></div>
 
               {/* Column headers (Predicted) */}
               {classNames.map((name, idx) => (
-                <div key={`col-${idx}`} className="p-2 text-xs font-medium text-center text-gray-700">
+                <div
+                  key={`col-${idx}`}
+                  className="p-2 text-xs font-medium text-center text-gray-700"
+                >
                   {name}
                 </div>
               ))}
@@ -85,7 +91,8 @@ export default function ConfusionMatrixPanel({
 
                         {/* Hover Tooltip */}
                         <div className="absolute hidden group-hover:block bg-gray-900 text-white text-xs rounded px-2 py-1 z-10 -top-8 left-1/2 transform -translate-x-1/2 whitespace-nowrap">
-                          Predicted: {classNames[colIdx]} | Actual: {classNames[rowIdx]} | Count: {value}
+                          Predicted: {classNames[colIdx]} | Actual: {classNames[rowIdx]} | Count:{" "}
+                          {value}
                           <div className="absolute top-full left-1/2 transform -translate-x-1/2 w-0 h-0 border-l-4 border-r-4 border-t-4 border-transparent border-t-gray-900"></div>
                         </div>
                       </div>

@@ -46,7 +46,7 @@ export default function AnalysisDashboard({ jobId }: AnalysisDashboardProps) {
     try {
       const response = await axios.get(
         `${BACKEND_MODEL_ANALYSIS}/${jobId}/export?format=${exportFormat}`,
-        { responseType: "blob" }
+        { responseType: "blob" },
       );
       const blob = new Blob([response.data], {
         type: exportFormat === "json" ? "application/json" : "text/csv",
@@ -83,10 +83,7 @@ export default function AnalysisDashboard({ jobId }: AnalysisDashboardProps) {
         }
       }
       setExportError(
-        parsedDetail ||
-          err.response?.data?.detail ||
-          err.message ||
-          "Failed to export analysis"
+        parsedDetail || err.response?.data?.detail || err.message || "Failed to export analysis",
       );
     } finally {
       setIsExporting(false);
@@ -302,11 +299,7 @@ export default function AnalysisDashboard({ jobId }: AnalysisDashboardProps) {
           <LayerHealthPanel jobId={jobId} />
 
           {/* ROC & Precision-Recall Diagnostic Curves */}
-          <RocPrCurvePanel
-            data={rocData}
-            isLoading={isLoadingRoc}
-            error={rocError}
-          />
+          <RocPrCurvePanel data={rocData} isLoading={isLoadingRoc} error={rocError} />
 
           {/* Probability Calibration & Reliability Analysis */}
           <CalibrationCurvePanel jobId={jobId} />

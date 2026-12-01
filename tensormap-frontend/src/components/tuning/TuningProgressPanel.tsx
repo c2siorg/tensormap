@@ -42,9 +42,9 @@ export default function TuningProgressPanel({
   onCancel,
   onComplete,
 }: TuningProgressPanelProps) {
-  const [status, setStatus] = useState<"pending" | "running" | "completed" | "cancelled" | "failed">(
-    "pending",
-  );
+  const [status, setStatus] = useState<
+    "pending" | "running" | "completed" | "cancelled" | "failed"
+  >("pending");
   const [completedTrials, setCompletedTrials] = useState(0);
   const [trials, setTrials] = useState<TuningTrialSummary[]>([]);
   const [bestJobId, setBestJobId] = useState<string | null>(null);
@@ -59,7 +59,8 @@ export default function TuningProgressPanel({
         // Handle catch-up: restore current state
         setCompletedTrials(data.completed_trials ?? 0);
         setStatus(
-          (data.status as "pending" | "running" | "completed" | "cancelled" | "failed") || "pending",
+          (data.status as "pending" | "running" | "completed" | "cancelled" | "failed") ||
+            "pending",
         );
         setEarlyStopped(data.early_stopped || false);
         if (data.best_job_id) {
@@ -69,7 +70,11 @@ export default function TuningProgressPanel({
           setTrials(data.trials);
           if (data.best_job_id) {
             const bestTrial = data.trials.find((t) => t.job_id === data.best_job_id);
-            if (bestTrial && bestTrial.metric_value !== null && bestTrial.metric_value !== undefined) {
+            if (
+              bestTrial &&
+              bestTrial.metric_value !== null &&
+              bestTrial.metric_value !== undefined
+            ) {
               setBestMetric(bestTrial.metric_value);
             }
           }
@@ -111,8 +116,7 @@ export default function TuningProgressPanel({
         }
       } else if (data.type === "tuning_complete") {
         // Tuning finished
-        const nextStatus =
-          (data.status as "completed" | "cancelled" | "failed") || "completed";
+        const nextStatus = (data.status as "completed" | "cancelled" | "failed") || "completed";
         setStatus(nextStatus);
         if (nextStatus === "completed") {
           setCompletedTrials(totalTrials);

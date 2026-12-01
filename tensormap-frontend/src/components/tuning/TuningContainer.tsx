@@ -139,11 +139,7 @@ export default function TuningContainer({ modelName }: TuningContainerProps) {
 
       {/* Configuration Form (only show if no active tuning) */}
       {!tuningId && (
-        <TuningConfigForm
-          modelName={modelName}
-          onStart={handleStart}
-          estimateTime={estimateTime}
-        />
+        <TuningConfigForm modelName={modelName} onStart={handleStart} estimateTime={estimateTime} />
       )}
 
       {/* Apply Best Banner (show after successful completion) */}

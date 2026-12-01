@@ -113,6 +113,8 @@ describe("TuningContainer", () => {
 
     // Reset button returns to config form
     await user.click(screen.getByRole("button", { name: /Configure New Sweep/i }));
-    expect(screen.getByRole("button", { name: /Start Hyperparameter Tuning/i })).toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: /Start Hyperparameter Tuning/i }),
+    ).toBeInTheDocument();
   });
 });

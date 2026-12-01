@@ -50,7 +50,9 @@ export default function ClassificationReportTable({
       let bVal: number | string = b[sortField];
 
       if (typeof aVal === "string") {
-        return sortDirection === "asc" ? aVal.localeCompare(bVal as string) : (bVal as string).localeCompare(aVal);
+        return sortDirection === "asc"
+          ? aVal.localeCompare(bVal as string)
+          : (bVal as string).localeCompare(aVal);
       }
 
       const diff = (aVal as number) - (bVal as number);

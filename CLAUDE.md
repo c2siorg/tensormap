@@ -45,7 +45,7 @@ npm run build                  # Production build
 npm run lint                   # ESLint check
 npm run lint:fix               # ESLint auto-fix
 npm run prettier               # Format with Prettier
-npx prettier --check "src/**/*.{js,jsx,json,css}"   # Prettier check, as run in CI
+npx prettier --check "src/**/*.{js,jsx,ts,tsx,json,css}"   # Prettier check, as run in CI
 ```
 
 ### Docker (from repo root)

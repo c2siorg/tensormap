@@ -83,7 +83,10 @@ export default function ComparisonDashboard({ modelName }: ComparisonDashboardPr
       setError(null);
 
       try {
-        const response = await compareJobs(selectedJobIds, activeMetric === "loss" ? "val_loss" : "val_accuracy");
+        const response = await compareJobs(
+          selectedJobIds,
+          activeMetric === "loss" ? "val_loss" : "val_accuracy",
+        );
         setComparisonData(response.data.data.jobs || []);
       } catch (err: any) {
         setError(
@@ -114,37 +117,37 @@ export default function ComparisonDashboard({ modelName }: ComparisonDashboardPr
     });
   };
 
-  const resolveLossMetric = (metric: any): number | undefined =>
-    metric?.val_loss ?? metric?.loss;
+  const resolveLossMetric = (metric: any): number | undefined => metric?.val_loss ?? metric?.loss;
 
   const resolveAccuracyMetric = (metric: any): number | undefined =>
     metric?.val_accuracy ?? metric?.accuracy;
 
   // Prepare chart data
-  const chartData = comparisonData.length > 0
-    ? (() => {
-        const allEpochs = new Set<number>();
-        comparisonData.forEach((job) => {
-          job.metrics.forEach((m) => allEpochs.add(m.epoch));
-        });
-
-        return Array.from(allEpochs)
-          .sort((a, b) => a - b)
-          .map((epoch) => {
-            const point: any = { epoch };
-            comparisonData.forEach((job, idx) => {
-              const metric = job.metrics.find((m) => m.epoch === epoch);
-              if (metric) {
-                point[`job${idx}`] =
-                  activeMetric === "loss"
-                    ? resolveLossMetric(metric)
-                    : resolveAccuracyMetric(metric);
-              }
-            });
-            return point;
+  const chartData =
+    comparisonData.length > 0
+      ? (() => {
+          const allEpochs = new Set<number>();
+          comparisonData.forEach((job) => {
+            job.metrics.forEach((m) => allEpochs.add(m.epoch));
           });
-      })()
-    : [];
+
+          return Array.from(allEpochs)
+            .sort((a, b) => a - b)
+            .map((epoch) => {
+              const point: any = { epoch };
+              comparisonData.forEach((job, idx) => {
+                const metric = job.metrics.find((m) => m.epoch === epoch);
+                if (metric) {
+                  point[`job${idx}`] =
+                    activeMetric === "loss"
+                      ? resolveLossMetric(metric)
+                      : resolveAccuracyMetric(metric);
+                }
+              });
+              return point;
+            });
+        })()
+      : [];
 
   // Export to CSV
   const exportCSV = () => {
@@ -155,7 +158,15 @@ export default function ComparisonDashboard({ modelName }: ComparisonDashboardPr
       return /[",\n\r]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
     };
 
-    const headers = ["Job ID", "Optimizer", "Learning Rate", "Batch Size", "Epochs", "Final Loss", "Final Accuracy"];
+    const headers = [
+      "Job ID",
+      "Optimizer",
+      "Learning Rate",
+      "Batch Size",
+      "Epochs",
+      "Final Loss",
+      "Final Accuracy",
+    ];
     const rows = comparisonData.map((job) => {
       const finalMetrics = job.metrics[job.metrics.length - 1] || {};
       const hp = job.hyperparams || {};
@@ -185,33 +196,34 @@ export default function ComparisonDashboard({ modelName }: ComparisonDashboardPr
   };
 
   // Find best job
-  const bestJobId = comparisonData.length > 0
-    ? (() => {
-        const jobsWithFinalMetric = comparisonData
-          .map((job) => {
-            const finalMetrics = job.metrics[job.metrics.length - 1];
-            const val =
-              activeMetric === "loss"
-                ? resolveLossMetric(finalMetrics)
-                : resolveAccuracyMetric(finalMetrics);
-            return {
-              job_id: job.job_id,
-              finalMetric: val,
-            };
-          })
-          .filter((j) => j.finalMetric !== undefined && j.finalMetric !== null);
+  const bestJobId =
+    comparisonData.length > 0
+      ? (() => {
+          const jobsWithFinalMetric = comparisonData
+            .map((job) => {
+              const finalMetrics = job.metrics[job.metrics.length - 1];
+              const val =
+                activeMetric === "loss"
+                  ? resolveLossMetric(finalMetrics)
+                  : resolveAccuracyMetric(finalMetrics);
+              return {
+                job_id: job.job_id,
+                finalMetric: val,
+              };
+            })
+            .filter((j) => j.finalMetric !== undefined && j.finalMetric !== null);
 
-        if (jobsWithFinalMetric.length === 0) return null;
+          if (jobsWithFinalMetric.length === 0) return null;
 
-        return activeMetric === "loss"
-          ? jobsWithFinalMetric.reduce((best, curr) =>
-              (curr.finalMetric! < best.finalMetric! ? curr : best)
-            ).job_id
-          : jobsWithFinalMetric.reduce((best, curr) =>
-              (curr.finalMetric! > best.finalMetric! ? curr : best)
-            ).job_id;
-      })()
-    : null;
+          return activeMetric === "loss"
+            ? jobsWithFinalMetric.reduce((best, curr) =>
+                curr.finalMetric! < best.finalMetric! ? curr : best,
+              ).job_id
+            : jobsWithFinalMetric.reduce((best, curr) =>
+                curr.finalMetric! > best.finalMetric! ? curr : best,
+              ).job_id;
+        })()
+      : null;
 
   return (
     <div className="space-y-6">
@@ -219,8 +231,7 @@ export default function ComparisonDashboard({ modelName }: ComparisonDashboardPr
         <CardHeader>
           <CardTitle>Training Run Comparison</CardTitle>
           <CardDescription>
-            Compare metrics across multiple training runs for{" "}
-            <strong>{modelName}</strong>
+            Compare metrics across multiple training runs for <strong>{modelName}</strong>
           </CardDescription>
         </CardHeader>
         <CardContent className="space-y-6">
@@ -255,16 +266,11 @@ export default function ComparisonDashboard({ modelName }: ComparisonDashboardPr
                         onCheckedChange={() => toggleJobSelection(job.job_id)}
                       />
                       {selectedJobIds.includes(job.job_id) && (
-                        <div
-                          className="w-3 h-3 rounded-full"
-                          style={{ backgroundColor: color }}
-                        />
+                        <div className="w-3 h-3 rounded-full" style={{ backgroundColor: color }} />
                       )}
                       <div className="flex-1">
                         <span className="font-medium">Run {idx + 1}</span>
-                        <span className="text-sm text-gray-600 ml-2">
-                          {job.job_id.slice(0, 8)}
-                        </span>
+                        <span className="text-sm text-gray-600 ml-2">{job.job_id.slice(0, 8)}</span>
                         <Badge className="ml-2" variant="outline">
                           {job.status}
                         </Badge>
@@ -292,7 +298,10 @@ export default function ComparisonDashboard({ modelName }: ComparisonDashboardPr
           {!loading && comparisonData.length > 0 && (
             <>
               {/* Metric Tabs */}
-              <Tabs value={activeMetric} onValueChange={(v) => setActiveMetric(v as "loss" | "accuracy")}>
+              <Tabs
+                value={activeMetric}
+                onValueChange={(v) => setActiveMetric(v as "loss" | "accuracy")}
+              >
                 <TabsList>
                   <TabsTrigger value="loss">Loss</TabsTrigger>
                   <TabsTrigger value="accuracy">Accuracy</TabsTrigger>
@@ -302,14 +311,25 @@ export default function ComparisonDashboard({ modelName }: ComparisonDashboardPr
                   {/* Comparison Chart */}
                   <Card>
                     <CardHeader>
-                      <CardTitle>{activeMetric === "loss" ? "Loss" : "Accuracy"} Comparison</CardTitle>
+                      <CardTitle>
+                        {activeMetric === "loss" ? "Loss" : "Accuracy"} Comparison
+                      </CardTitle>
                     </CardHeader>
                     <CardContent>
                       <ResponsiveContainer width="100%" height={400}>
                         <LineChart data={chartData}>
                           <CartesianGrid strokeDasharray="3 3" />
-                          <XAxis dataKey="epoch" label={{ value: "Epoch", position: "insideBottom", offset: -5 }} />
-                          <YAxis label={{ value: activeMetric === "loss" ? "Loss" : "Accuracy", angle: -90, position: "insideLeft" }} />
+                          <XAxis
+                            dataKey="epoch"
+                            label={{ value: "Epoch", position: "insideBottom", offset: -5 }}
+                          />
+                          <YAxis
+                            label={{
+                              value: activeMetric === "loss" ? "Loss" : "Accuracy",
+                              angle: -90,
+                              position: "insideLeft",
+                            }}
+                          />
                           <Tooltip />
                           <Legend />
                           {comparisonData.map((job, idx) => (
@@ -359,7 +379,10 @@ export default function ComparisonDashboard({ modelName }: ComparisonDashboardPr
                             const isBest = job.job_id === bestJobId;
 
                             return (
-                              <TableRow key={job.job_id} className={isBest ? "bg-green-50 font-medium" : ""}>
+                              <TableRow
+                                key={job.job_id}
+                                className={isBest ? "bg-green-50 font-medium" : ""}
+                              >
                                 <TableCell>
                                   <div className="flex items-center gap-2">
                                     <div
@@ -367,32 +390,31 @@ export default function ComparisonDashboard({ modelName }: ComparisonDashboardPr
                                       style={{ backgroundColor: COLORS[idx] }}
                                     />
                                     Run {idx + 1}
-                                    {isBest && (
-                                      <Badge className="bg-green-600">BEST</Badge>
-                                    )}
+                                    {isBest && <Badge className="bg-green-600">BEST</Badge>}
                                   </div>
                                 </TableCell>
-                                <TableCell className="capitalize">
-                                  {hp.optimizer || "—"}
-                                </TableCell>
+                                <TableCell className="capitalize">{hp.optimizer || "—"}</TableCell>
                                 <TableCell>
                                   {hp.lr != null ? Number(hp.lr).toExponential(2) : "—"}
                                 </TableCell>
                                 <TableCell>{hp.batch_size ?? "—"}</TableCell>
                                 <TableCell>{hp.epochs ?? "—"}</TableCell>
                                 <TableCell className="text-right">
-                                  {finalMetrics.val_loss !== undefined && finalMetrics.val_loss !== null
+                                  {finalMetrics.val_loss !== undefined &&
+                                  finalMetrics.val_loss !== null
                                     ? finalMetrics.val_loss.toFixed(4)
                                     : finalMetrics.loss !== undefined && finalMetrics.loss !== null
-                                    ? finalMetrics.loss.toFixed(4)
-                                    : "—"}
+                                      ? finalMetrics.loss.toFixed(4)
+                                      : "—"}
                                 </TableCell>
                                 <TableCell className="text-right">
-                                  {finalMetrics.val_accuracy !== undefined && finalMetrics.val_accuracy !== null
+                                  {finalMetrics.val_accuracy !== undefined &&
+                                  finalMetrics.val_accuracy !== null
                                     ? (finalMetrics.val_accuracy * 100).toFixed(2) + "%"
-                                    : finalMetrics.accuracy !== undefined && finalMetrics.accuracy !== null
-                                    ? (finalMetrics.accuracy * 100).toFixed(2) + "%"
-                                    : "—"}
+                                    : finalMetrics.accuracy !== undefined &&
+                                        finalMetrics.accuracy !== null
+                                      ? (finalMetrics.accuracy * 100).toFixed(2) + "%"
+                                      : "—"}
                                 </TableCell>
                               </TableRow>
                             );

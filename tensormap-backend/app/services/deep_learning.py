@@ -521,7 +521,7 @@ def update_training_config_service(
         raw_target = config.get("target_field")
         if not raw_target or not str(raw_target).strip():
             return _resp(400, False, "Target field is required for tabular datasets")
-        target_field = str(raw_target)
+        target_field = str(raw_target).strip()
         columns = getattr(data_file, "columns", None)
         if isinstance(columns, (list, tuple)) and len(columns) > 0 and target_field not in columns:
             return _resp(400, False, f"Target field '{target_field}' not found in dataset columns: {columns}")

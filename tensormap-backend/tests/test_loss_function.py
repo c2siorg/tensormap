@@ -389,6 +389,24 @@ class TestTrainingConfigOptimizerMetricValidation:
         assert body["success"] is True
         assert model.target_field == "label"
 
+    @pytest.mark.parametrize("columns", [None, ["feature1", "label"]])
+    def test_service_strips_padded_target_field(self, columns):
+        model = ModelBasic(model_name="my_model")
+        db = _db_returning(model)
+        fake_file = MagicMock()
+        fake_file.file_type = "csv"
+        fake_file.columns = columns
+        fake_file.project_id = None
+        db.get.return_value = fake_file
+
+        body, status = update_training_config_service(
+            db,
+            "my_model",
+            _training_config(problem_type_id=ProblemType.CLASSIFICATION, target_field="  label  "),
+        )
+        assert status == 200, body
+        assert model.target_field == "label"
+
     def test_service_rejects_target_field_not_in_dataset_columns(self):
         model = ModelBasic(model_name="my_model")
         db = _db_returning(model)

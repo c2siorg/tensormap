@@ -3,6 +3,7 @@
 import os
 import uuid as uuid_pkg
 
+import pytest
 from fastapi.testclient import TestClient
 from sqlmodel import Session
 
@@ -311,29 +312,23 @@ def test_get_training_job_reproducibility_not_found(client: TestClient):
     assert resp.status_code == 404
 
 
-def test_compute_file_fingerprint_skips_symlinks(tmp_path, monkeypatch):
-    """Directory fingerprinting skips symlink entries rather than hashing external targets."""
-    import os
-
-    from app.services.reproducibility import compute_file_fingerprint
-
+def test_compute_file_fingerprint_skips_symlinks(tmp_path):
+    """Directory fingerprinting skips symlink entries rather than hashing their targets."""
     data_dir = tmp_path / "dataset"
     data_dir.mkdir()
-    real_file = data_dir / "a.txt"
-    real_file.write_text("hello")
-    link_file = data_dir / "link.txt"
-    link_file.write_text("external_secret")
+    (data_dir / "a.txt").write_text("hello")
+    hash_without_links = compute_file_fingerprint(str(data_dir))
 
-    expected_hash = compute_file_fingerprint(str(data_dir))
-    link_file.unlink()
-    hash_without_link = compute_file_fingerprint(str(data_dir))
-    assert expected_hash != hash_without_link
+    secret = tmp_path / "secret.txt"
+    secret.write_text("external_secret")
+    try:
+        # One link inside the dataset (only the islink check skips it) and one escaping it.
+        os.symlink(data_dir / "a.txt", data_dir / "inside_link.txt")
+        os.symlink(secret, data_dir / "outside_link.txt")
+    except (OSError, NotImplementedError):
+        pytest.skip("symlinks are not supported on this platform")
 
-    # Recreate link_file and simulate os.path.islink returning True for it
-    link_file.write_text("external_secret")
-    orig_islink = os.path.islink
-    monkeypatch.setattr(os.path, "islink", lambda p: p.endswith("link.txt") or orig_islink(p))
-    assert compute_file_fingerprint(str(data_dir)) == hash_without_link
+    assert compute_file_fingerprint(str(data_dir)) == hash_without_links
 
 
 def test_resolve_dataset_snapshot_blocks_traversal(db_session: Session, tmp_path, monkeypatch):

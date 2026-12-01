@@ -1340,6 +1340,7 @@ def test_roc_curve_single_class_fallback(db_session):
             "_load_test_data",
             return_value=(X_test, y_test, class_names),
         ),
+        patch.object(service, "get_analysis_type", return_value="classification"),
         patch(
             "tensorflow.keras.models.load_model",
             return_value=mock_model,

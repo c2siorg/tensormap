@@ -365,12 +365,7 @@ class InterpretabilityService:
 
         model_path = EXPORTS_BASE / job_id / "model.keras"
         model = tf.keras.models.load_model(model_path)
-        try:
-            analysis_type = self.get_analysis_type(job_id, session)
-        except LookupError:
-            # Allow unit tests that mock _load_test_data without seeding DB rows;
-            # unmocked callers still fail inside _load_test_data when job/model are missing.
-            analysis_type = "classification"
+        analysis_type = self.get_analysis_type(job_id, session)
 
         if analysis_type == "image_classification":
             test_dataset, class_names = self._load_image_test_dataset(job_id, session)

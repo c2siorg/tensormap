@@ -3,7 +3,7 @@
 import uuid as uuid_pkg
 from datetime import datetime
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 from app.shared.enums import Optimizer
 
@@ -65,3 +65,39 @@ class TrainingJobSummary(BaseModel):
     status: str
     started_at: datetime | None = None
     completed_at: datetime | None = None
+
+
+class LRFinderRequest(BaseModel):
+    """Request parameters for the automated learning rate range test profiler."""
+
+    model_name: str = Field(min_length=1)
+    start_lr: float = Field(default=1e-6, gt=0.0)
+    end_lr: float = Field(default=1.0, gt=0.0)
+    num_batches: int = Field(default=50, ge=10, le=500)
+    batch_size: int | None = Field(default=None, ge=1)
+
+    @model_validator(mode="after")
+    def validate_lr_range(self) -> "LRFinderRequest":
+        """Ensure end_lr is strictly greater than start_lr."""
+        if self.end_lr <= self.start_lr:
+            raise ValueError("end_lr must be strictly greater than start_lr")
+        return self
+
+
+class LRFinderPoint(BaseModel):
+    learning_rate: float
+    loss: float
+
+
+class LRFinderData(BaseModel):
+    history: list[LRFinderPoint]
+    suggested_lr: float | None = None
+    min_loss: float | None = None
+    diverged: bool = False
+    num_batches_completed: int = 0
+
+
+class LRFinderResponse(BaseModel):
+    success: bool
+    message: str
+    data: LRFinderData

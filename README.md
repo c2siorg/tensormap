@@ -86,7 +86,7 @@ To enforce code quality, ensure that you set up GitHub Branch Protection rules f
 | Integration tests | `tensormap-backend/`  | `uv run pytest ../tests/integration/ -v`                               |
 | Backend lint      | `tensormap-backend/`  | `uv run ruff check .` and `uv run ruff format --check .`               |
 | Frontend tests    | `tensormap-frontend/` | `npm test`                                                             |
-| Frontend lint     | `tensormap-frontend/` | `npm run lint` and `npx prettier --check "src/**/*.{js,jsx,json,css}"` |
+| Frontend lint     | `tensormap-frontend/` | `npm run lint` and `npx prettier --check "src/**/*.{js,jsx,ts,tsx,json,css}"` |
 
 The backend tests use SQLite unless `DATABASE_URL` is set. To run them against PostgreSQL:
 

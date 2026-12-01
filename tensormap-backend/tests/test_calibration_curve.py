@@ -160,6 +160,7 @@ def test_calibration_curve_single_class_fallback(db_session):
             "_load_test_data",
             return_value=(np.zeros((2, 4)), np.array([0, 0]), ["class0", "class1"]),
         ),
+        patch.object(service, "get_analysis_type", return_value="classification"),
         patch("tensorflow.keras.models.load_model", return_value=mock_model),
     ):
         result = service._compute_calibration_curve_sync(job_id, db_session)

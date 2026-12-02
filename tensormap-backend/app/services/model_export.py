@@ -477,6 +477,61 @@ def cleanup_exports(retention_days: int = 7, session: Session = None) -> int:
     return deleted_count
 
 
+def _infer_artifact_format(filename: str) -> str:
+    lower = filename.lower()
+    if lower.endswith(".savedmodel.zip"):
+        return "savedmodel"
+    if lower.endswith(".tflite"):
+        return "tflite"
+    if lower.endswith(".onnx"):
+        return "onnx"
+    if lower.endswith(".keras"):
+        return "keras"
+    return "other"
+
+
+def get_export_inventory(job_id: str) -> dict:
+    """Return an inventory of cached export artifacts on disk for a training job."""
+    base_dir = EXPORTS_BASE.resolve()
+    export_dir = (base_dir / job_id).resolve()
+    if export_dir == base_dir or base_dir not in export_dir.parents:
+        raise ValueError(f"Invalid job_id for export inventory: {job_id}")
+
+    if not export_dir.is_dir():
+        return {
+            "job_id": job_id,
+            "directory_exists": False,
+            "total_files": 0,
+            "total_size_bytes": 0,
+            "artifacts": [],
+        }
+
+    artifacts = []
+    total_size = 0
+    for item in sorted(export_dir.iterdir(), key=lambda p: p.name):
+        if item.is_symlink() or not item.is_file():
+            continue
+        stat = item.stat()
+        total_size += stat.st_size
+        artifacts.append(
+            {
+                "filename": item.name,
+                "format": _infer_artifact_format(item.name),
+                "size_bytes": stat.st_size,
+                "modified_at": datetime.fromtimestamp(stat.st_mtime, UTC).isoformat(),
+                "expires_at": _get_expiry_date(item),
+            }
+        )
+
+    return {
+        "job_id": job_id,
+        "directory_exists": True,
+        "total_files": len(artifacts),
+        "total_size_bytes": total_size,
+        "artifacts": artifacts,
+    }
+
+
 def delete_job_exports(job_id: str) -> bool:
     """Delete all exports for a specific job.
 

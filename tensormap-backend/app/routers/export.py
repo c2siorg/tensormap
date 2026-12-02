@@ -13,11 +13,13 @@ from app.models.ml import ModelBasic
 from app.models.training_job import TrainingJob, TrainingStatus
 from app.services.model_export import (
     ONNXUnsupportedError,
+    delete_job_exports,
     export_keras,
     export_onnx,
     export_savedmodel,
     export_tflite,
     get_export_formats,
+    get_export_inventory,
 )
 from app.shared.logging_config import get_logger
 
@@ -180,3 +182,48 @@ async def download_export(
         filename=filename,
         media_type=media_type,
     )
+
+
+@router.get("/{job_id}/inventory")
+async def get_job_export_inventory(
+    job_id: str,
+    db: Session = Depends(get_db),
+) -> dict:
+    """List cached export artifacts on disk with sizes and expiry timestamps."""
+    job = db.get(TrainingJob, job_id)
+    if not job:
+        raise HTTPException(status_code=404, detail="Training job not found")
+
+    try:
+        inventory = await run_in_threadpool(get_export_inventory, job_id)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e)) from e
+
+    return {
+        "success": True,
+        "message": "Export inventory retrieved successfully",
+        "data": inventory,
+    }
+
+
+@router.delete("/{job_id}")
+async def delete_job_export_cache(
+    job_id: str,
+    db: Session = Depends(get_db),
+) -> dict:
+    """Delete cached export artifacts on disk for a training job."""
+    job = db.get(TrainingJob, job_id)
+    if not job:
+        raise HTTPException(status_code=404, detail="Training job not found")
+
+    try:
+        deleted = await run_in_threadpool(delete_job_exports, job_id)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e)) from e
+
+    msg = "Export artifacts deleted successfully" if deleted else "No export artifacts found to delete"
+    return {
+        "success": True,
+        "message": msg,
+        "data": {"job_id": job_id, "deleted": deleted},
+    }

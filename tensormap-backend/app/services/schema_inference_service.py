@@ -115,21 +115,34 @@ def infer_dataset_schema_service(
     sample_size: int = 1000,
 ) -> tuple[dict[str, Any], int]:
     """Retrieves uploaded CSV dataset and runs semantic column type inference."""
+    if isinstance(sample_size, bool) or not isinstance(sample_size, int) or sample_size < 1:
+        return {"success": False, "message": "sample_size must be a positive integer (>= 1)", "data": None}, 400
+
     data_file = db.get(DataFile, file_id)
     if not data_file:
         return {"success": False, "message": "File not found", "data": None}, 404
 
+    if data_file.file_type != "csv":
+        return {
+            "success": False,
+            "message": f"Schema inference is only supported for CSV datasets, got '{data_file.file_type}'",
+            "data": None,
+        }, 400
+
     settings = get_settings()
     upload_folder = Path(settings.upload_folder).resolve()
     csv_path = (upload_folder / data_file.disk_name).resolve()
-    if not csv_path.exists():
-        return {"success": False, "message": "File data not found on disk", "data": None}, 404
 
-    # Path traversal safety check
+    # Path traversal safety check before probing the filesystem
     try:
         csv_path.relative_to(upload_folder)
     except ValueError:
         return {"success": False, "message": "Invalid file path", "data": None}, 400
+    if csv_path == upload_folder:
+        return {"success": False, "message": "Invalid file path", "data": None}, 400
+
+    if not csv_path.exists():
+        return {"success": False, "message": "File data not found on disk", "data": None}, 404
 
     # Determine true total row count
     actual_total_rows = data_file.row_count

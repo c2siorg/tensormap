@@ -440,3 +440,41 @@ class TestUpdateProjectService:
 
         assert project.updated_on.tzinfo is not None, "updated_on must be timezone-aware"
         assert project.updated_on.tzinfo == UTC, "updated_on must use UTC"
+
+
+class TestProjectPaginationAndDeleteGuards:
+    def test_get_all_projects_rejects_invalid_pagination(self, mock_db):
+        for offset, limit in [(-1, 10), (0, 0), (0, 201)]:
+            body, status = get_all_projects_service(mock_db, offset=offset, limit=limit)
+            assert status == 400
+            assert body["success"] is False
+
+    def test_delete_project_preserves_link_targets(
+        self, mock_db, tmp_path, sample_project, sample_csv_file, sample_zip_file, sample_model
+    ):
+        other = tmp_path / "other"
+        other.mkdir()
+        (other / "keep.png").write_bytes(b"png")
+        (tmp_path / "images").symlink_to(other, target_is_directory=True)
+        (tmp_path / "images.zip").write_bytes(b"zip")
+        links = ("data.csv", "images.zip.bak", "my_model.json")
+        for name in links:
+            target = tmp_path / f"other-{name}"
+            target.write_text("keep")
+            (tmp_path / name).symlink_to(target)
+
+        sample_model.id = None
+        mock_db.get.return_value = sample_project
+        mock_db.exec.return_value.all.side_effect = [[sample_csv_file, sample_zip_file], [sample_model]]
+        with (
+            patch("app.services.project.get_settings") as settings,
+            patch("app.services.project.MODEL_GENERATION_LOCATION", str(tmp_path)),
+        ):
+            settings.return_value.upload_folder = str(tmp_path)
+            _, status = delete_project_service(mock_db, sample_project.id)
+
+        assert status == 200
+        assert not (tmp_path / "images.zip").exists()
+        assert (other / "keep.png").exists()
+        for name in links:
+            assert (tmp_path / f"other-{name}").read_text() == "keep"

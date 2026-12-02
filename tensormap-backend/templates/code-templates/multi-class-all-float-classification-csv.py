@@ -25,8 +25,7 @@ def deep_learning_model():
     x_training = x_training / np.linalg.norm(x_training)
     x_testing = x_testing / np.linalg.norm(x_testing)
 
-    with open("{{data.dl_model.json_file}}") as f:
-        json_string = f.read()
+    json_string = {{data.dl_model.model_json}}
     model = tf.keras.models.model_from_json(json_string, custom_objects=None)
 
     model.compile(

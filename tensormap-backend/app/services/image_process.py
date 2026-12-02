@@ -31,7 +31,15 @@ def _resolve_safe_image_dir(upload_folder: str, disk_name: str) -> Path:
     """Resolve extracted image directory while ensuring containment within upload_folder."""
     base_dir = Path(upload_folder).resolve()
     extract_name = disk_name.rsplit(".", 1)[0]
-    candidate = (base_dir / extract_name).resolve()
+    candidate = base_dir / extract_name
+    if (
+        not extract_name
+        or extract_name in (".", "..")
+        or Path(extract_name).name != extract_name
+        or candidate.is_symlink()
+    ):
+        raise ValueError(f"Unsafe extracted directory path for dataset '{disk_name}'")
+    candidate = candidate.resolve()
     if not candidate.is_relative_to(base_dir) or candidate == base_dir:
         raise ValueError(f"Unsafe extracted directory path for dataset '{disk_name}'")
     return candidate
@@ -39,16 +47,24 @@ def _resolve_safe_image_dir(upload_folder: str, disk_name: str) -> Path:
 
 def _scan_image_classes(image_dir: Path) -> tuple[list[dict[str, Any]], int, bool]:
     """Scan class subdirectories and count valid image files."""
-    if not image_dir.is_dir():
+    if image_dir.is_symlink() or not image_dir.is_dir():
         return [], 0, False
 
+    resolved_root = image_dir.resolve()
     classes: list[dict[str, Any]] = []
     total_images = 0
     for child in sorted(image_dir.iterdir(), key=lambda p: p.name):
-        if not child.is_dir() or child.name.startswith("."):
+        if child.is_symlink() or not child.is_dir() or child.name.startswith("."):
+            continue
+        if not child.resolve().is_relative_to(resolved_root):
             continue
         count = sum(
-            1 for item in child.rglob("*") if item.is_file() and item.suffix.lower() in ALLOWED_IMAGE_EXTENSIONS
+            1
+            for item in child.rglob("*")
+            if not item.is_symlink()
+            and item.is_file()
+            and item.suffix.lower() in ALLOWED_IMAGE_EXTENSIONS
+            and item.resolve().is_relative_to(resolved_root)
         )
         classes.append({"name": child.name, "count": count})
         total_images += count

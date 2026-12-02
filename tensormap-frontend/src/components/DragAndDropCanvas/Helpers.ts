@@ -415,6 +415,8 @@ export function generateModelJSON(modelData: ModelData) {
   const edges = modelData.edges.map((edge) => ({
     source: edge.source,
     target: edge.target,
+    ...(edge.sourceHandle != null ? { sourceHandle: edge.sourceHandle } : {}),
+    ...(edge.targetHandle != null ? { targetHandle: edge.targetHandle } : {}),
   }));
 
   return { nodes, edges };

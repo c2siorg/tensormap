@@ -339,3 +339,27 @@ def test_drift_categorical_unseen_requires_significance(tmp_path):
     # Despite unseen 'C', because pvalue is 0.80 (not significant), drift should NOT be detected
     assert cat_feature["drift_detected"] is False
     assert cat_feature["drift_severity"] == "none"
+
+
+def test_drift_empty_csv_returns_400(tmp_path):
+    """Completely empty (0-byte) target or baseline CSV returns 400 instead of crashing."""
+    body_target, status_target = _run_drift(tmp_path, target_content="")
+    assert status_target == 400
+    assert "no rows" in body_target["message"]
+
+    body_base, status_base = _run_drift(tmp_path, target_content="x\n1\n2\n", baseline_content="")
+    assert status_base == 400
+    assert "no rows" in body_base["message"]
+
+
+def test_drift_rejects_invalid_alpha_and_split_strategy():
+    """Invalid alpha or split_strategy values return 400."""
+    db = MagicMock()
+    for bad_alpha in (0.0, 1.0, -0.1):
+        body, status = compute_dataset_drift(db, file_id=uuid.uuid4(), alpha=bad_alpha)
+        assert status == 400
+        assert "alpha" in body["message"]
+
+    body_strat, status_strat = compute_dataset_drift(db, file_id=uuid.uuid4(), split_strategy="invalid")
+    assert status_strat == 400
+    assert "split_strategy" in body_strat["message"]

@@ -160,3 +160,47 @@ def test_empty_csv_returns_400(db_session: Session):
     finally:
         if csv_file.exists():
             csv_file.unlink()
+
+
+def test_traversal_disk_name_returns_400_before_exists_probe(db_session: Session):
+    """Traversal disk_name values must return 400 rather than probing host existence (404)."""
+    for bad_disk_name in ["../nonexistent_host_probe.csv", "."]:
+        data_file = DataFile(
+            file_name="probe.csv",
+            file_type="csv",
+            disk_name=bad_disk_name,
+        )
+        db_session.add(data_file)
+        db_session.commit()
+        db_session.refresh(data_file)
+
+        body, status = infer_dataset_schema_service(db_session, file_id=data_file.id)
+        assert status == 400
+        assert body["success"] is False
+        assert "Invalid file path" in body["message"]
+
+
+def test_non_csv_file_returns_400(db_session: Session):
+    """Non-CSV datasets (e.g. ZIP archives) are rejected with 400 before pd.read_csv."""
+    data_file = DataFile(
+        file_name="images.zip",
+        file_type="zip",
+        disk_name="images_123.zip",
+    )
+    db_session.add(data_file)
+    db_session.commit()
+    db_session.refresh(data_file)
+
+    body, status = infer_dataset_schema_service(db_session, file_id=data_file.id)
+    assert status == 400
+    assert body["success"] is False
+    assert "CSV" in body["message"]
+
+
+def test_invalid_sample_size_returns_400(db_session: Session):
+    """Non-positive or boolean sample_size values are rejected with 400."""
+    for bad_size in [0, -10, True]:
+        body, status = infer_dataset_schema_service(db_session, file_id=uuid.uuid4(), sample_size=bad_size)
+        assert status == 400
+        assert body["success"] is False
+        assert "sample_size" in body["message"]

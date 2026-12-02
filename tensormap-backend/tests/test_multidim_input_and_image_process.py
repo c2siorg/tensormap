@@ -305,3 +305,35 @@ class TestImagePropertiesEndpoints:
             assert bad_label.status_code == 422
         finally:
             app.dependency_overrides.pop(get_db, None)
+
+    def test_resolve_safe_image_dir_rejects_empty_and_traversal(self, tmp_path):
+        from app.services.image_process import _resolve_safe_image_dir
+
+        for bad_name in (".zip", "..", "../outside.zip"):
+            with pytest.raises(ValueError, match="Unsafe extracted directory path"):
+                _resolve_safe_image_dir(str(tmp_path), bad_name)
+
+    def test_scan_image_classes_skips_symlinks(self, tmp_path, monkeypatch):
+        from pathlib import Path
+
+        from app.services.image_process import _scan_image_classes
+
+        root = tmp_path / "imgs"
+        cats = root / "cats"
+        cats.mkdir(parents=True)
+        (cats / "real.png").write_bytes(b"png")
+        (cats / "link.png").write_bytes(b"png")
+        symlink_dir = root / "symlink_cls"
+        symlink_dir.mkdir()
+        (symlink_dir / "hidden.png").write_bytes(b"png")
+
+        orig_is_symlink = Path.is_symlink
+        monkeypatch.setattr(
+            Path,
+            "is_symlink",
+            lambda self: self.name in ("link.png", "symlink_cls") or orig_is_symlink(self),
+        )
+        classes, total, exists = _scan_image_classes(root)
+        assert exists is True
+        assert total == 1
+        assert classes == [{"name": "cats", "count": 1}]

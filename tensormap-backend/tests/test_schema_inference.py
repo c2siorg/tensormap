@@ -160,3 +160,52 @@ def test_empty_csv_returns_400(db_session: Session):
     finally:
         if csv_file.exists():
             csv_file.unlink()
+
+
+def test_infer_dataset_schema_blocks_traversal_before_exists(db_session: Session):
+    """Traversal disk_name returns 400 instead of probing host filesystem with 404."""
+    project = Project(name="Schema Traversal Proj")
+    db_session.add(project)
+    db_session.commit()
+    db_session.refresh(project)
+
+    data_file = DataFile(
+        file_name="evil.csv",
+        file_type="csv",
+        disk_name="../../nonexistent_outside.csv",
+        project_id=project.id,
+    )
+    db_session.add(data_file)
+    db_session.commit()
+    db_session.refresh(data_file)
+
+    body, status = infer_dataset_schema_service(db_session, file_id=data_file.id)
+    assert status == 400
+    assert body["success"] is False
+    assert "Invalid file path" in body["message"]
+
+
+def test_infer_dataset_schema_rejects_non_csv_and_invalid_sample_size(db_session: Session):
+    """Non-CSV datasets and non-positive sample_size return 400."""
+    project = Project(name="Schema Guard Proj")
+    db_session.add(project)
+    db_session.commit()
+    db_session.refresh(project)
+
+    zip_file = DataFile(
+        file_name="images.zip",
+        file_type="zip",
+        disk_name="images.zip",
+        project_id=project.id,
+    )
+    db_session.add(zip_file)
+    db_session.commit()
+    db_session.refresh(zip_file)
+
+    body_zip, status_zip = infer_dataset_schema_service(db_session, file_id=zip_file.id)
+    assert status_zip == 400
+    assert "only supported for tabular CSV" in body_zip["message"]
+
+    body_size, status_size = infer_dataset_schema_service(db_session, file_id=zip_file.id, sample_size=0)
+    assert status_size == 400
+    assert "sample_size" in body_size["message"]

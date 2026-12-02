@@ -114,6 +114,14 @@ async def start_training(request: TrainingStartRequest, db: Session = Depends(ge
             hyperparams["reduce_lr_min_lr"] = request.reduce_lr_min_lr
         if request.reduce_lr_monitor is not None:
             hyperparams["reduce_lr_monitor"] = request.reduce_lr_monitor
+    if request.restore_best_weights is not None:
+        hyperparams["restore_best_weights"] = request.restore_best_weights
+    if request.checkpoint_monitor is not None:
+        hyperparams["checkpoint_monitor"] = request.checkpoint_monitor
+    if request.checkpoint_mode is not None:
+        hyperparams["checkpoint_mode"] = request.checkpoint_mode
+    if request.checkpoint_min_delta is not None:
+        hyperparams["checkpoint_min_delta"] = request.checkpoint_min_delta
     job = create_training_job(
         model_id=model.id,
         project_id=model.project_id,
@@ -173,6 +181,7 @@ def get_training_job(job: TrainingJob = Depends(get_job_or_404), db: Session = D
         "latest_metrics": get_latest_metrics(job.id, db),
         "reproducibility": job.reproducibility,
         **resume_state(job),
+        "best_checkpoint": (job.analysis_cache or {}).get("best_checkpoint"),
     }
     return JSONResponse(status_code=200, content=_envelope("Training job retrieved", data))
 

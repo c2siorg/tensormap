@@ -512,4 +512,42 @@ describe("Helpers", () => {
       }
     });
   });
+
+  describe("generateModelJSON", () => {
+    it("preserves sourceHandle and targetHandle when present and omits them when nullish", () => {
+      const json = generateModelJSON({
+        nodes: [
+          {
+            id: "in-1",
+            type: "genericlayer",
+            position: { x: 0, y: 0 },
+            data: { layerType: "input", params: { shape: 10 } },
+          },
+          {
+            id: "concat-1",
+            type: "genericlayer",
+            position: { x: 200, y: 0 },
+            data: { layerType: "concatenate", params: { axis: -1 } },
+          },
+        ],
+        edges: [
+          { id: "e1", source: "in-1", target: "concat-1", targetHandle: "input-0" },
+          {
+            id: "e2",
+            source: "in-1",
+            target: "concat-1",
+            sourceHandle: "out-0",
+            targetHandle: "input-1",
+          },
+          { id: "e3", source: "in-1", target: "concat-1", sourceHandle: null, targetHandle: null },
+        ],
+      });
+
+      expect(json.edges).toEqual([
+        { source: "in-1", target: "concat-1", targetHandle: "input-0" },
+        { source: "in-1", target: "concat-1", sourceHandle: "out-0", targetHandle: "input-1" },
+        { source: "in-1", target: "concat-1" },
+      ]);
+    });
+  });
 });

@@ -305,3 +305,43 @@ class TestImagePropertiesEndpoints:
             assert bad_label.status_code == 422
         finally:
             app.dependency_overrides.pop(get_db, None)
+
+    def test_resolve_safe_image_dir_rejects_empty_and_traversal(self, tmp_path):
+        from app.services.image_process import _resolve_safe_image_dir
+
+        for bad_name in (".zip", "..", "../outside.zip"):
+            with pytest.raises(ValueError, match="Unsafe extracted directory path"):
+                _resolve_safe_image_dir(str(tmp_path), bad_name)
+
+    def test_image_properties_skips_linked_dataset_root(self, tmp_path, db_session, client):
+        real = tmp_path / "other"
+        (real / "cats").mkdir(parents=True)
+        (real / "cats" / "photo.png").write_bytes(b"png")
+        (tmp_path / "animals").symlink_to(real, target_is_directory=True)
+        file_id = uuid4()
+        db_session.add(DataFile(id=file_id, file_name="animals.zip", file_type="zip", disk_name="animals.zip"))
+        db_session.commit()
+
+        with patch("app.services.image_process.get_settings") as settings:
+            settings.return_value.upload_folder = str(tmp_path)
+            response = client.get(f"/api/v1/data/process/image/{file_id}")
+
+        assert response.status_code == 200
+        data = response.json()["data"]
+        assert data["directory_exists"] is False
+        assert data["classes"] == []
+        assert data["total_images"] == 0
+
+    def test_scan_image_classes_skips_symlinks(self, tmp_path):
+        from app.services.image_process import _scan_image_classes
+
+        root = tmp_path / "imgs"
+        cats = root / "cats"
+        cats.mkdir(parents=True)
+        (cats / "real.png").write_bytes(b"png")
+        (cats / "link.png").symlink_to(cats / "real.png")
+        (root / "symlink_cls").symlink_to(cats, target_is_directory=True)
+        classes, total, exists = _scan_image_classes(root)
+        assert exists is True
+        assert total == 1
+        assert classes == [{"name": "cats", "count": 1}]

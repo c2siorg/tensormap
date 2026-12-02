@@ -1,4 +1,5 @@
 import uuid as uuid_pkg
+from typing import Literal
 
 from fastapi import APIRouter, Depends, Query
 from fastapi.concurrency import run_in_threadpool
@@ -30,6 +31,7 @@ from app.services.data_process import (
 from app.services.dataset_drift import compute_dataset_drift
 from app.services.dataset_quality import analyze_dataset_quality
 from app.services.image_process import get_image_properties_service, update_image_properties_service
+from app.services.outlier_profiler import profile_dataset_outliers
 from app.services.schema_inference_service import infer_dataset_schema_service
 from app.shared.logging_config import get_logger
 
@@ -89,6 +91,25 @@ def get_dataset_drift(
         split_strategy=split_strategy,
         seed=seed,
         alpha=alpha,
+    )
+    return JSONResponse(status_code=status_code, content=body)
+
+
+@router.get("/data/process/{file_id}/outliers")
+def get_dataset_outliers(
+    file_id: uuid_pkg.UUID,
+    method: Literal["iqr", "mad", "both"] = Query("both"),
+    iqr_multiplier: float = Query(1.5, gt=0.0, le=10.0),
+    z_threshold: float = Query(3.5, gt=0.0, le=20.0),
+    db: Session = Depends(get_db),
+):
+    """Profile numeric column outliers using IQR fences and Modified Z-score (MAD)."""
+    body, status_code = profile_dataset_outliers(
+        db,
+        file_id=file_id,
+        method=method,
+        iqr_multiplier=iqr_multiplier,
+        z_threshold=z_threshold,
     )
     return JSONResponse(status_code=status_code, content=body)
 

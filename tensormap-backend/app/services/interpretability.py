@@ -10,6 +10,8 @@ Results are cached in training_job.analysis_cache JSON column.
 """
 
 import asyncio
+import threading
+import zlib
 from pathlib import Path
 from typing import Any
 
@@ -28,7 +30,8 @@ from sklearn.metrics import (
     r2_score,
     roc_curve,
 )
-from sqlmodel import Session
+from sqlalchemy.orm import attributes
+from sqlmodel import Session, select
 
 from app.models.ml import ModelBasic
 from app.models.training_job import TrainingJob
@@ -40,6 +43,17 @@ EXPORTS_BASE = Path("./exports")
 
 # Strong references to in-flight feature importance background tasks to prevent GC
 _feature_importance_tasks: set[asyncio.Task] = set()
+
+# Striped lock pool keyed by job_id to serialize read-modify-write updates to
+# training_job.analysis_cache across concurrent requests and background workers.
+_CACHE_LOCK_POOL_SIZE = 64
+_CACHE_LOCKS = [threading.Lock() for _ in range(_CACHE_LOCK_POOL_SIZE)]
+
+
+def _cache_lock_for(job_id: str) -> threading.Lock:
+    """Return a deterministic striped lock for ``job_id``."""
+    idx = zlib.crc32(str(job_id).encode("utf-8")) % _CACHE_LOCK_POOL_SIZE
+    return _CACHE_LOCKS[idx]
 
 
 def _resolve_classification_predictions(y_pred_raw: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
@@ -160,6 +174,14 @@ class AnalysisCache:
     }
     """
 
+    @staticmethod
+    def _load_fresh_job(job_id: str, session: Session, *, for_update: bool = False) -> TrainingJob | None:
+        """Load ``TrainingJob`` bypassing any stale state in the session identity map."""
+        stmt = select(TrainingJob).where(TrainingJob.id == job_id).execution_options(populate_existing=True)
+        if for_update:
+            stmt = stmt.with_for_update()
+        return session.exec(stmt).first()
+
     def get_cached(self, job_id: str, analysis_type: str, session: Session) -> dict | None:
         """Returns cached analysis result or None if not cached.
 
@@ -171,13 +193,31 @@ class AnalysisCache:
         Returns:
             Cached result dict or None if not found
         """
-        from app.models.training_job import TrainingJob
-
-        job = session.get(TrainingJob, job_id)
+        job = self._load_fresh_job(job_id, session)
         if not job or not job.analysis_cache:
             return None
 
         return job.analysis_cache.get(analysis_type)
+
+    def update_cached(self, job_id: str, updates: dict[str, Any], session: Session) -> None:
+        """Atomically merge ``updates`` into ``training_job.analysis_cache``."""
+        if not updates:
+            return
+
+        with _cache_lock_for(job_id):
+            job = self._load_fresh_job(job_id, session, for_update=True)
+            if not job:
+                logger.warning("Cannot cache analysis for non-existent job %s", job_id)
+                return
+
+            merged = dict(job.analysis_cache or {})
+            merged.update(updates)
+            job.analysis_cache = merged
+            attributes.flag_modified(job, "analysis_cache")
+
+            session.add(job)
+            session.commit()
+            logger.info("Cached %s analysis for job %s", ", ".join(sorted(updates)), job_id)
 
     def set_cached(self, job_id: str, analysis_type: str, result: dict, session: Session) -> None:
         """Stores analysis result in training_job.analysis_cache.
@@ -188,27 +228,7 @@ class AnalysisCache:
             result: Analysis result to cache
             session: Database session
         """
-        from app.models.training_job import TrainingJob
-
-        job = session.get(TrainingJob, job_id)
-        if not job:
-            logger.warning(f"Cannot cache analysis for non-existent job {job_id}")
-            return
-
-        if job.analysis_cache is None:
-            job.analysis_cache = {}
-
-        # Update cache
-        job.analysis_cache[analysis_type] = result
-
-        # Mark as modified for SQLAlchemy to detect the change
-        from sqlalchemy.orm import attributes
-
-        attributes.flag_modified(job, "analysis_cache")
-
-        session.add(job)
-        session.commit()
-        logger.info(f"Cached {analysis_type} analysis for job {job_id}")
+        self.update_cached(job_id, {analysis_type: result}, session)
 
     def clear_cached(self, job_id: str, analysis_type: str, session: Session) -> None:
         """Removes an analysis entry from training_job.analysis_cache.
@@ -218,19 +238,53 @@ class AnalysisCache:
             analysis_type: Type of analysis to remove
             session: Database session
         """
-        from sqlalchemy.orm import attributes
+        with _cache_lock_for(job_id):
+            job = self._load_fresh_job(job_id, session, for_update=True)
+            if not job or not job.analysis_cache or analysis_type not in job.analysis_cache:
+                return
 
-        from app.models.training_job import TrainingJob
+            updated = dict(job.analysis_cache)
+            del updated[analysis_type]
+            job.analysis_cache = updated
+            attributes.flag_modified(job, "analysis_cache")
+            session.add(job)
+            session.commit()
+            logger.info("Cleared %s from analysis cache for job %s", analysis_type, job_id)
 
-        job = session.get(TrainingJob, job_id)
-        if not job or not job.analysis_cache or analysis_type not in job.analysis_cache:
-            return
+    def claim_feature_importance(self, job_id: str, session: Session) -> tuple[str, dict | None]:
+        """Atomically inspect or claim the feature-importance computation slot.
 
-        del job.analysis_cache[analysis_type]
-        attributes.flag_modified(job, "analysis_cache")
-        session.add(job)
-        session.commit()
-        logger.info(f"Cleared {analysis_type} from analysis cache for job {job_id}")
+        Returns a ``(state, payload)`` tuple where ``state`` is one of:
+        ``"cached"``, ``"failed"``, ``"computing"``, ``"started"``, or ``"missing"``.
+        """
+        with _cache_lock_for(job_id):
+            job = self._load_fresh_job(job_id, session, for_update=True)
+            if not job:
+                return "missing", None
+
+            cache = dict(job.analysis_cache or {})
+            cached_result = cache.get("feature_importance")
+            if cached_result:
+                return "cached", cached_result
+
+            sentinel = cache.get("feature_importance_status")
+            if isinstance(sentinel, dict) and sentinel.get("status") == "failed":
+                cache.pop("feature_importance_status", None)
+                job.analysis_cache = cache
+                attributes.flag_modified(job, "analysis_cache")
+                session.add(job)
+                session.commit()
+                return "failed", None
+
+            if isinstance(sentinel, dict) and sentinel.get("status") == "computing":
+                return "computing", None
+
+            cache["feature_importance_status"] = {"status": "computing"}
+            job.analysis_cache = cache
+            attributes.flag_modified(job, "analysis_cache")
+            session.add(job)
+            session.commit()
+            return "started", None
 
 
 class InterpretabilityService:
@@ -538,20 +592,25 @@ class InterpretabilityService:
             job_id, session
         )
 
-        cm = confusion_matrix(y_true_classes, y_pred_classes)
+        labels = list(range(len(class_names))) if class_names else None
+        cm = confusion_matrix(y_true_classes, y_pred_classes, labels=labels)
         report = classification_report(
             y_true_classes,
             y_pred_classes,
-            target_names=class_names,
+            labels=labels,
+            target_names=class_names if class_names else None,
             output_dict=True,
             zero_division=0,
+        )
+        overall_accuracy = (
+            float(report["accuracy"]) if "accuracy" in report else float(np.mean(y_true_classes == y_pred_classes))
         )
 
         return {
             "confusion_matrix": cm.tolist(),
             "classification_report": report,
             "class_names": class_names,
-            "overall_accuracy": float(report["accuracy"]),
+            "overall_accuracy": overall_accuracy,
             "n_samples": len(y_true_classes),
             "analysis_type": analysis_type,
         }
@@ -944,22 +1003,13 @@ class InterpretabilityService:
         Returns:
             Feature importance dict if cached/computed, None if still computing
         """
-        cache = self.cache.get_cached(job_id, "feature_importance", session)
-        if cache:
-            return cache
-
-        # Check if already computing or failed
-        sentinel = self.cache.get_cached(job_id, "feature_importance_status", session)
-        if sentinel and sentinel.get("status") == "failed":
-            # Clear failed sentinel so retry is possible, but surface 500
-            self.cache.clear_cached(job_id, "feature_importance_status", session)
+        state, payload = self.cache.claim_feature_importance(job_id, session)
+        if state == "cached":
+            return payload
+        if state == "failed":
             raise RuntimeError("Feature importance computation failed")
-
-        if sentinel and sentinel.get("status") == "computing":
-            return None  # Still computing → 202
-
-        # Mark as computing
-        self.cache.set_cached(job_id, "feature_importance_status", {"status": "computing"}, session)
+        if state in ("computing", "missing"):
+            return None
 
         # Fire background computation with task tracking
         task = asyncio.create_task(self._compute_and_cache_feature_importance(job_id, session_factory=session_factory))
@@ -980,9 +1030,14 @@ class InterpretabilityService:
         try:
             result = await asyncio.to_thread(self._run_feature_importance_sync, job_id, factory)
             with factory() as session:
-                self.cache.set_cached(job_id, "feature_importance", result, session)
-                # Clear the computing sentinel
-                self.cache.set_cached(job_id, "feature_importance_status", {"status": "completed"}, session)
+                self.cache.update_cached(
+                    job_id,
+                    {
+                        "feature_importance": result,
+                        "feature_importance_status": {"status": "completed"},
+                    },
+                    session,
+                )
             logger.info("Feature importance computation completed for job %s", job_id)
         except Exception:
             logger.exception("Feature importance computation failed for job %s", job_id)

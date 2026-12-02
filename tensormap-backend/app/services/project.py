@@ -53,6 +53,8 @@ def create_project_service(db: Session, data: ProjectCreateRequest) -> tuple:
 
 def get_all_projects_service(db: Session, offset: int = 0, limit: int = 50) -> tuple:
     """Return a paginated list of projects with aggregated file and model counts."""
+    if offset < 0 or not (1 <= limit <= 200):
+        return _resp(400, False, "Invalid pagination parameters: offset must be >= 0 and limit between 1 and 200")
     try:
         total = db.exec(select(func.count()).select_from(Project)).one()
 
@@ -188,10 +190,16 @@ def delete_project_service(db: Session, project_id: uuid_pkg.UUID) -> tuple:
     # between commit and cleanup, orphaned files remain with no DB record
     # to retry from. This is acceptable because the files are scoped to a
     # project that has been intentionally deleted.
+    def _is_contained(base_dir: str, candidate: str) -> bool:
+        try:
+            return os.path.commonpath([base_dir, candidate]) == base_dir and candidate != base_dir
+        except ValueError:
+            return False
+
     n_files = 0
     for file in data_files:
         file_path = os.path.realpath(os.path.join(upload_folder, file.disk_name))
-        if not file_path.startswith(upload_folder + os.sep):
+        if not _is_contained(upload_folder, file_path):
             logger.warning("Path traversal blocked for disk_name=%s", file.disk_name)
             continue
         with contextlib.suppress(FileNotFoundError):
@@ -200,7 +208,7 @@ def delete_project_service(db: Session, project_id: uuid_pkg.UUID) -> tuple:
             n_files += 1
 
         bak_path = file_path + ".bak"
-        if os.path.isfile(bak_path):
+        if _is_contained(upload_folder, os.path.realpath(bak_path)) and os.path.isfile(bak_path):
             with contextlib.suppress(FileNotFoundError):
                 os.remove(bak_path)
 
@@ -209,8 +217,9 @@ def delete_project_service(db: Session, project_id: uuid_pkg.UUID) -> tuple:
             # stripping the extension (e.g. data_abc123.zip -> data_abc123/).
             # This mirrors the convention in add_file_service in data_upload.py.
             extract_dir_name = file.disk_name.rsplit(".", 1)[0]
-            extract_path = os.path.realpath(os.path.join(upload_folder, extract_dir_name))
-            if extract_path.startswith(upload_folder + os.sep):
+            extract_raw = os.path.join(upload_folder, extract_dir_name)
+            extract_path = os.path.realpath(extract_raw)
+            if not os.path.islink(extract_raw) and _is_contained(upload_folder, extract_path):
                 shutil.rmtree(extract_path, ignore_errors=True)
 
     # Remove generated model JSON files from disk.
@@ -218,7 +227,7 @@ def delete_project_service(db: Session, project_id: uuid_pkg.UUID) -> tuple:
     for model in models:
         if model.model_name:
             json_path = os.path.realpath(os.path.join(model_json_dir, model.model_name + MODEL_GENERATION_TYPE))
-            if json_path.startswith(model_json_dir + os.sep):
+            if _is_contained(model_json_dir, json_path):
                 with contextlib.suppress(FileNotFoundError):
                     os.remove(json_path)
                     n_models += 1

@@ -440,3 +440,43 @@ class TestUpdateProjectService:
 
         assert project.updated_on.tzinfo is not None, "updated_on must be timezone-aware"
         assert project.updated_on.tzinfo == UTC, "updated_on must use UTC"
+
+
+class TestProjectPaginationAndDeleteGuards:
+    def test_get_all_projects_rejects_invalid_pagination(self, mock_db):
+        for offset, limit in [(-1, 10), (0, 0), (0, 201)]:
+            body, status = get_all_projects_service(mock_db, offset=offset, limit=limit)
+            assert status == 400
+            assert body["success"] is False
+
+    def test_delete_project_skips_symlinked_extract_dir(self, mock_db, tmp_path, monkeypatch):
+        import os
+        from types import SimpleNamespace
+
+        upload_dir = tmp_path / "uploads"
+        upload_dir.mkdir()
+        extract_dir = upload_dir / "imgs"
+        extract_dir.mkdir()
+        (extract_dir / "keep.png").write_bytes(b"png")
+
+        project_id = uuid.uuid4()
+        project = MagicMock(spec=Project)
+        project.id = project_id
+        mock_db.get.return_value = project
+
+        zip_rec = MagicMock(disk_name="imgs.zip", file_type="zip")
+        mock_db.exec.side_effect = [
+            MagicMock(all=MagicMock(return_value=[zip_rec])),
+            MagicMock(all=MagicMock(return_value=[])),
+        ]
+
+        orig_islink = os.path.islink
+        monkeypatch.setattr(os.path, "islink", lambda p: str(p).endswith("imgs") or orig_islink(p))
+        with patch(
+            "app.services.project.get_settings",
+            return_value=SimpleNamespace(upload_folder=str(upload_dir)),
+        ):
+            body, status = delete_project_service(mock_db, project_id)
+
+        assert status == 200
+        assert (extract_dir / "keep.png").exists()

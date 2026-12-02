@@ -729,6 +729,8 @@ export default function Training() {
                         <button
                           type="button"
                           className="ml-auto text-destructive hover:text-destructive/80"
+                          // Radix SelectItem selects on pointerup (mouse), which closes the menu before click fires
+                          onPointerUp={(e) => e.stopPropagation()}
                           onClick={(e) => handleDeleteClick(model, e)}
                           aria-label={`Delete ${model.label}`}
                         >

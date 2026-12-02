@@ -34,7 +34,12 @@ vi.mock("@/components/training/TrainingMetricsChart", () => ({ default: () => nu
 vi.mock("@/components/export/ExportPanel", () => ({ default: () => null }));
 vi.mock("@/components/training/ReproducibilityDetails", () => ({ default: () => null }));
 
-import { getTrainingHistory, runModel, updateTrainingConfig } from "../../services/ModelServices";
+import {
+  deleteModel,
+  getTrainingHistory,
+  runModel,
+  updateTrainingConfig,
+} from "../../services/ModelServices";
 import { getAllFiles } from "../../services/FileServices";
 
 const SAVED_MODEL = { id: 1, model_name: "demo", created_on: "2026-01-01T00:00:00Z" };
@@ -402,5 +407,29 @@ describe("Training page dataset quality gating", () => {
     expect(
       screen.getByText(/Image classification requires a ZIP image archive/i),
     ).toBeInTheDocument();
+  });
+});
+
+describe("Training page model delete button", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    getTrainingHistory.mockResolvedValue([SAVED_MODEL]);
+    getAllFiles.mockResolvedValue([CSV_FILE]);
+    deleteModel.mockResolvedValue({ success: true });
+  });
+
+  it("opens the confirm dialog instead of selecting the model, then deletes it", async () => {
+    const user = userEvent.setup();
+    renderTraining();
+
+    await user.click(await screen.findByRole("combobox"));
+    await user.click(await screen.findByLabelText(/^Delete demo/));
+
+    const dialog = await screen.findByRole("dialog");
+    expect(within(dialog).getByText("Delete model")).toBeInTheDocument();
+    expect(screen.queryByText("Loss Function")).not.toBeInTheDocument();
+
+    await user.click(within(dialog).getByRole("button", { name: "Delete" }));
+    await waitFor(() => expect(deleteModel).toHaveBeenCalledWith(1));
   });
 });

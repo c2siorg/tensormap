@@ -1126,3 +1126,36 @@ def test_evaluate_and_batch_predict_preserve_binary_sigmoid_probabilities(
         )
         assert eval_resp.status_code == 200
         assert eval_resp.json()["metrics"]["accuracy"] == pytest.approx(1.0, abs=1e-4)
+
+
+def test_resolve_csv_path_rejects_non_csv_and_traversal(tmp_path):
+    """_resolve_csv_path enforces CSV file_type and upload_folder containment."""
+    from types import SimpleNamespace
+
+    from app.exceptions import AppException
+    from app.services.evaluation_service import EvaluationService
+
+    svc = EvaluationService()
+    with patch(
+        "app.services.evaluation_service.get_settings", return_value=SimpleNamespace(upload_folder=str(tmp_path))
+    ):
+        zip_file = DataFile(file_name="imgs.zip", file_type="zip", disk_name="imgs.zip")
+        with pytest.raises(AppException) as exc_zip:
+            svc._resolve_csv_path(zip_file)
+        assert exc_zip.value.status_code == 400
+
+        trav_file = DataFile(file_name="evil.csv", file_type="csv", disk_name="../../secret.csv")
+        with pytest.raises(AppException) as exc_trav:
+            svc._resolve_csv_path(trav_file)
+        assert exc_trav.value.status_code == 400
+
+
+def test_evaluate_holdout_dataset_rejects_non_positive_batch_size(db_session):
+    """evaluate_holdout_dataset rejects batch_size < 1 with HTTP 400."""
+    from app.exceptions import AppException
+    from app.services.evaluation_service import EvaluationService
+
+    svc = EvaluationService()
+    with pytest.raises(AppException) as exc_info:
+        svc.evaluate_holdout_dataset("some-job", uuid4(), None, 0, db_session)
+    assert exc_info.value.status_code == 400

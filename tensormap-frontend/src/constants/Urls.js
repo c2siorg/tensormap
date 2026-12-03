@@ -38,3 +38,4 @@ export const BACKEND_GET_DATASET_DRIFT = "/data/process/drift/";
 export const BACKEND_IMAGE_PROCESS = "/data/process/image/";
 export const BACKEND_MODEL_TUNING = "/model/tuning";
 export const BACKEND_ANALYZE_GRAPH = "/layers/analyze-graph";
+export const BACKEND_FEATURE_SELECTION = "/data/process/feature-selection";

@@ -448,6 +448,45 @@ describe("Helpers", () => {
       expect(err).toBeNull();
     });
 
+    it("rejects direct cycle connections", () => {
+      const edge = { id: "e1", source: "concat-1", target: "dense-1" };
+      const err = getConnectionError(
+        { source: "dense-1", target: "concat-1", sourceHandle: null, targetHandle: "input-0" },
+        [denseNode, concatNode],
+        [edge],
+      );
+      expect(err).toBe("This connection would create a cycle");
+    });
+
+    it("rejects transitive cycle connections", () => {
+      const dense2 = { ...denseNode, id: "dense-2" };
+      const edges = [
+        { id: "e1", source: "concat-1", target: "dense-1" },
+        { id: "e2", source: "dense-1", target: "dense-2" },
+      ];
+      const err = getConnectionError(
+        { source: "dense-2", target: "concat-1", sourceHandle: null, targetHandle: "input-0" },
+        [concatNode, denseNode, dense2],
+        edges,
+      );
+      expect(err).toBe("This connection would create a cycle");
+    });
+
+    it("allows valid skip connections without cycles", () => {
+      const dense2 = { ...denseNode, id: "dense-2" };
+      const edges = [
+        { id: "e1", source: "in-1", target: "dense-1" },
+        { id: "e2", source: "dense-1", target: "concat-1", targetHandle: "input-0" },
+        { id: "e3", source: "in-1", target: "dense-2" },
+      ];
+      const err = getConnectionError(
+        { source: "dense-2", target: "concat-1", sourceHandle: null, targetHandle: "input-1" },
+        [inputNode, denseNode, dense2, concatNode],
+        edges,
+      );
+      expect(err).toBeNull();
+    });
+
     it("accepts multi-dimensional string and array shapes for input layer", () => {
       const stringRegistry: LayerRegistryResponse = {
         ...mockRegistryData,

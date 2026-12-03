@@ -229,6 +229,24 @@ interface Connection {
  * no self-loops, no duplicate edges, and one input per layer unless the layer's
  * registry spec is flagged `merge` (Concatenate).
  */
+function createsCycle(source: string, target: string, edges: any[]): boolean {
+  const visited = new Set<string>([target]);
+  const queue: string[] = [target];
+  while (queue.length > 0) {
+    const current = queue.shift()!;
+    if (current === source) {
+      return true;
+    }
+    for (const edge of edges) {
+      if (edge.source === current && !visited.has(edge.target)) {
+        visited.add(edge.target);
+        queue.push(edge.target);
+      }
+    }
+  }
+  return false;
+}
+
 export function getConnectionError(
   connection: Connection,
   nodes: any[],
@@ -272,6 +290,10 @@ export function getConnectionError(
       const name = layerSpec?.display_name || targetNode?.data?.label || "This layer";
       return `${name} accepts only one input`;
     }
+  }
+
+  if (createsCycle(source, target, edges)) {
+    return "This connection would create a cycle";
   }
 
   return null;

@@ -29,6 +29,7 @@ from app.routers import (
     deep_learning,
     evaluation,
     export,
+    feature_selection,
     health,
     layers,
     project,
@@ -170,6 +171,7 @@ app.include_router(training.router, prefix=settings.api_base)
 app.include_router(export.router, prefix=settings.api_base)
 app.include_router(analysis.router, prefix=settings.api_base)
 app.include_router(evaluation.router, prefix=settings.api_base)
+app.include_router(feature_selection.router, prefix=settings.api_base)
 app.include_router(tuning.router, prefix=settings.api_base)
 
 # Wrap FastAPI with SocketIO so socket.io requests are handled,

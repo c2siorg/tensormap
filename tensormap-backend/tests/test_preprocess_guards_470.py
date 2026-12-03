@@ -105,12 +105,12 @@ def _make_transform(transformation: str, feature: str, params=None):
     return t
 
 
-def _mock_db_preprocess(mock_db, file_obj, target_obj):
-    """Set up mock_db so that the first db.exec().first() returns file_obj,
-    and the second (DataProcess lookup) returns target_obj."""
+def _mock_db_preprocess(mock_db, file_obj, target_obj, linked_models=None):
+    """Set up mock_db for DataFile lookup, DataProcess lookup, and optional ModelBasic lookup."""
     mock_db.exec.side_effect = [
         MagicMock(first=MagicMock(return_value=file_obj)),
         MagicMock(first=MagicMock(return_value=target_obj)),
+        MagicMock(all=MagicMock(return_value=linked_models or [])),
     ]
 
 
@@ -191,6 +191,56 @@ class TestTargetColumnGuard:
 
         # Should succeed — target still exists under same name after encoding.
         assert status == 200
+
+    @patch("app.services.data_process.get_settings")
+    def test_drop_column_on_model_basic_target_returns_422(
+        self, mock_settings, mock_db, file_id, csv_file, classification_csv
+    ):
+        """Dropping a column referenced by ModelBasic.target_field must be rejected with 422."""
+        mock_settings.return_value.upload_folder = str(classification_csv)
+        model_ref = MagicMock(target_field="species", model_name="iris_clf")
+        _mock_db_preprocess(mock_db, csv_file, None, linked_models=[model_ref])
+
+        t = _make_transform("Drop Column", "species")
+        body, status = preprocess_data(mock_db, file_id, [t])
+
+        assert status == 422
+        assert body["success"] is False
+        assert "iris_clf" in body["message"]
+
+    @patch("app.services.data_process.get_settings")
+    def test_one_hot_encoding_on_model_basic_target_returns_422(
+        self, mock_settings, mock_db, file_id, csv_file, classification_csv
+    ):
+        """One Hot Encoding a column referenced by ModelBasic.target_field must be rejected with 422."""
+        mock_settings.return_value.upload_folder = str(classification_csv)
+        model_ref = MagicMock(target_field="species", model_name="iris_clf")
+        _mock_db_preprocess(mock_db, csv_file, None, linked_models=[model_ref])
+
+        t = _make_transform("One Hot Encoding", "species")
+        body, status = preprocess_data(mock_db, file_id, [t])
+
+        assert status == 422
+        assert body["success"] is False
+        assert "species" in body["message"]
+
+    @patch("app.services.data_process.get_settings")
+    def test_model_basic_query_failure_fails_closed(
+        self, mock_settings, mock_db, file_id, csv_file, classification_csv
+    ):
+        """A DB error when checking ModelBasic targets must fail closed (500), not allow destructive ops."""
+        mock_settings.return_value.upload_folder = str(classification_csv)
+        mock_db.exec.side_effect = [
+            MagicMock(first=MagicMock(return_value=csv_file)),
+            MagicMock(first=MagicMock(return_value=None)),
+            RuntimeError("DB connection lost"),
+        ]
+
+        t = _make_transform("Drop Column", "species")
+        body, status = preprocess_data(mock_db, file_id, [t])
+
+        assert status == 500
+        assert body["success"] is False
 
 
 # ---------------------------------------------------------------------------

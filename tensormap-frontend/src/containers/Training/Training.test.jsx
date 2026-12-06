@@ -279,6 +279,39 @@ describe("Training page dataset quality gating", () => {
     await waitFor(() => expect(runModel).toHaveBeenCalledWith("demo", "p1"));
   });
 
+  it("sends advanced training controls when they are set", async () => {
+    const user = userEvent.setup();
+    getDatasetQualityReport.mockResolvedValue({
+      status: "clean",
+      can_train: true,
+      summary: { rows: 3, columns: 2, missing_values: 0 },
+      issues: [],
+    });
+    renderTraining();
+    await saveTrainingConfig(user);
+
+    await user.type(screen.getByLabelText("Learning rate"), "0.001");
+    await user.click(screen.getByLabelText("Early stopping"));
+    await user.clear(screen.getByLabelText("Patience"));
+    await user.type(screen.getByLabelText("Patience"), "2");
+
+    const trainButton = await screen.findByRole("button", { name: "Train" });
+    await waitFor(() => expect(trainButton).toBeEnabled());
+    await user.click(trainButton);
+
+    await waitFor(() =>
+      expect(runModel).toHaveBeenCalledWith(
+        "demo",
+        "p1",
+        expect.objectContaining({
+          lr: 0.001,
+          early_stopping: true,
+          early_stopping_patience: 2,
+        }),
+      ),
+    );
+  });
+
   it("invalidates the report and training gate when the saved configuration is edited", async () => {
     const user = userEvent.setup();
     getDatasetQualityReport.mockResolvedValue({

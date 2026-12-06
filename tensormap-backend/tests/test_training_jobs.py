@@ -22,14 +22,26 @@ from app.services.training_service import orphan_recovery
 BASE = "/api/v1/model"
 
 
-def _seed_model(session: Session, name: str = "m1") -> ModelBasic:
+def _seed_model(
+    session: Session,
+    name: str = "m1",
+    *,
+    columns: list[str] | None = None,
+    graph_ir: dict | None = None,
+) -> ModelBasic:
     """Create a fully-configured model (with project + dataset) ready to train."""
     project = Project(name="proj")
     session.add(project)
     session.commit()
     session.refresh(project)
 
-    data_file = DataFile(file_name="d.csv", file_type="csv", disk_name="d.csv", project_id=project.id)
+    data_file = DataFile(
+        file_name="d.csv",
+        file_type="csv",
+        disk_name="d.csv",
+        project_id=project.id,
+        columns=columns,
+    )
     session.add(data_file)
     session.commit()
     session.refresh(data_file)
@@ -46,6 +58,7 @@ def _seed_model(session: Session, name: str = "m1") -> ModelBasic:
         epochs=1,
         batch_size=32,
         loss="sparse_categorical_crossentropy",
+        graph_ir=graph_ir,
     )
     session.add(model)
     session.commit()
@@ -165,6 +178,49 @@ def test_blocking_quality_report_prevents_training_job_creation(
     assert "single-class target" in response.json()["message"]
     _no_background_training.assert_not_called()
     assert db_session.exec(select(TrainingJob)).all() == []
+
+
+def _input_graph(features: int) -> dict:
+    return {
+        "version": "1.0",
+        "nodes": [
+            {"id": "n0", "node_params": {"layer_type": "input", "shape": features}},
+            {"id": "n1", "node_params": {"layer_type": "dense", "units": 3, "activation": "softmax"}},
+        ],
+        "edges": [{"id": "e0", "source_id": "n0", "target_id": "n1"}],
+    }
+
+
+def test_start_training_rejects_feature_count_mismatch(client, db_session, _no_background_training):
+    _seed_model(
+        db_session,
+        "shape-mismatch",
+        columns=["a", "b", "c", "d", "e", "label"],
+        graph_ir=_input_graph(4),
+    )
+
+    response = client.post(f"{BASE}/run", json={"model_name": "shape-mismatch"})
+
+    assert response.status_code == 400
+    message = response.json()["message"]
+    assert "expects 4 input features" in message
+    assert "5 feature columns" in message
+    assert "label" in message
+    _no_background_training.assert_not_called()
+    assert db_session.exec(select(TrainingJob)).all() == []
+
+
+def test_start_training_accepts_matching_feature_count(client, db_session):
+    _seed_model(
+        db_session,
+        "shape-match",
+        columns=["a", "b", "c", "d", "label"],
+        graph_ir=_input_graph(4),
+    )
+
+    response = client.post(f"{BASE}/run", json={"model_name": "shape-match"})
+
+    assert response.status_code == 202
 
 
 def test_start_training_unknown_model_404(client, db_session):

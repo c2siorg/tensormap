@@ -47,6 +47,13 @@ CLASSIFICATION_LOSSES = frozenset(
 REGRESSION_LOSSES = frozenset({LossFunction.MEAN_SQUARED_ERROR, LossFunction.MEAN_ABSOLUTE_ERROR, LossFunction.HUBER})
 
 
+def metrics_for_problem_type(problem_type: int) -> frozenset[Metric]:
+    """Metrics that measure the selected problem type."""
+    if problem_type in (ProblemType.CLASSIFICATION, ProblemType.IMAGE_CLASSIFICATION):
+        return frozenset({Metric.ACCURACY})
+    return frozenset({Metric.MSE})
+
+
 def losses_for_problem_type(problem_type: int) -> frozenset[LossFunction]:
     """Losses that make sense for a problem type; the Training page offers all of them."""
     if problem_type in (ProblemType.CLASSIFICATION, ProblemType.IMAGE_CLASSIFICATION):

@@ -39,6 +39,8 @@ def _training_config(**overrides) -> dict:
         "epochs": 5,
     }
     config.update(overrides)
+    if "metric" not in overrides and config["problem_type_id"] == ProblemType.REGRESSION:
+        config["metric"] = "mse"
     return config
 
 
@@ -255,6 +257,32 @@ class TestTrainingConfigOptimizerMetricValidation:
         body, status = update_training_config_service(db, "my_model", _training_config(metric="fake_metric"))
         assert status == 400
         assert "Metric 'fake_metric' is not supported" in body["message"]
+
+    def test_rejects_accuracy_for_regression(self):
+        model = ModelBasic(model_name="my_model")
+        db = _db_returning(model)
+
+        body, status = update_training_config_service(
+            db, "my_model", _training_config(problem_type_id=ProblemType.REGRESSION, metric="accuracy")
+        )
+
+        assert status == 400
+        assert "Metric 'accuracy' cannot be used for regression" in body["message"]
+        assert model.metric is None
+        db.commit.assert_not_called()
+
+    def test_rejects_mse_for_classification(self):
+        model = ModelBasic(model_name="my_model")
+        db = _db_returning(model)
+
+        body, status = update_training_config_service(
+            db, "my_model", _training_config(problem_type_id=ProblemType.CLASSIFICATION, metric="mse")
+        )
+
+        assert status == 400
+        assert "Metric 'mse' cannot be used for classification" in body["message"]
+        assert model.metric is None
+        db.commit.assert_not_called()
 
     def test_service_rejects_unsupported_loss(self):
         model = ModelBasic(model_name="my_model")

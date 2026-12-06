@@ -32,6 +32,7 @@ from app.services.training_service import (
     launch_training_job,
     update_job_status,
 )
+from app.shared.enums import Metric, metrics_for_problem_type
 from app.shared.logging_config import get_logger
 
 logger = get_logger(__name__)
@@ -87,6 +88,14 @@ async def start_training(request: TrainingStartRequest, db: Session = Depends(ge
         blocking_messages = [issue["message"] for issue in quality_report.get("issues", []) if issue.get("blocking")]
         message = "; ".join(blocking_messages) or "Resolve the blocking dataset quality issues before training."
         raise AppException(400, f"Dataset quality checks prevent training: {message}")
+
+    if model.metric and model.model_type is not None:
+        try:
+            metric = Metric(model.metric)
+        except ValueError:
+            raise AppException(400, f"Metric {model.metric!r} is not supported.") from None
+        if metric not in metrics_for_problem_type(model.model_type):
+            raise AppException(400, f"Metric {model.metric!r} cannot be used for this problem type.")
 
     hyperparams = {
         "optimizer": request.optimizer or model.optimizer,

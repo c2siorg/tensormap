@@ -164,6 +164,7 @@ export interface TrainingMetricsChartProps {
   jobId: string;
   totalEpochs: number;
   onComplete?: (jobId: string) => void;
+  onInterrupted?: () => void;
   onResumed?: (jobId: string) => void;
 }
 

@@ -2,6 +2,7 @@
 
 import uuid as uuid_pkg
 from datetime import datetime
+from typing import Literal
 
 from pydantic import BaseModel, Field
 
@@ -33,6 +34,10 @@ class TrainingStartRequest(BaseModel):
     reduce_lr_factor: float | None = Field(default=None, gt=0.0, lt=1.0)
     reduce_lr_min_lr: float | None = Field(default=None, ge=0.0)
     reduce_lr_monitor: str | None = None
+    restore_best_weights: bool | None = None
+    checkpoint_monitor: str | None = None
+    checkpoint_mode: Literal["auto", "min", "max"] | None = None
+    checkpoint_min_delta: float | None = Field(default=None, ge=0.0)
 
 
 class TrainingJobResponse(BaseModel):

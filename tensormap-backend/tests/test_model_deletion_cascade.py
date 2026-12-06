@@ -59,7 +59,7 @@ def test_delete_model_cancels_running_jobs(db_session: Session, tmp_path, mock_m
     completed_job_id = completed_job.id
 
     # Mock export deletion
-    with patch("app.services.model_export.delete_model_exports", return_value=0):
+    with patch("app.services.model_export.delete_exports_for_job_ids", return_value=0):
         # Delete model
         response, status_code = delete_model_service(db_session, model_id=1)
 
@@ -92,7 +92,7 @@ def test_delete_model_deletes_associated_jobs(db_session: Session, tmp_path, moc
     job_id = job.id
 
     # Mock export deletion
-    with patch("app.services.model_export.delete_model_exports", return_value=0):
+    with patch("app.services.model_export.delete_exports_for_job_ids", return_value=0):
         # Delete model
         response, status_code = delete_model_service(db_session, model_id=1)
 
@@ -163,7 +163,7 @@ def test_delete_model_handles_completed_jobs(db_session: Session, mock_model_pat
     completed_job_id = completed_job.id
 
     # Mock export deletion
-    with patch("app.services.model_export.delete_model_exports", return_value=1):
+    with patch("app.services.model_export.delete_exports_for_job_ids", return_value=1):
         # Delete model
         response, status_code = delete_model_service(db_session, model_id=1)
 
@@ -182,7 +182,7 @@ def test_delete_model_continues_on_export_failure(db_session: Session, mock_mode
     db_session.commit()
 
     # Mock export deletion to raise an exception
-    with patch("app.services.model_export.delete_model_exports", side_effect=Exception("Export cleanup failed")):
+    with patch("app.services.model_export.delete_exports_for_job_ids", side_effect=Exception("Export cleanup failed")):
         # Delete model - should succeed despite export failure
         response, status_code = delete_model_service(db_session, model_id=1)
 
@@ -193,6 +193,36 @@ def test_delete_model_continues_on_export_failure(db_session: Session, mock_mode
     # Model should be deleted from database
     deleted_model = db_session.get(ModelBasic, 1)
     assert deleted_model is None
+
+
+def test_delete_model_keeps_exports_when_commit_fails(db_session: Session, tmp_path, mock_model_path):
+    """A failed commit must not remove exports for a model that still exists."""
+    from sqlalchemy.exc import IntegrityError
+
+    model = ModelBasic(id=1, model_name="test_model", graph_ir={})
+    db_session.add(model)
+    db_session.commit()
+
+    job_id = str(uuid4())
+    db_session.add(TrainingJob(id=job_id, model_id=1, status=TrainingStatus.COMPLETED, hyperparams={}))
+    db_session.commit()
+
+    exports_base = tmp_path / "exports"
+    export_dir = exports_base / job_id
+    export_dir.mkdir(parents=True)
+    (export_dir / "model.keras").write_text("weights")
+
+    failure = IntegrityError("stmt", {}, Exception("DB failure"))
+    with (
+        patch("app.services.model_export.EXPORTS_BASE", exports_base),
+        patch.object(db_session, "commit", side_effect=failure),
+    ):
+        response, status_code = delete_model_service(db_session, model_id=1)
+
+    assert status_code == 500
+    assert response["success"] is False
+    assert export_dir.exists()
+    assert db_session.get(ModelBasic, 1) is not None
 
 
 def test_delete_model_cascades_training_metrics(db_session: Session, mock_model_path):
@@ -232,7 +262,7 @@ def test_delete_model_cascades_training_metrics(db_session: Session, mock_model_
     assert db_session.get(TrainingMetric, metric3_id) is not None
 
     # Delete model — should cascade through training_job to training_metric
-    with patch("app.services.model_export.delete_model_exports", return_value=0):
+    with patch("app.services.model_export.delete_exports_for_job_ids", return_value=0):
         response, status_code = delete_model_service(db_session, model_id=1)
 
     assert status_code == 200

@@ -494,23 +494,20 @@ def delete_job_exports(job_id: str) -> bool:
     return False
 
 
-def delete_model_exports(model_id: int, session: Session) -> int:
-    """Delete all exports for all jobs of a given model (best-effort).
-
-    Returns count of directories successfully deleted.
-    Logs failures but continues with remaining jobs.
-    """
-    stmt = select(TrainingJob).where(TrainingJob.model_id == model_id)
-    jobs = session.exec(stmt).all()
-
+def delete_exports_for_job_ids(job_ids: list[str]) -> int:
+    """Delete exports for the given jobs, continuing on failure."""
     deleted_count = 0
-    for job in jobs:
+    for job_id in job_ids:
         try:
-            if delete_job_exports(job.id):
+            if delete_job_exports(job_id):
                 deleted_count += 1
         except Exception as e:
-            logger.error(f"Failed to delete export directory for job {job.id}: {e}")
-            # Continue with remaining jobs (best-effort cleanup)
-            continue
+            logger.error(f"Failed to delete export directory for job {job_id}: {e}")
 
     return deleted_count
+
+
+def delete_model_exports(model_id: int, session: Session) -> int:
+    """Delete all exports for all jobs of a given model (best-effort)."""
+    stmt = select(TrainingJob).where(TrainingJob.model_id == model_id)
+    return delete_exports_for_job_ids([job.id for job in session.exec(stmt).all()])

@@ -13,6 +13,7 @@ from app.config import get_settings
 from app.models.data import DataFile
 from app.models.ml import ModelBasic
 from app.models.project import Project
+from app.models.training_job import TrainingJob
 from app.schemas.project import ProjectCreateRequest, ProjectUpdateRequest
 from app.shared.constants import MODEL_GENERATION_LOCATION, MODEL_GENERATION_TYPE
 from app.shared.logging_config import get_logger
@@ -166,15 +167,10 @@ def delete_project_service(db: Session, project_id: uuid_pkg.UUID) -> tuple:
         data_files = db.exec(select(DataFile).where(DataFile.project_id == project_id)).all()
         models = db.exec(select(ModelBasic).where(ModelBasic.project_id == project_id)).all()
 
-        # Clean up exported model directories before the DB cascade removes the TrainingJob records
+        job_ids: list[str] = []
         for model in models:
             if model.id is not None:
-                try:
-                    from app.services.model_export import delete_model_exports
-
-                    delete_model_exports(model.id, db)
-                except Exception as e:
-                    logger.warning("Failed to clean up exports for model %s: %s", model.id, e)
+                job_ids.extend(db.exec(select(TrainingJob.id).where(TrainingJob.model_id == model.id)).all())
 
         db.delete(project)
         db.commit()
@@ -182,6 +178,13 @@ def delete_project_service(db: Session, project_id: uuid_pkg.UUID) -> tuple:
         db.rollback()
         logger.exception("Error deleting project")
         return _resp(500, False, "An error occurred while deleting the project")
+
+    try:
+        from app.services.model_export import delete_exports_for_job_ids
+
+        delete_exports_for_job_ids(job_ids)
+    except Exception as e:
+        logger.warning("Failed to clean up exports for project %s: %s", project_id, e)
 
     # Disk cleanup runs after the DB commit so that a failed commit never
     # orphans disk records. The trade-off: if the process is interrupted

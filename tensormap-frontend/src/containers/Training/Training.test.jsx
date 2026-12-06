@@ -8,6 +8,7 @@ import Training from "./Training";
 vi.mock("../../services/ModelServices", () => ({
   download_code: vi.fn(),
   runModel: vi.fn(),
+  resumeModelTraining: vi.fn(),
   getTrainingHistory: vi.fn(),
   updateTrainingConfig: vi.fn(),
   deleteModel: vi.fn(),
@@ -20,7 +21,12 @@ vi.mock("../../services/FileServices", () => ({
   getDatasetQualityReport,
 }));
 
+vi.mock("../../services/comparisonService", () => ({
+  getTrainingJobs: vi.fn(),
+}));
+
 vi.mock("../../services/socketService", () => ({
+  cancelJob: vi.fn(),
   getTrainingSocket: () => ({
     connected: true,
     on: vi.fn(),
@@ -30,12 +36,15 @@ vi.mock("../../services/socketService", () => ({
   }),
 }));
 
-vi.mock("@/components/training/TrainingMetricsChart", () => ({ default: () => null }));
+vi.mock("@/components/training/TrainingMetricsChart", () => ({
+  default: ({ onInterrupted }) => <button onClick={onInterrupted}>Simulate interrupted run</button>,
+}));
 vi.mock("@/components/export/ExportPanel", () => ({ default: () => null }));
 vi.mock("@/components/training/ReproducibilityDetails", () => ({ default: () => null }));
 
 import { getTrainingHistory, runModel, updateTrainingConfig } from "../../services/ModelServices";
 import { getAllFiles } from "../../services/FileServices";
+import { getTrainingJobs } from "../../services/comparisonService";
 
 const SAVED_MODEL = { id: 1, model_name: "demo", created_on: "2026-01-01T00:00:00Z" };
 const CSV_FILE = { file_id: "file-1", file_name: "iris", file_type: "csv", fields: ["sepal"] };
@@ -82,6 +91,7 @@ describe("Training page loss function", () => {
       issues: [],
     });
     runModel.mockResolvedValue({ job_id: "job-1" });
+    getTrainingJobs.mockResolvedValue({ data: { data: [] } });
   });
 
   it("groups the loss options under Classification and Regression", async () => {
@@ -302,6 +312,30 @@ describe("Training page dataset quality gating", () => {
     );
     await user.click(trainButton);
     await waitFor(() => expect(runModel).toHaveBeenCalledWith("demo", "p1"));
+  });
+
+  it("refreshes a failed run with its checkpoint without reloading the page", async () => {
+    const user = userEvent.setup();
+    getDatasetQualityReport.mockResolvedValue({
+      status: "clean",
+      can_train: true,
+      summary: { rows: 3, columns: 2, missing_values: 0 },
+      issues: [],
+    });
+    const run = { job_id: "job-1", status: "running" };
+    getTrainingJobs.mockResolvedValue({ data: { data: [run] } });
+    renderTraining();
+    await saveTrainingConfig(user);
+    const train = await screen.findByRole("button", { name: "Train" });
+    await waitFor(() => expect(train).toBeEnabled());
+    await user.click(train);
+    await screen.findByText("running (live)");
+    getTrainingJobs.mockResolvedValue({
+      data: { data: [{ ...run, status: "failed", resumable: true, checkpoint_epoch: 2 }] },
+    });
+    await user.click(screen.getByRole("button", { name: "Simulate interrupted run" }));
+    expect(await screen.findByRole("button", { name: "Resume from epoch 2" })).toBeEnabled();
+    getTrainingJobs.mockResolvedValue({ data: { data: [] } });
   });
 
   it("invalidates the report and training gate when the saved configuration is edited", async () => {

@@ -167,6 +167,20 @@ def test_blocking_quality_report_prevents_training_job_creation(
     assert db_session.exec(select(TrainingJob)).all() == []
 
 
+def test_start_training_rejects_incompatible_legacy_metric(client, db_session):
+    model = _seed_model(db_session, "legacy-metric")
+    model.model_type = 2
+    model.metric = "accuracy"
+    db_session.add(model)
+    db_session.commit()
+
+    response = client.post(f"{BASE}/run", json={"model_name": "legacy-metric"})
+
+    assert response.status_code == 400
+    assert "cannot be used for this problem type" in response.json()["message"]
+    assert db_session.exec(select(TrainingJob)).all() == []
+
+
 def test_start_training_unknown_model_404(client, db_session):
     resp = client.post(f"{BASE}/run", json={"model_name": "does-not-exist"})
     assert resp.status_code == 404

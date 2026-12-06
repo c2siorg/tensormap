@@ -136,6 +136,28 @@ describe("Training page loss function", () => {
     expect(await losses()).toEqual(["Mean Squared Error", "Mean Absolute Error", "Huber"]);
   });
 
+  it("offers only the metric that fits the chosen problem type", async () => {
+    const user = userEvent.setup();
+    renderTraining();
+    await selectSavedModel(user);
+
+    const metrics = async () => {
+      await user.click(selectTrigger("Result Metrics"));
+      const options = within(await screen.findByRole("listbox")).getAllByRole("option");
+      const names = options.map((o) => o.textContent);
+      await user.keyboard("{Escape}");
+      return names;
+    };
+
+    await pickOption(user, "Problem Type", "Multi class classification");
+    expect(await metrics()).toEqual(["Accuracy"]);
+    expect(selectTrigger("Result Metrics")).toHaveTextContent("Accuracy");
+
+    await pickOption(user, "Problem Type", "Linear Regression");
+    expect(await metrics()).toEqual(["MSE"]);
+    expect(selectTrigger("Result Metrics")).toHaveTextContent("MSE");
+  });
+
   it("preselects the default loss for the chosen problem type", async () => {
     const user = userEvent.setup();
     renderTraining();

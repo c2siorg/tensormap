@@ -87,6 +87,7 @@ const problemTypeOptions = [
     value: "1",
     defaultLoss: "sparse_categorical_crossentropy",
     lossGroup: "Classification",
+    metricValues: ["accuracy"],
   },
   {
     key: "prob_type_2",
@@ -94,6 +95,7 @@ const problemTypeOptions = [
     value: "2",
     defaultLoss: "mean_squared_error",
     lossGroup: "Regression",
+    metricValues: ["mse"],
   },
   {
     key: "prob_type_3",
@@ -101,6 +103,7 @@ const problemTypeOptions = [
     value: "3",
     defaultLoss: "sparse_categorical_crossentropy",
     lossGroup: "Classification",
+    metricValues: ["accuracy"],
   },
 ];
 
@@ -158,6 +161,12 @@ export default function Training() {
   const visibleLossGroups = problemLossGroup
     ? lossOptionGroups.filter((g) => g.label === problemLossGroup)
     : lossOptionGroups;
+  const allowedMetricValues = problemTypeOptions.find(
+    (o) => o.value === trainingConfig.problem_type_id,
+  )?.metricValues;
+  const visibleMetricOptions = allowedMetricValues
+    ? metricOptions.filter((o) => allowedMetricValues.includes(o.value))
+    : metricOptions;
   const currentConfigKey = getTrainingConfigKey(selectedModel, trainingConfig);
   const isSavedConfigurationCurrent = configSaved && savedConfigKey === currentConfigKey;
   const isImageProblem = trainingConfig.problem_type_id === "3";
@@ -807,17 +816,23 @@ export default function Training() {
                 <Select
                   value={trainingConfig.problem_type_id || ""}
                   onValueChange={(v) => {
-                    const defaultLoss =
-                      problemTypeOptions.find((o) => o.value === v)?.defaultLoss ?? "";
+                    const nextProblem = problemTypeOptions.find((o) => o.value === v);
+                    const defaultLoss = nextProblem?.defaultLoss ?? "";
+                    const nextMetrics = nextProblem?.metricValues ?? [];
+                    const nextMetric = nextMetrics.includes(trainingConfig.metric)
+                      ? trainingConfig.metric
+                      : (nextMetrics[0] ?? "");
                     const nextTarget = v === "3" ? "" : trainingConfig.target_field;
                     setTrainingConfig((prev) => ({
                       ...prev,
                       problem_type_id: v,
                       loss: defaultLoss,
+                      metric: nextMetric,
                       target_field: v === "3" ? "" : prev.target_field,
                     }));
                     updateValidationErrors("problem_type_id", v);
                     updateValidationErrors("loss", defaultLoss);
+                    updateValidationErrors("metric", nextMetric);
                     updateValidationErrors("file_id", trainingConfig.file_id, {
                       problem_type_id: v,
                     });
@@ -968,7 +983,7 @@ export default function Training() {
                     <SelectValue placeholder="Select metric" />
                   </SelectTrigger>
                   <SelectContent className="z-[9999] bg-white shadow-lg border backdrop-blur-sm">
-                    {metricOptions.map((o) => (
+                    {visibleMetricOptions.map((o) => (
                       <SelectItem key={o.key} value={o.value}>
                         {o.label}
                       </SelectItem>

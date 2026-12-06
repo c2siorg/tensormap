@@ -27,6 +27,11 @@ import logger from "../../shared/logger";
 import FeedbackDialog from "../../components/shared/FeedbackDialog";
 import Result from "../../components/ResultPanel/Result/Result";
 import TrainingMetricsChart from "@/components/training/TrainingMetricsChart";
+import AdvancedTrainingSettings, {
+  buildAdvancedTrainingPayload,
+  defaultAdvancedTrainingConfig,
+  validateAdvancedTraining,
+} from "@/components/training/AdvancedTrainingSettings";
 import DatasetQualityReport from "@/components/training/DatasetQualityReport";
 import useDatasetQualityReport from "@/hooks/useDatasetQualityReport";
 import ExportPanel from "@/components/export/ExportPanel";
@@ -151,6 +156,8 @@ export default function Training() {
     training_split: "",
     class_weight_mode: "none",
   });
+  const [advancedConfig, setAdvancedConfig] = useState(defaultAdvancedTrainingConfig);
+  const [advancedErrors, setAdvancedErrors] = useState({});
   // Until a problem type is chosen every loss is listed; afterwards only the ones that fit it.
   const problemLossGroup = problemTypeOptions.find(
     (o) => o.value === trainingConfig.problem_type_id,
@@ -573,6 +580,14 @@ export default function Training() {
       return;
     }
 
+    const advancedValidationErrors = validateAdvancedTraining(advancedConfig);
+    if (Object.keys(advancedValidationErrors).length > 0) {
+      setAdvancedErrors(advancedValidationErrors);
+      return;
+    }
+    setAdvancedErrors({});
+    const advancedOverrides = buildAdvancedTrainingPayload(advancedConfig);
+
     if (!socketRef.current?.connected) {
       setResultValues([
         "Cannot start training: not connected to server. Please wait and try again.",
@@ -591,7 +606,12 @@ export default function Training() {
       setResultValues(["Training timed out. The model may still be running on the server."]);
     }, 300000);
 
-    runModel(selectedModel, projectId)
+    const trainingRequest =
+      Object.keys(advancedOverrides).length > 0
+        ? runModel(selectedModel, projectId, advancedOverrides)
+        : runModel(selectedModel, projectId);
+
+    trainingRequest
       .then((job) => {
         clearTimeout(timeoutRef.current);
         setActiveJobId(job.job_id);
@@ -618,6 +638,7 @@ export default function Training() {
     isSavedConfigurationCurrent,
     qualityReportLoading,
     qualityReportBlocksTraining,
+    advancedConfig,
   ]);
 
   const handleClear = () => {
@@ -1061,6 +1082,15 @@ export default function Training() {
                 </Select>
               </div>
             </div>
+
+            <AdvancedTrainingSettings
+              value={advancedConfig}
+              errors={advancedErrors}
+              onChange={(patch) => {
+                setAdvancedConfig((prev) => ({ ...prev, ...patch }));
+                setAdvancedErrors({});
+              }}
+            />
 
             <section className="mt-6 space-y-2" aria-labelledby="dataset-quality-heading">
               <h3 id="dataset-quality-heading" className="text-sm font-semibold">

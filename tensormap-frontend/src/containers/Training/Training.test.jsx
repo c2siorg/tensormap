@@ -338,6 +338,57 @@ describe("Training page dataset quality gating", () => {
     getTrainingJobs.mockResolvedValue({ data: { data: [] } });
   });
 
+  it("limits regression monitors to loss, MSE and available validation metrics", async () => {
+    const user = userEvent.setup();
+    renderTraining();
+    await selectSavedModel(user);
+    await pickOption(user, "Problem Type", "Linear Regression");
+    await pickOption(user, "Result Metrics", "MSE");
+    await user.click(screen.getByLabelText("Early stopping"));
+    const options = async () => {
+      await user.click(screen.getByLabelText("Early stopping monitor"));
+      const items = within(await screen.findByRole("listbox")).getAllByRole("option");
+      await user.keyboard("{Escape}");
+      return items.map((item) => item.textContent);
+    };
+    expect(await options()).toEqual(["loss", "mse"]);
+    await user.type(screen.getByPlaceholderText("e.g. 0.8"), "0.8");
+    expect(await options()).toEqual(["val_loss", "val_mse", "loss", "mse"]);
+  });
+
+  it("sends advanced training controls when they are set", async () => {
+    const user = userEvent.setup();
+    getDatasetQualityReport.mockResolvedValue({
+      status: "clean",
+      can_train: true,
+      summary: { rows: 3, columns: 2, missing_values: 0 },
+      issues: [],
+    });
+    renderTraining();
+    await saveTrainingConfig(user);
+
+    await user.type(screen.getByLabelText("Learning rate"), "0.001");
+    await user.click(screen.getByLabelText("Early stopping"));
+    await user.clear(screen.getByLabelText("Patience"));
+    await user.type(screen.getByLabelText("Patience"), "2");
+
+    const trainButton = await screen.findByRole("button", { name: "Train" });
+    await waitFor(() => expect(trainButton).toBeEnabled());
+    await user.click(trainButton);
+
+    await waitFor(() =>
+      expect(runModel).toHaveBeenCalledWith(
+        "demo",
+        "p1",
+        expect.objectContaining({
+          lr: 0.001,
+          early_stopping: true,
+          early_stopping_patience: 2,
+        }),
+      ),
+    );
+  });
+
   it("invalidates the report and training gate when the saved configuration is edited", async () => {
     const user = userEvent.setup();
     getDatasetQualityReport.mockResolvedValue({

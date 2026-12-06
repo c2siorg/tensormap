@@ -176,10 +176,11 @@ export const getModelGraph = async (modelName, projectId) => {
 
 // Starts a training run. The backend returns 202 immediately with the created
 // job descriptor ({ job_id, status }); progress then streams over Socket.IO.
-export const runModel = async (modelName, projectId) => {
+export const runModel = async (modelName, projectId, overrides = {}) => {
   const data = {
     model_name: modelName,
     ...(projectId && { project_id: projectId }),
+    ...overrides,
   };
 
   return axios

@@ -23,6 +23,7 @@ from app.models.ml import ModelBasic
 from app.models.training_job import TrainingJob, TrainingStatus
 from app.schemas.training import JobReproducibilityResponse, TrainingStartRequest
 from app.services.dataset_quality import analyze_dataset_quality
+from app.services.training_preflight import model_dataset_shape_error
 from app.services.training_resume import mark_resume_launch_failed, prepare_resume, resume_state
 from app.services.training_service import (
     check_concurrency_limit,
@@ -93,6 +94,10 @@ async def start_training(request: TrainingStartRequest, db: Session = Depends(ge
         blocking_messages = [issue["message"] for issue in quality_report.get("issues", []) if issue.get("blocking")]
         message = "; ".join(blocking_messages) or "Resolve the blocking dataset quality issues before training."
         raise AppException(400, f"Dataset quality checks prevent training: {message}")
+
+    shape_error = model_dataset_shape_error(model, quality_report)
+    if shape_error:
+        raise AppException(400, shape_error)
 
     hyperparams = {
         "optimizer": request.optimizer or model.optimizer,

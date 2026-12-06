@@ -203,3 +203,23 @@ def test_profile_model_service_invalid_batch_and_corrupted_json_400(db_session: 
     finally:
         if os.path.exists(model_path):
             os.remove(model_path)
+
+
+def test_profile_keras_model_branching_add_preserves_shapes():
+    """Tests that functional branching/merge topologies preserve per-layer shapes on Keras 3."""
+    inp = tf.keras.Input(shape=(8,), name="in_r")
+    h1 = tf.keras.layers.Dense(4, activation="relu", name="h1")(inp)
+    h2 = tf.keras.layers.Dense(4, activation="relu", name="h2")(inp)
+    merged = tf.keras.layers.Add(name="skip_add")([h1, h2])
+    out = tf.keras.layers.Dense(2, activation="softmax", name="head")(merged)
+    model = tf.keras.Model(inputs=inp, outputs=out)
+
+    profile = profile_keras_model(model, batch_size=32)
+    by_name = {layer.layer_name: layer for layer in profile.layers}
+
+    assert by_name["in_r"].output_shape == [None, 8]
+    assert by_name["h1"].output_shape == [None, 4]
+    assert by_name["h2"].output_shape == [None, 4]
+    assert by_name["skip_add"].output_shape == [None, 4]
+    assert by_name["head"].output_shape == [None, 2]
+    assert profile.estimated_activation_memory_mb > 0

@@ -1326,3 +1326,67 @@ class TestTensorFlowGeneratorAddAndDanglingInput:
             match=r"Model contains layers that are not connected to any input layer: c1, c2",
         ):
             TensorFlowGenerator().build_model(graph)
+
+
+class TestKeras3IntrospectionAndIRFirstValidation:
+    """Verify Keras 3 summary introspection and IR-first error surfacing in service entrypoints."""
+
+    def test_build_model_summary_returns_concrete_keras3_shapes(self):
+        from app.services.deep_learning import _build_model_summary
+
+        inp = tf.keras.Input(shape=(8,), name="in1")
+        h1 = tf.keras.layers.Dense(4, activation="relu", name="h1")(inp)
+        h2 = tf.keras.layers.Dense(4, activation="relu", name="h2")(inp)
+        merged = tf.keras.layers.Add(name="skip")([h1, h2])
+        out = tf.keras.layers.Dense(2, activation="softmax", name="head")(merged)
+        model = tf.keras.Model(inputs=inp, outputs=out)
+
+        summary = _build_model_summary(model)
+        by_name = {layer["name"]: layer for layer in summary["layers"]}
+        assert by_name["in1"]["output_shape"] == "(None, 8)"
+        assert by_name["h1"]["output_shape"] == "(None, 4)"
+        assert by_name["skip"]["output_shape"] == "(None, 4)"
+        assert by_name["head"]["output_shape"] == "(None, 2)"
+        assert all(layer["output_shape"] != "unknown" for layer in summary["layers"])
+
+    def test_ir_generator_error_not_masked_by_legacy_no_input_fallback(self):
+        from unittest.mock import MagicMock
+
+        from app.services.deep_learning import model_save_service, model_validate_service
+
+        canvas = {
+            "nodes": [
+                {"id": "in1", "type": "inputNode", "data": {"params": {"shape": "10"}}},
+                {"id": "rs1", "type": "reshapeNode", "data": {"params": {"target_shape": "3,3"}}},
+            ],
+            "edges": [{"source": "in1", "target": "rs1"}],
+        }
+
+        val_resp, val_status = model_validate_service(MagicMock(), {"model": canvas})
+        assert val_status == 400
+        assert val_resp["success"] is False
+        assert "no input layer" not in val_resp["message"].lower()
+
+        save_resp, save_status = model_save_service(MagicMock(), canvas, "bad-reshape")
+        assert save_status == 400
+        assert save_resp["success"] is False
+        assert "no input layer" not in save_resp["message"].lower()
+
+    def test_modern_ir_translation_error_not_masked_by_legacy_fallback(self):
+        from unittest.mock import MagicMock
+
+        from app.services.deep_learning import model_validate_service
+
+        canvas = {
+            "nodes": [
+                {"id": "in1", "type": "inputNode", "data": {"params": {"shape": "10"}}},
+                {"id": "d1", "type": "denseNode", "data": {"params": {"units": -1, "activation": "relu"}}},
+            ],
+            "edges": [{"source": "in1", "target": "d1"}],
+        }
+
+        resp, status = model_validate_service(MagicMock(), {"model": canvas})
+        assert status == 400
+        assert resp["success"] is False
+        assert "d1" in resp["message"]
+        assert "no input layer" not in resp["message"].lower()

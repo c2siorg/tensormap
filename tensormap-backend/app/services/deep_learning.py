@@ -16,7 +16,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlmodel import Session, select
 
 import app.shared.errors as errors
-from app.models import DataFile, ModelBasic, ModelConfigs
+from app.models import DataFile, ModelBasic, ModelConfigs, TrainingJob
 from app.services.code_generation import CodeGenerationError, generate_code
 from app.services.model_generation import model_generation
 from app.services.model_run import ModelRunError, model_run
@@ -914,17 +914,7 @@ def delete_model_service(db: Session, model_id: int) -> tuple:
         return _resp(404, False, "Model not found")
 
     model_name = model.model_name
-
-    # Delete all exports for this model's training jobs before cascade deletion
-    try:
-        from app.services.model_export import delete_model_exports
-
-        deleted_count = delete_model_exports(model_id, db)
-        if deleted_count > 0:
-            logger.info(f"Deleted {deleted_count} export directories for model {model_id}")
-    except Exception as e:
-        logger.warning(f"Failed to delete exports for model {model_id}: {e}")
-        # Continue with model deletion even if export cleanup fails
+    job_ids = list(db.exec(select(TrainingJob.id).where(TrainingJob.model_id == model_id)).all())
 
     # Delete the model - CASCADE will automatically delete training_job and training_metric records
     try:
@@ -934,6 +924,15 @@ def delete_model_service(db: Session, model_id: int) -> tuple:
         db.rollback()
         logger.exception("Failed to delete model id=%s", model_id)
         return _resp(500, False, "Failed to delete model")
+
+    try:
+        from app.services.model_export import delete_exports_for_job_ids
+
+        deleted_count = delete_exports_for_job_ids(job_ids)
+        if deleted_count > 0:
+            logger.info(f"Deleted {deleted_count} export directories for model {model_id}")
+    except Exception as e:
+        logger.warning(f"Failed to delete exports for model {model_id}: {e}")
 
     # Best-effort removal of the JSON file — do not fail if already gone
     model_path = _validate_model_path(model_name)

@@ -73,6 +73,7 @@ class TestDeleteProjectService:
         mock_db.exec.return_value.all.side_effect = [
             [sample_csv_file],
             [sample_model],
+            [],
         ]
 
         csv_path = tmp_path / "data.csv"
@@ -128,6 +129,7 @@ class TestDeleteProjectService:
         mock_db.exec.return_value.all.side_effect = [
             [],
             [malicious],
+            [],
         ]
 
         targeted = tmp_path / "etc" / "bad.json"
@@ -188,35 +190,39 @@ class TestDeleteProjectService:
         m1 = MagicMock(spec=ModelBasic)
         m1.id = 101
         m1.model_name = "model1"
+        job_id = str(uuid.uuid4())
         mock_db.exec.return_value.all.side_effect = [
             [],  # data_files
             [m1],  # models
+            [job_id],  # training jobs
         ]
 
         with (
             patch("app.services.project.get_settings") as mock_settings,
-            patch("app.services.model_export.delete_model_exports") as mock_delete_exports,
+            patch("app.services.model_export.delete_exports_for_job_ids") as mock_delete_exports,
         ):
             mock_settings.return_value.upload_folder = str(tmp_path)
             body, status = delete_project_service(mock_db, project_id)
 
         assert status == 200
         assert body["success"] is True
-        mock_delete_exports.assert_called_once_with(101, mock_db)
+        mock_delete_exports.assert_called_once_with([job_id])
 
     def test_delete_project_continues_if_export_cleanup_fails(self, mock_db, project_id, sample_project, tmp_path):
         mock_db.get.return_value = sample_project
         m1 = MagicMock(spec=ModelBasic)
         m1.id = 102
         m1.model_name = "model2"
+        job_id = str(uuid.uuid4())
         mock_db.exec.return_value.all.side_effect = [
             [],
             [m1],
+            [job_id],
         ]
 
         with (
             patch("app.services.project.get_settings") as mock_settings,
-            patch("app.services.model_export.delete_model_exports", side_effect=Exception("Disk error")),
+            patch("app.services.model_export.delete_exports_for_job_ids", side_effect=Exception("Disk error")),
         ):
             mock_settings.return_value.upload_folder = str(tmp_path)
             body, status = delete_project_service(mock_db, project_id)
@@ -224,6 +230,32 @@ class TestDeleteProjectService:
         assert status == 200
         assert body["success"] is True
         mock_db.delete.assert_called_once_with(sample_project)
+
+    def test_delete_project_does_not_clean_exports_when_commit_fails(
+        self, mock_db, project_id, sample_project, tmp_path
+    ):
+        mock_db.get.return_value = sample_project
+        m1 = MagicMock(spec=ModelBasic)
+        m1.id = 103
+        m1.model_name = "model3"
+        job_id = str(uuid.uuid4())
+        mock_db.exec.return_value.all.side_effect = [
+            [],
+            [m1],
+            [job_id],
+        ]
+        mock_db.commit.side_effect = SQLAlchemyError("DB failure")
+
+        with (
+            patch("app.services.project.get_settings") as mock_settings,
+            patch("app.services.model_export.delete_exports_for_job_ids") as mock_delete_exports,
+        ):
+            mock_settings.return_value.upload_folder = str(tmp_path)
+            body, status = delete_project_service(mock_db, project_id)
+
+        assert status == 500
+        assert body["success"] is False
+        mock_delete_exports.assert_not_called()
 
 
 class TestCreateProjectService:

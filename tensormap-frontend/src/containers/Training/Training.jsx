@@ -27,6 +27,7 @@ import logger from "../../shared/logger";
 import FeedbackDialog from "../../components/shared/FeedbackDialog";
 import Result from "../../components/ResultPanel/Result/Result";
 import TrainingMetricsChart from "@/components/training/TrainingMetricsChart";
+import TrainingRunsPanel from "@/components/training/TrainingRunsPanel";
 import DatasetQualityReport from "@/components/training/DatasetQualityReport";
 import useDatasetQualityReport from "@/hooks/useDatasetQualityReport";
 import ExportPanel from "@/components/export/ExportPanel";
@@ -34,12 +35,14 @@ import ReproducibilityDetails from "@/components/training/ReproducibilityDetails
 import {
   download_code,
   runModel,
+  resumeModelTraining,
   getTrainingHistory,
   updateTrainingConfig,
   deleteModel,
 } from "../../services/ModelServices";
 import { getAllFiles } from "../../services/FileServices";
-import { getTrainingSocket } from "../../services/socketService";
+import { getTrainingJobs } from "../../services/comparisonService";
+import { cancelJob, getTrainingSocket } from "../../services/socketService";
 import {
   models as modelListAtom,
   trainingHistory as trainingHistoryAtom,
@@ -112,7 +115,13 @@ export default function Training() {
 
   const [selectedModel, setSelectedModel] = useState(null);
   const [activeJobId, setActiveJobId] = useState(null);
+  const [activeTotalEpochs, setActiveTotalEpochs] = useState(0);
   const [chartKey, setChartKey] = useState(0);
+  const [recentRuns, setRecentRuns] = useState([]);
+  const [runsLoading, setRunsLoading] = useState(false);
+  const [runsError, setRunsError] = useState(null);
+  const [runsBusyJobId, setRunsBusyJobId] = useState(null);
+  const [runsVersion, setRunsVersion] = useState(0);
   const [completedJobInfo, setCompletedJobInfo] = useState(null); // { jobId, modelName }
   const [resultValues, setResultValues] = useState([]);
   const [isLoading, setIsLoading] = useState(false);
@@ -583,6 +592,7 @@ export default function Training() {
     setResultValues([]);
     setIsLoading(true);
     setActiveJobId(null);
+    setActiveTotalEpochs(Number(trainingConfig.epochs) || 0);
     setCompletedJobInfo(null); // Clear previous completed job
 
     timeoutRef.current = setTimeout(() => {
@@ -595,6 +605,7 @@ export default function Training() {
       .then((job) => {
         clearTimeout(timeoutRef.current);
         setActiveJobId(job.job_id);
+        setRunsVersion((value) => value + 1);
         setIsLoading(false);
       })
       .catch((error) => {
@@ -618,6 +629,7 @@ export default function Training() {
     isSavedConfigurationCurrent,
     qualityReportLoading,
     qualityReportBlocksTraining,
+    trainingConfig.epochs,
   ]);
 
   const handleClear = () => {
@@ -626,6 +638,72 @@ export default function Training() {
     setActiveJobId(null);
     setCompletedJobInfo(null); // Also clear completed job info
   };
+
+  useEffect(() => {
+    if (!selectedModel) {
+      setRecentRuns([]);
+      setRunsError(null);
+      setRunsLoading(false);
+      return;
+    }
+
+    let cancelled = false;
+    setRunsLoading(true);
+    setRunsError(null);
+    getTrainingJobs(selectedModel)
+      .then((resp) => {
+        if (!cancelled) setRecentRuns(resp.data?.data ?? []);
+      })
+      .catch((error) => {
+        if (!cancelled) {
+          logger.error("Failed to load recent runs:", error);
+          setRunsError(error.response?.data?.message ?? "Failed to load recent runs.");
+        }
+      })
+      .finally(() => {
+        if (!cancelled) setRunsLoading(false);
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [selectedModel, runsVersion]);
+
+  const handleResumeRun = useCallback(
+    async (run) => {
+      setRunsBusyJobId(run.job_id);
+      setRunsError(null);
+      try {
+        await resumeModelTraining(run.job_id);
+        setResultValues([]);
+        setCompletedJobInfo(null);
+        setActiveTotalEpochs(Number(run.hyperparams?.epochs) || Number(trainingConfig.epochs) || 0);
+        setActiveJobId(run.job_id);
+        setChartKey((value) => value + 1);
+        setRunsVersion((value) => value + 1);
+      } catch (error) {
+        setRunsError(
+          error.response?.data?.message ?? error.message ?? "Could not resume training.",
+        );
+      } finally {
+        setRunsBusyJobId(null);
+      }
+    },
+    [trainingConfig.epochs],
+  );
+
+  const handleCancelRun = useCallback(async (run) => {
+    setRunsBusyJobId(run.job_id);
+    setRunsError(null);
+    try {
+      await cancelJob(run.job_id);
+      setRunsVersion((value) => value + 1);
+    } catch (error) {
+      setRunsError(error.response?.data?.message ?? error.message ?? "Could not cancel training.");
+    } finally {
+      setRunsBusyJobId(null);
+    }
+  }, []);
 
   const handleDeleteClick = (model, e) => {
     e.stopPropagation();
@@ -1114,12 +1192,12 @@ export default function Training() {
         <TrainingMetricsChart
           key={`${activeJobId}-${chartKey}`}
           jobId={activeJobId}
-          totalEpochs={Number(trainingConfig.epochs) || 0}
+          totalEpochs={activeTotalEpochs || Number(trainingConfig.epochs) || 0}
           onResumed={() => setChartKey((value) => value + 1)}
           onComplete={(jobId) => {
-            // When training completes, show export panel
             setCompletedJobInfo({ jobId, modelName: selectedModel });
-            setActiveJobId(null); // Hide the live chart
+            setActiveJobId(null);
+            setRunsVersion((value) => value + 1);
           }}
         />
       )}
@@ -1130,6 +1208,20 @@ export default function Training() {
           <ExportPanel jobId={completedJobInfo.jobId} modelName={completedJobInfo.modelName} />
           <ReproducibilityDetails jobId={completedJobInfo.jobId} />
         </>
+      )}
+
+      {selectedModel && (
+        <TrainingRunsPanel
+          runs={recentRuns}
+          loading={runsLoading}
+          error={runsError}
+          busyJobId={runsBusyJobId}
+          activeJobId={activeJobId}
+          projectId={projectId}
+          modelName={selectedModel}
+          onResume={handleResumeRun}
+          onCancel={handleCancelRun}
+        />
       )}
 
       {/* Legacy text output for errors */}

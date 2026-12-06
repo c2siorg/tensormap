@@ -153,6 +153,8 @@ def list_training_jobs(
             "status": j.status.value,
             "started_at": j.started_at.isoformat() if j.started_at else None,
             "completed_at": j.completed_at.isoformat() if j.completed_at else None,
+            "hyperparams": j.hyperparams or {},
+            **resume_state(j),
         }
         for j in jobs
     ]

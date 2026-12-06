@@ -8,6 +8,7 @@ import Training from "./Training";
 vi.mock("../../services/ModelServices", () => ({
   download_code: vi.fn(),
   runModel: vi.fn(),
+  resumeModelTraining: vi.fn(),
   getTrainingHistory: vi.fn(),
   updateTrainingConfig: vi.fn(),
   deleteModel: vi.fn(),
@@ -20,7 +21,12 @@ vi.mock("../../services/FileServices", () => ({
   getDatasetQualityReport,
 }));
 
+vi.mock("../../services/comparisonService", () => ({
+  getTrainingJobs: vi.fn(),
+}));
+
 vi.mock("../../services/socketService", () => ({
+  cancelJob: vi.fn(),
   getTrainingSocket: () => ({
     connected: true,
     on: vi.fn(),
@@ -36,6 +42,7 @@ vi.mock("@/components/training/ReproducibilityDetails", () => ({ default: () => 
 
 import { getTrainingHistory, runModel, updateTrainingConfig } from "../../services/ModelServices";
 import { getAllFiles } from "../../services/FileServices";
+import { getTrainingJobs } from "../../services/comparisonService";
 
 const SAVED_MODEL = { id: 1, model_name: "demo", created_on: "2026-01-01T00:00:00Z" };
 const CSV_FILE = { file_id: "file-1", file_name: "iris", file_type: "csv", fields: ["sepal"] };
@@ -82,6 +89,7 @@ describe("Training page loss function", () => {
       issues: [],
     });
     runModel.mockResolvedValue({ job_id: "job-1" });
+    getTrainingJobs.mockResolvedValue({ data: { data: [] } });
   });
 
   it("groups the loss options under Classification and Regression", async () => {

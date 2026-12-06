@@ -7,6 +7,7 @@ the request/persistence behaviour without spinning up a real Keras run.
 import asyncio
 import threading
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from unittest.mock import Mock
 
 import pytest
@@ -265,6 +266,24 @@ def test_list_jobs_for_model(client, db_session):
     assert len(data) == 3
     starts = [row["started_at"] for row in data]
     assert starts == sorted(starts, reverse=True)  # most recent first
+    assert all("resumable" in row and "checkpoint_epoch" in row for row in data)
+    assert all(row["hyperparams"] == {} for row in data)
+
+
+def test_list_jobs_reports_resume_state(client, db_session, monkeypatch):
+    model = _seed_model(db_session, "m1")
+    job = _seed_job(db_session, model.id, TrainingStatus.CANCELLED)
+    monkeypatch.setattr(
+        "app.services.training_resume.latest_checkpoint",
+        lambda job_id: (Path("/tmp/checkpoint.keras"), 4),
+    )
+
+    resp = client.get(f"{BASE}/training-jobs", params={"model_name": "m1"})
+
+    row = resp.json()["data"][0]
+    assert row["job_id"] == job.id
+    assert row["resumable"] is True
+    assert row["checkpoint_epoch"] == 4
 
 
 def test_start_training_missing_training_split_400(client, db_session):

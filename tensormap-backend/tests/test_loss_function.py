@@ -65,7 +65,7 @@ class TestResolveLoss:
     )
     @pytest.mark.parametrize("from_logits", [True, False])
     def test_crossentropy_losses_take_from_logits(self, name, from_logits):
-        assert resolve_loss(name, from_logits=from_logits).from_logits is from_logits
+        assert resolve_loss(name, from_logits=from_logits).get_config()["from_logits"] is from_logits
 
     @pytest.mark.parametrize("name", ["mse", "MeanSquaredError", "", None])
     def test_unknown_name_raises_instead_of_falling_back(self, name):
@@ -85,6 +85,48 @@ class TestEmitsLogits:
     def test_false_for_standalone_softmax_layer(self):
         model = tf.keras.Sequential([tf.keras.Input(shape=(4,)), tf.keras.layers.Dense(3), tf.keras.layers.Softmax()])
         assert _emits_logits(model) is False
+
+    def test_keras3_flat_output_layers_json_resolves_output_by_name(self):
+        """Keras 3 serializes single-output Functional models as ['head', 0, 0]."""
+        prob_config = {
+            "config": {
+                "layers": [
+                    {"class_name": "Dense", "config": {"name": "prob_head", "activation": "softmax"}},
+                    {"class_name": "Dense", "config": {"name": "aux_dense", "activation": "relu"}},
+                ],
+                "output_layers": ["prob_head", 0, 0],
+            }
+        }
+        assert _emits_logits(prob_config) is False
+
+        logit_config = {
+            "config": {
+                "layers": [
+                    {"class_name": "Dense", "config": {"name": "prob_head", "activation": "softmax"}},
+                    {"class_name": "Dense", "config": {"name": "aux_dense", "activation": "relu"}},
+                ],
+                "output_layers": ["aux_dense", 0, 0],
+            }
+        }
+        assert _emits_logits(logit_config) is True
+
+    def test_live_multi_output_functional_model(self):
+        inp = tf.keras.Input(shape=(4,))
+        soft = tf.keras.layers.Dense(3, activation="softmax")(inp)
+        sig = tf.keras.layers.Dense(2, activation="sigmoid")(inp)
+        raw = tf.keras.layers.Dense(3, activation="relu")(inp)
+
+        assert _emits_logits(tf.keras.Model(inputs=inp, outputs=[soft, raw])) is True
+        assert _emits_logits(tf.keras.Model(inputs=inp, outputs=[soft, sig])) is False
+
+    def test_live_and_serialized_functional_roundtrip(self):
+        inp = tf.keras.Input(shape=(4,), name="in_x")
+        hidden = tf.keras.layers.Dense(4, activation="relu", name="hidden")(inp)
+        head = tf.keras.layers.Dense(3, activation="softmax", name="prob_out")(hidden)
+        model = tf.keras.Model(inputs=inp, outputs=head)
+
+        assert _emits_logits(model) is False
+        assert _emits_logits(model.to_json()) is False
 
 
 # ---------------------------------------------------------------------------

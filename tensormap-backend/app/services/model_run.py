@@ -141,6 +141,56 @@ _LOGIT_LOSSES = frozenset(
 )
 
 
+def _extract_output_layer_names(output_layers: Any) -> list[str]:
+    """Extract output layer names across Keras 3 flat and Keras 2 nested specs.
+
+    Keras 3 serializes single-output functional models as ``["head", 0, 0]``,
+    whereas Keras 2 and multi-output functional models serialize
+    ``[["head", 0, 0], ...]``.
+    """
+    if not isinstance(output_layers, list) or not output_layers:
+        return []
+    first = output_layers[0]
+    if isinstance(first, str):
+        return [first]
+    names: list[str] = []
+    for entry in output_layers:
+        if isinstance(entry, (list, tuple)) and entry and isinstance(entry[0], str):
+            names.append(entry[0])
+    return names
+
+
+def _json_layer_emits_logits(output_layer: dict[str, Any]) -> bool:
+    class_name = str(output_layer.get("class_name", "")).lower()
+    if class_name in ("softmax", "sigmoid"):
+        return False
+    layer_config = output_layer.get("config", {})
+    act = layer_config.get("activation")
+    act_name = str(act).lower() if act else ""
+    return act_name not in ("softmax", "sigmoid")
+
+
+def _live_output_layers(model: Any) -> list[Any]:
+    """Resolve output layer objects for an instantiated Keras model."""
+    resolved: list[Any] = []
+    outputs = getattr(model, "outputs", None)
+    if isinstance(outputs, (list, tuple)):
+        model_layers = set(getattr(model, "layers", []) or [])
+        for tensor in outputs:
+            history = getattr(tensor, "_keras_history", None)
+            op = None
+            if history is not None:
+                op = getattr(history, "operation", None) or getattr(history, "layer", None)
+                if op is None and isinstance(history, (list, tuple)) and history:
+                    op = history[0]
+            if op is not None and (not model_layers or op in model_layers):
+                resolved.append(op)
+    if resolved:
+        return resolved
+    layers = getattr(model, "layers", None)
+    return [layers[-1]] if layers else []
+
+
 def _emits_logits(model: Any) -> bool:
     """True unless the model's output layer already applies softmax or sigmoid.
 
@@ -155,33 +205,39 @@ def _emits_logits(model: Any) -> bool:
         if not layers:
             return True
 
-        output_layers = config.get("output_layers")
-        if output_layers and isinstance(output_layers, list) and output_layers[0]:
-            target_name = output_layers[0][0]
-            output_layer = next(
-                (
-                    layer
-                    for layer in layers
-                    if layer.get("config", {}).get("name") == target_name or layer.get("name") == target_name
-                ),
-                layers[-1],
-            )
+        output_names = _extract_output_layer_names(config.get("output_layers"))
+        if output_names:
+            matched_layers = [
+                layer
+                for target_name in output_names
+                if (
+                    layer := next(
+                        (
+                            candidate
+                            for candidate in layers
+                            if candidate.get("config", {}).get("name") == target_name
+                            or candidate.get("name") == target_name
+                        ),
+                        None,
+                    )
+                )
+                is not None
+            ]
+            output_layers = matched_layers or [layers[-1]]
         else:
-            output_layer = layers[-1]
+            output_layers = [layers[-1]]
 
-        class_name = str(output_layer.get("class_name", "")).lower()
-        if class_name in ("softmax", "sigmoid"):
-            return False
+        return any(_json_layer_emits_logits(layer) for layer in output_layers)
 
-        layer_config = output_layer.get("config", {})
-        act = layer_config.get("activation")
-        act_name = str(act).lower() if act else ""
-        return act_name not in ("softmax", "sigmoid")
-
-    output_layer = model.layers[-1]
-    activation = getattr(output_layer, "activation", None)
-    name = getattr(activation, "__name__", type(output_layer).__name__).lower()
-    return name not in ("softmax", "sigmoid")
+    output_layers = _live_output_layers(model)
+    if not output_layers:
+        return True
+    for output_layer in output_layers:
+        activation = getattr(output_layer, "activation", None)
+        name = getattr(activation, "__name__", type(output_layer).__name__).lower()
+        if name not in ("softmax", "sigmoid"):
+            return True
+    return False
 
 
 def resolve_loss(name: str | None, from_logits: bool) -> tf.keras.losses.Loss:

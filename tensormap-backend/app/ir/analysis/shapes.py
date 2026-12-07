@@ -33,6 +33,7 @@ from app.ir.schema import (
     MaxPool2DParams,
     ReshapeParams,
     SimpleRNNParams,
+    parse_reshape_target_shape,
 )
 
 
@@ -338,21 +339,9 @@ def _batchnorm(p: BatchNormParams, inputs: list[Shape]) -> LayerResult:
 def _reshape(p: ReshapeParams, inputs: list[Shape]) -> LayerResult:
     (shape,) = inputs
     try:
-        cleaned = p.target_shape.strip().strip("()[] ")
-        parts = [x.strip() for x in cleaned.split(",") if x.strip()]
-        if not parts:
-            raise ValueError
-        target = [int(x) for x in parts]
-    except ValueError:
-        raise ShapeError(
-            DiagnosticCode.INVALID_RESHAPE,
-            f"target shape {p.target_shape!r} must be comma-separated whole numbers, for example '7,7,64'.",
-        ) from None
-    if any(d == 0 or d < -1 for d in target) or target.count(-1) > 1:
-        raise ShapeError(
-            DiagnosticCode.INVALID_RESHAPE,
-            f"target shape {p.target_shape!r} must use positive sizes, with at most one -1 to infer a size.",
-        )
+        target = parse_reshape_target_shape(p.target_shape)
+    except ValueError as err:
+        raise ShapeError(DiagnosticCode.INVALID_RESHAPE, str(err)) from None
     total = _prod(shape)
     if -1 in target:
         known = math.prod(d for d in target if d != -1)

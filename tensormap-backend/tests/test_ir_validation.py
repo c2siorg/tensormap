@@ -1,8 +1,17 @@
 import pytest
 from fastapi.testclient import TestClient
 
-from app.ir.schema import ConcatenateParams, DenseParams, InputParams, IREdge, IRGraph, IRNode, validate_ir_graph
-from app.ir.translator import TranslationError, translate_params_to_ir
+from app.ir.schema import (
+    ConcatenateParams,
+    DenseParams,
+    InputParams,
+    IREdge,
+    IRGraph,
+    IRNode,
+    ReshapeParams,
+    validate_ir_graph,
+)
+from app.ir.translator import TranslationError, resolve_layer_type, translate_params_to_ir
 from app.main import app
 
 client = TestClient(app)
@@ -252,3 +261,55 @@ def test_blocking_ir_errors_accepts_multi_input():
         ],
     )
     assert _blocking_ir_errors(graph) == []
+
+
+@pytest.mark.parametrize(
+    ("raw_type", "expected"),
+    [
+        ("customconv", "conv2d"),
+        ("custommaxpool", "maxpool2d"),
+        ("customglobalavgpool", "globalavgpool2d"),
+    ],
+)
+def test_resolve_layer_type_legacy_custom_aliases(raw_type, expected):
+    assert resolve_layer_type({"id": "n1", "type": raw_type, "data": {}}) == expected
+
+
+def test_translate_params_legacy_conv_and_pool():
+    conv_params = translate_params_to_ir(
+        "conv2d",
+        {"filter": 32, "kernelX": 5, "kernelY": 5, "strideX": 2, "strideY": 2, "padding": "same"},
+    )
+    assert conv_params.filters == 32
+    assert conv_params.kernel_size == 5
+    assert conv_params.strides == 2
+
+    pool_params = translate_params_to_ir("maxpool2d", {"pool_size": 2, "stride": 2, "padding": "valid"})
+    assert pool_params.strides == 2
+
+
+@pytest.mark.parametrize("bad_shape", ["", "   ", "()", "a,b", "0,5", "-2,5", "-1,-1", "2,,3"])
+def test_validate_ir_graph_rejects_malformed_reshape_target_shape(bad_shape):
+    graph = IRGraph(
+        version="1.0",
+        nodes=[
+            IRNode(id="in1", node_params=InputParams(layer_type="input", shape=12)),
+            IRNode(id="rs", node_params=ReshapeParams(layer_type="reshape", target_shape=bad_shape)),
+        ],
+        edges=[IREdge(id="e1", source_id="in1", target_id="rs")],
+    )
+    errs = validate_ir_graph(graph)
+    assert any(err.node_id == "rs" and err.field_name == "target_shape" for err in errs)
+
+
+@pytest.mark.parametrize("good_shape", ["(28, 28, 1)", "-1, 4", "7,7,64"])
+def test_validate_ir_graph_accepts_valid_reshape_target_shape(good_shape):
+    graph = IRGraph(
+        version="1.0",
+        nodes=[
+            IRNode(id="in1", node_params=InputParams(layer_type="input", shape=784)),
+            IRNode(id="rs", node_params=ReshapeParams(layer_type="reshape", target_shape=good_shape)),
+        ],
+        edges=[IREdge(id="e1", source_id="in1", target_id="rs")],
+    )
+    assert validate_ir_graph(graph) == []

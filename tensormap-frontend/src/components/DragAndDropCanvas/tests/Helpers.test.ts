@@ -5,7 +5,12 @@
  */
 
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import { canSaveModel, generateModelJSON, getConnectionError } from "../Helpers";
+import {
+  canSaveModel,
+  generateModelJSON,
+  getConnectionError,
+  validateShapeParam,
+} from "../Helpers";
 import * as registryHook from "../../../hooks/useLayerRegistry";
 import type { LayerRegistryResponse, LayerSpec } from "../../../types/registry";
 
@@ -510,6 +515,12 @@ describe("Helpers", () => {
         expect(res.valid).toBe(false);
         expect(res.errors.some((e) => e.field === "shape")).toBe(true);
       }
+    });
+
+    it("rejects null and undefined shape values with a clear message", () => {
+      const expected = "shape must be an integer or comma-separated integers (e.g., 28,28,3)";
+      expect(validateShapeParam("shape", null)).toBe(expected);
+      expect(validateShapeParam("shape", undefined)).toBe(expected);
     });
   });
 });

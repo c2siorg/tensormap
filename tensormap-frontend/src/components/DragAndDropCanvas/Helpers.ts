@@ -39,6 +39,10 @@ export function validateShapeParam(
 ): string | null {
   const minBound = min ?? 1;
 
+  if (value === null || value === undefined) {
+    return `${paramName} must be an integer or comma-separated integers (e.g., 28,28,3)`;
+  }
+
   if (typeof value === "number") {
     if (!Number.isInteger(value)) {
       return `${paramName} dimensions must be integers`;

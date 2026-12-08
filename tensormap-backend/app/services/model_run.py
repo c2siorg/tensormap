@@ -550,13 +550,16 @@ def _encode_targets_for_loss(
     return y_train_oh, y_test_oh
 
 
-def _resolve_image_label_mode(configured_label_mode: str, loss: str | None) -> str:
+def resolve_image_label_mode(configured_label_mode: str, loss: str | None) -> str:
     """Align image_dataset_from_directory label_mode with the selected loss function."""
     if loss == LossFunction.CATEGORICAL_CROSSENTROPY.value:
         return "categorical"
     if loss == LossFunction.SPARSE_CATEGORICAL_CROSSENTROPY.value:
         return "int"
     return configured_label_mode
+
+
+_resolve_image_label_mode = resolve_image_label_mode
 
 
 def _should_skip_evaluation(callbacks: list[tf.keras.callbacks.Callback], model: tf.keras.Model) -> bool:
@@ -632,7 +635,7 @@ def _run(model_name: str, db: Session, job_id: str | None = None, resume: bool =
         image_size = (image_properties.image_size, image_properties.image_size)
         effective_batch_size = batch_size or image_properties.batch_size or 32
         color_mode = image_properties.color_mode
-        label_mode = _resolve_image_label_mode(image_properties.label_mode, model_configs.loss)
+        label_mode = resolve_image_label_mode(image_properties.label_mode, model_configs.loss)
 
         directory = _helper_generate_file_location(db, file_id=model_configs.file_id)
         logger.debug(

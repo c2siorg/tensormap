@@ -5,7 +5,12 @@
  */
 
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import { canSaveModel, generateModelJSON, getConnectionError } from "../Helpers";
+import {
+  canSaveModel,
+  generateModelJSON,
+  getConnectionError,
+  validateParamValue,
+} from "../Helpers";
 import * as registryHook from "../../../hooks/useLayerRegistry";
 import type { LayerRegistryResponse, LayerSpec } from "../../../types/registry";
 
@@ -510,6 +515,24 @@ describe("Helpers", () => {
         expect(res.valid).toBe(false);
         expect(res.errors.some((e) => e.field === "shape")).toBe(true);
       }
+    });
+
+    it("rejects booleans, whitespace strings, and non-finite numbers for numeric params", () => {
+      expect(validateParamValue("units", true, { type: "int", min: 0 })).toBe(
+        "units must be an integer",
+      );
+      expect(validateParamValue("units", "   ", { type: "int", min: 0 })).toBe(
+        "units must be an integer",
+      );
+      expect(validateParamValue("rate", false, { type: "float", min: 0 })).toBe(
+        "rate must be a number",
+      );
+      expect(validateParamValue("rate", "   ", { type: "float", min: 0 })).toBe(
+        "rate must be a number",
+      );
+      expect(validateParamValue("rate", Infinity, { type: "float", min: 0 })).toBe(
+        "rate must be a number",
+      );
     });
   });
 });

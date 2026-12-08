@@ -114,6 +114,9 @@ export function validateParamValue(paramName: string, value: any, spec: ParamSpe
 
   // Type-specific validation
   if (spec.type === "int") {
+    if (typeof value === "boolean" || (typeof value === "string" && value.trim() === "")) {
+      return `${paramName} must be an integer`;
+    }
     const num = Number(value);
     if (!Number.isInteger(num)) {
       return `${paramName} must be an integer`;
@@ -127,8 +130,11 @@ export function validateParamValue(paramName: string, value: any, spec: ParamSpe
   }
 
   if (spec.type === "float") {
+    if (typeof value === "boolean" || (typeof value === "string" && value.trim() === "")) {
+      return `${paramName} must be a number`;
+    }
     const num = Number(value);
-    if (isNaN(num)) {
+    if (!Number.isFinite(num)) {
       return `${paramName} must be a number`;
     }
     if (spec.min !== undefined && spec.min !== null && num < spec.min) {

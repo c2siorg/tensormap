@@ -2,13 +2,15 @@ import tensorflow as tf
 
 
 def deep_learning_model():
-    image_size = ({{data.dataset.image_size}}, {{data.dataset.image_size}})
-    batch_size = {{data.dataset.batch_size}}
-    color_mode = "{{data.dataset.color_mode}}"
+    image_size = ({{data.dataset.image_size | default(224, true)}}, {{data.dataset.image_size | default(224, true)}})
+    batch_size = {{data.dataset.batch_size | default(data.dl_model.batch_size, true) | default(32, true)}}
+    color_mode = "{{data.dataset.color_mode | default('rgb', true)}}"
     label_mode = "{{data.dataset.label_mode}}"
+    if not label_mode:
+        label_mode = "categorical" if "{{data.dl_model.loss}}" == "categorical_crossentropy" else "int"
 
     directory = "{{data.dataset.file_name}}"
-    validation_split = 1 - ({{data.dataset.training_split}} / 100)
+    validation_split = 1 - ({{data.dataset.training_split | default(80, true)}} / 100)
     train_data = tf.keras.utils.image_dataset_from_directory(
         directory,
         validation_split=validation_split,
@@ -35,9 +37,9 @@ def deep_learning_model():
     model = tf.keras.models.model_from_json(json_string, custom_objects=None)
 
     model.compile(
-        optimizer="{{data.dl_model.optimizer}}",
+        optimizer="{{data.dl_model.optimizer | default('adam', true)}}",
         loss={{data.dl_model.loss_expression}},
-        metrics=["{{data.dl_model.metric}}"],
+        metrics=["{{data.dl_model.metric | default('accuracy', true)}}"],
     )
 
     class_weight_mode = "{{data.dl_model.class_weight_mode}}"
@@ -65,7 +67,7 @@ def deep_learning_model():
                 if count > 0
             }
 
-    history = model.fit(train_data, epochs={{data.dl_model.epochs}}, class_weight=class_weights)
+    history = model.fit(train_data, epochs={{data.dl_model.epochs | default(10, true)}}, class_weight=class_weights)
 
     test_loss, test_acc = model.evaluate(test_data, verbose=2)
 

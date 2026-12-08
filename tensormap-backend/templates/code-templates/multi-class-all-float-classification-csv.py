@@ -5,34 +5,37 @@ import tensorflow as tf
 
 def deep_learning_model():
     features = pd.read_csv("{{data.dataset.file_name}}")
+    features.replace([np.inf, -np.inf], np.nan, inplace=True)
     features.dropna(inplace=True)
+    features = features.sample(frac=1, random_state=42).reset_index(drop=True)
 
     # Split Training and testing sets
     X = features.drop("{{data.dataset.target_field}}", axis=1)
+    X = pd.get_dummies(X, dtype="float32").astype("float32")
     y = features["{{data.dataset.target_field}}"]
     # CategoricalCrossentropy requires one-hot encoded targets; SparseCategoricalCrossentropy uses integer labels
     if "{{data.dl_model.loss}}" == "categorical_crossentropy":
         y = pd.get_dummies(y)
+        y = y.astype("float32")
+    elif not pd.api.types.is_numeric_dtype(y) or pd.api.types.is_bool_dtype(y):
+        target_dtype = "float32" if "{{data.dl_model.loss}}" == "binary_crossentropy" else "int64"
+        y = pd.Series(pd.Categorical(y).codes, index=y.index, dtype=target_dtype)
 
-    split_index = int(len(X) * {{data.dataset.training_split}} / 100)
+    split_index = int(len(X) * {{data.dataset.training_split | default(80, true)}} / 100)
 
     x_training = X[:split_index]
     y_training = y[:split_index]
     x_testing = X[split_index:]
     y_testing = y[split_index:]
 
-    # Preprocessing - scaling
-    x_training = x_training / np.linalg.norm(x_training)
-    x_testing = x_testing / np.linalg.norm(x_testing)
-
     with open("{{data.dl_model.json_file}}") as f:
         json_string = f.read()
     model = tf.keras.models.model_from_json(json_string, custom_objects=None)
 
     model.compile(
-        optimizer="{{data.dl_model.optimizer}}",
+        optimizer="{{data.dl_model.optimizer | default('adam', true)}}",
         loss={{data.dl_model.loss_expression}},
-        metrics=["{{data.dl_model.metric}}"],
+        metrics=["{{data.dl_model.metric | default('accuracy', true)}}"],
     )
 
     class_weight_mode = "{{data.dl_model.class_weight_mode}}"
@@ -64,12 +67,15 @@ def deep_learning_model():
     history = model.fit(
         x_training,
         y_training,
-        epochs={{data.dl_model.epochs}},
-        batch_size={{data.dl_model.batch_size}},
+        epochs={{data.dl_model.epochs | default(10, true)}},
+        batch_size={{data.dl_model.batch_size | default(32, true)}},
         class_weight=class_weights,
     )
 
-    test_loss, test_acc = model.evaluate(x_testing, y_testing, verbose=2)
+    if len(x_testing) > 0:
+        test_loss, test_acc = model.evaluate(x_testing, y_testing, verbose=2)
+    else:
+        test_loss, test_acc = None, None
 
     return history, test_loss, test_acc
 

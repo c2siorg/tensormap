@@ -339,3 +339,17 @@ def test_drift_categorical_unseen_requires_significance(tmp_path):
     # Despite unseen 'C', because pvalue is 0.80 (not significant), drift should NOT be detected
     assert cat_feature["drift_detected"] is False
     assert cat_feature["drift_severity"] == "none"
+
+
+def test_compute_categorical_psi_mixed_types():
+    """Mixed category types across baseline and target do not raise TypeError during sorting."""
+    from app.services.dataset_drift import _compute_categorical_psi
+
+    base = pd.Series([1, 2, 1, 2])
+    target = pd.Series(["1", "a", "2", "a"])
+
+    psi, distribution, unseen = _compute_categorical_psi(base, target)
+
+    assert isinstance(psi, float)
+    assert len(distribution) == 5
+    assert set(unseen) == {"1", "2", "a"}

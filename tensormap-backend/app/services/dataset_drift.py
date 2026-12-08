@@ -99,7 +99,10 @@ def _compute_categorical_psi(base_series: pd.Series, target_series: pd.Series) -
     base_counts = base_series.value_counts()
     target_counts = target_series.value_counts()
 
-    all_categories = sorted(list(set(base_counts.index).union(set(target_counts.index))))
+    all_categories = sorted(
+        set(base_counts.index).union(set(target_counts.index)),
+        key=lambda cat: (str(cat), type(cat).__name__),
+    )
     n_base = float(len(base_series))
     n_target = float(len(target_series))
 

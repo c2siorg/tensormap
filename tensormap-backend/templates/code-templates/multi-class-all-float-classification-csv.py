@@ -6,10 +6,15 @@ import tensorflow as tf
 def deep_learning_model():
     features = pd.read_csv("{{data.dataset.file_name}}")
     features.dropna(inplace=True)
+    # Shuffle like the app does, so a CSV sorted by class is not split by row order
+    features = features.sample(frac=1, random_state=42).reset_index(drop=True)
 
     # Split Training and testing sets
     X = features.drop("{{data.dataset.target_field}}", axis=1)
     y = features["{{data.dataset.target_field}}"]
+    # Encode text labels as integer codes, like the app does
+    if not pd.api.types.is_numeric_dtype(y):
+        y = pd.Categorical(y).codes
     # CategoricalCrossentropy requires one-hot encoded targets; SparseCategoricalCrossentropy uses integer labels
     if "{{data.dl_model.loss}}" == "categorical_crossentropy":
         y = pd.get_dummies(y)

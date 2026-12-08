@@ -5,7 +5,7 @@ from jinja2 import Environment, FileSystemLoader, TemplateError, TemplateNotFoun
 from sqlmodel import Session, select
 
 from app.models import DataFile, ImageProperties, ModelBasic
-from app.services.model_run import _emits_logits
+from app.services.model_run import _emits_logits, resolve_image_label_mode
 from app.shared.constants import (
     BATCH_SIZE,
     CLASS_WEIGHT_MODE,
@@ -124,7 +124,7 @@ def generate_code(model_name: str, db: Session) -> str:
                     IMG_SIZE: image_prop.image_size,
                     BATCH_SIZE: effective_image_batch,
                     COLOR_MODE: image_prop.color_mode,
-                    LABEL_MODE: image_prop.label_mode,
+                    LABEL_MODE: resolve_image_label_mode(image_prop.label_mode, loss),
                 }
             )
 

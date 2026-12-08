@@ -205,7 +205,11 @@ class TestGenerateCodeHappyPaths:
     @patch("app.services.code_generation.Environment")
     @patch("app.services.code_generation.FileSystemLoader")
     def test_image_classification_includes_image_properties(self, mock_loader, mock_env, mock_db):
-        model = _make_model(ProblemType.IMAGE_CLASSIFICATION, target_field=None)
+        model = _make_model(
+            ProblemType.IMAGE_CLASSIFICATION,
+            target_field=None,
+            loss=LossFunction.CATEGORICAL_CROSSENTROPY,
+        )
         file = _make_file(file_type="zip", file_name="images.zip")
 
         image_props = MagicMock()

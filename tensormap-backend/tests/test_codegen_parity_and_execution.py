@@ -1,0 +1,288 @@
+"""Tests for parity between generated code templates and model_run execution."""
+
+import json
+import math
+from types import SimpleNamespace
+from unittest.mock import MagicMock
+
+import numpy as np
+import pandas as pd
+import pytest
+import tensorflow as tf
+
+from app.services.code_generation import generate_code
+from app.shared.enums import LossFunction, ProblemType
+
+
+def _mock_db_sequence(*items):
+    db = MagicMock()
+    db.exec.return_value.first.side_effect = list(items)
+    return db
+
+
+def _make_model_config(
+    *,
+    model_name: str,
+    model_type: int,
+    file_id: int = 1,
+    target_field: str | None = "label",
+    training_split: float | None = 80,
+    optimizer: str | None = "adam",
+    metric: str | None = "accuracy",
+    epochs: int | None = 1,
+    loss: str | None = None,
+    batch_size: int | None = 8,
+    class_weight_mode: str | None = None,
+    graph_json: dict | None = None,
+):
+    return SimpleNamespace(
+        model_name=model_name,
+        model_type=model_type,
+        file_id=file_id,
+        target_field=target_field,
+        training_split=training_split,
+        optimizer=optimizer,
+        metric=metric,
+        epochs=epochs,
+        loss=loss,
+        batch_size=batch_size,
+        class_weight_mode=class_weight_mode,
+        graph_json=graph_json,
+    )
+
+
+def _write_sequential_model_json(
+    directory,
+    model_name: str,
+    input_dim: int | tuple[int, ...],
+    output_units: int,
+    activation: str | None,
+) -> str:
+    layers = [tf.keras.layers.Input(shape=input_dim if isinstance(input_dim, tuple) else (input_dim,))]
+    if isinstance(input_dim, tuple):
+        layers.append(tf.keras.layers.Flatten())
+    layers.append(tf.keras.layers.Dense(output_units, activation=activation))
+    model = tf.keras.Sequential(layers)
+    model_json = model.to_json()
+    json_path = directory / f"{model_name}.json"
+    json_path.write_text(model_json)
+    return model_json
+
+
+class TestCodeGenerationImageParity:
+    """Verify code generation resolves image label_mode and fallback defaults consistently with model_run."""
+
+    @pytest.mark.parametrize(
+        ("configured_label_mode", "loss", "expected_label_mode"),
+        [
+            ("int", LossFunction.CATEGORICAL_CROSSENTROPY, "categorical"),
+            ("categorical", LossFunction.SPARSE_CATEGORICAL_CROSSENTROPY, "int"),
+            ("binary", LossFunction.BINARY_CROSSENTROPY, "binary"),
+            ("int", LossFunction.BINARY_CROSSENTROPY, "int"),
+        ],
+    )
+    def test_generated_image_script_resolves_label_mode_from_loss(
+        self, configured_label_mode, loss, expected_label_mode
+    ):
+        model = _make_model_config(
+            model_name="img_parity_model",
+            model_type=ProblemType.IMAGE_CLASSIFICATION,
+            target_field=None,
+            loss=loss,
+        )
+        file = SimpleNamespace(file_name="images.zip", file_type="zip")
+        image_props = SimpleNamespace(
+            image_size=64,
+            batch_size=16,
+            color_mode="rgb",
+            label_mode=configured_label_mode,
+        )
+        db = _mock_db_sequence(model, file, image_props)
+
+        code = generate_code("img_parity_model", db)
+
+        compile(code, "<generated_image_script>", "exec")
+        assert f'label_mode = "{expected_label_mode}"' in code
+
+    def test_generated_image_script_compiles_without_image_properties_row(self, tmp_path, monkeypatch):
+        img_root = tmp_path / "dataset"
+        for cls_name, color in (("red", (220, 20, 20)), ("blue", (20, 20, 220))):
+            cls_dir = img_root / cls_name
+            cls_dir.mkdir(parents=True)
+            img_arr = np.broadcast_to(np.array(color, dtype=np.uint8), (224, 224, 3))
+            png_bytes = tf.image.encode_png(tf.constant(img_arr, dtype=tf.uint8)).numpy()
+            for idx in range(5):
+                (cls_dir / f"{cls_name}_{idx}.png").write_bytes(png_bytes)
+
+        model_json = _write_sequential_model_json(
+            tmp_path, "img_no_props", input_dim=(224, 224, 3), output_units=2, activation="softmax"
+        )
+        model = _make_model_config(
+            model_name="img_no_props",
+            model_type=ProblemType.IMAGE_CLASSIFICATION,
+            target_field=None,
+            loss=LossFunction.CATEGORICAL_CROSSENTROPY,
+            batch_size=4,
+            graph_json=json.loads(model_json),
+        )
+        file = SimpleNamespace(file_name="dataset.zip", file_type="zip")
+        db = _mock_db_sequence(model, file, None)
+
+        code = generate_code("img_no_props", db)
+
+        assert "image_size = (224, 224)" in code
+        assert "batch_size = 4" in code
+        assert 'color_mode = "rgb"' in code
+
+        monkeypatch.chdir(tmp_path)
+        ns: dict = {}
+        exec(compile(code, "<generated_image_no_props>", "exec"), ns, ns)
+        assert math.isfinite(ns["test_loss"])
+
+
+class TestGeneratedCodeEndToEndExecution:
+    """Execute generated scripts end-to-end against real datasets and Keras models."""
+
+    def test_classification_sparse_loss_handles_sorted_csv_inf_and_string_labels(self, tmp_path, monkeypatch):
+        rng = np.random.default_rng(7)
+        rows = []
+        for cls_idx, label in enumerate(("alpha", "beta", "gamma")):
+            for _ in range(12):
+                rows.append(
+                    {
+                        "f1": float(rng.normal(loc=cls_idx * 3.0)),
+                        "f2": float(rng.normal(loc=-cls_idx * 2.0)),
+                        "bucket": f"grp_{cls_idx}",
+                        "label": label,
+                    }
+                )
+        # Sorted by class, with inf and NaN rows that must be scrubbed cleanly
+        rows.append({"f1": np.inf, "f2": 1.0, "bucket": "grp_0", "label": "alpha"})
+        rows.append({"f1": 1.0, "f2": -np.inf, "bucket": "grp_1", "label": "beta"})
+        rows.append({"f1": np.nan, "f2": 2.0, "bucket": "grp_2", "label": "gamma"})
+        pd.DataFrame(rows).to_csv(tmp_path / "sorted_iris.csv", index=False)
+
+        model_json = _write_sequential_model_json(tmp_path, "cls_sparse", input_dim=5, output_units=3, activation=None)
+        model = _make_model_config(
+            model_name="cls_sparse",
+            model_type=ProblemType.CLASSIFICATION,
+            target_field="label",
+            training_split=75,
+            loss=LossFunction.SPARSE_CATEGORICAL_CROSSENTROPY,
+            graph_json=json.loads(model_json),
+        )
+        file = SimpleNamespace(file_name="sorted_iris.csv", file_type="csv")
+        db = _mock_db_sequence(model, file)
+
+        code = generate_code("cls_sparse", db)
+        assert "np.linalg.norm" not in code
+
+        monkeypatch.chdir(tmp_path)
+        ns: dict = {}
+        exec(compile(code, "<cls_sparse>", "exec"), ns, ns)
+
+        assert math.isfinite(ns["test_loss"])
+        assert len(ns["history"].history["loss"]) == 1
+
+    def test_classification_categorical_loss_with_balanced_weights_executes(self, tmp_path, monkeypatch):
+        rng = np.random.default_rng(11)
+        df = pd.DataFrame(
+            {
+                "f1": np.concatenate([rng.normal(0.0, 0.5, 24), rng.normal(3.0, 0.5, 12)]),
+                "f2": np.concatenate([rng.normal(1.0, 0.5, 24), rng.normal(-2.0, 0.5, 12)]),
+                "label": ["neg"] * 24 + ["pos"] * 12,
+            }
+        )
+        df.to_csv(tmp_path / "binary_cat.csv", index=False)
+
+        model_json = _write_sequential_model_json(
+            tmp_path, "cls_cat_balanced", input_dim=2, output_units=2, activation="softmax"
+        )
+        model = _make_model_config(
+            model_name="cls_cat_balanced",
+            model_type=ProblemType.CLASSIFICATION,
+            target_field="label",
+            training_split=80,
+            loss=LossFunction.CATEGORICAL_CROSSENTROPY,
+            class_weight_mode="balanced",
+            graph_json=json.loads(model_json),
+        )
+        file = SimpleNamespace(file_name="binary_cat.csv", file_type="csv")
+        db = _mock_db_sequence(model, file)
+
+        code = generate_code("cls_cat_balanced", db)
+        monkeypatch.chdir(tmp_path)
+        ns: dict = {}
+        exec(compile(code, "<cls_cat_balanced>", "exec"), ns, ns)
+
+        assert math.isfinite(ns["test_loss"])
+        assert math.isfinite(ns["test_acc"])
+
+    def test_regression_script_handles_inf_bad_target_and_categorical_feature(self, tmp_path, monkeypatch):
+        rng = np.random.default_rng(19)
+        x1 = rng.normal(size=30)
+        cats = ["a", "b", "c"] * 10
+        y = 2.0 * x1 + np.array([0.0 if c == "a" else 1.0 for c in cats])
+        df = pd.DataFrame({"x1": x1, "cat": cats, "price": [f"{v:.4f}" for v in y]})
+        df.loc[len(df)] = {"x1": np.inf, "cat": "a", "price": "1.5"}
+        df.loc[len(df)] = {"x1": 0.5, "cat": "b", "price": "not_a_number"}
+        df.to_csv(tmp_path / "housing.csv", index=False)
+
+        model_json = _write_sequential_model_json(
+            tmp_path, "reg_model", input_dim=4, output_units=1, activation="linear"
+        )
+        model = _make_model_config(
+            model_name="reg_model",
+            model_type=ProblemType.REGRESSION,
+            target_field="price",
+            training_split=80,
+            metric="mae",
+            loss=LossFunction.HUBER,
+            graph_json=json.loads(model_json),
+        )
+        file = SimpleNamespace(file_name="housing.csv", file_type="csv")
+        db = _mock_db_sequence(model, file)
+
+        code = generate_code("reg_model", db)
+        monkeypatch.chdir(tmp_path)
+        ns: dict = {}
+        exec(compile(code, "<reg_model>", "exec"), ns, ns)
+
+        assert isinstance(ns["test_loss"], list) and math.isfinite(ns["test_loss"][0])
+
+    def test_image_classification_categorical_loss_with_int_image_props_executes(self, tmp_path, monkeypatch):
+        img_root = tmp_path / "shapes"
+        for cls_name, color in (("red", (220, 20, 20)), ("blue", (20, 20, 220))):
+            cls_dir = img_root / cls_name
+            cls_dir.mkdir(parents=True)
+            img_arr = np.broadcast_to(np.array(color, dtype=np.uint8), (16, 16, 3))
+            png_bytes = tf.image.encode_png(tf.constant(img_arr, dtype=tf.uint8)).numpy()
+            for idx in range(5):
+                (cls_dir / f"{cls_name}_{idx}.png").write_bytes(png_bytes)
+
+        model_json = _write_sequential_model_json(
+            tmp_path, "img_cat_exec", input_dim=(16, 16, 3), output_units=2, activation="softmax"
+        )
+        model = _make_model_config(
+            model_name="img_cat_exec",
+            model_type=ProblemType.IMAGE_CLASSIFICATION,
+            target_field=None,
+            training_split=80,
+            loss=LossFunction.CATEGORICAL_CROSSENTROPY,
+            batch_size=4,
+            class_weight_mode="balanced",
+            graph_json=json.loads(model_json),
+        )
+        file = SimpleNamespace(file_name="shapes.zip", file_type="zip")
+        image_props = SimpleNamespace(image_size=16, batch_size=4, color_mode="rgb", label_mode="int")
+        db = _mock_db_sequence(model, file, image_props)
+
+        code = generate_code("img_cat_exec", db)
+        assert 'label_mode = "categorical"' in code
+
+        monkeypatch.chdir(tmp_path)
+        ns: dict = {}
+        exec(compile(code, "<img_cat_exec>", "exec"), ns, ns)
+
+        assert math.isfinite(ns["test_loss"])
+        assert math.isfinite(ns["test_acc"])

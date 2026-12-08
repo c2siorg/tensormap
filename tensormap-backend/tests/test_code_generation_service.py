@@ -6,6 +6,8 @@ _map_template() enum-to-path mapping, and confirms _file_location()/dataset
 context data is assembled correctly before being handed to Jinja2.
 """
 
+import ast
+import json
 import sys
 from unittest.mock import MagicMock, patch
 
@@ -23,6 +25,8 @@ from app.services.code_generation import (  # noqa: E402
     _file_location,
     _loss_expression,
     _map_template,
+    _model_json_literal,
+    _read_model_json,
     generate_code,
 )
 from app.shared.constants import (  # noqa: E402
@@ -36,7 +40,7 @@ from app.shared.constants import (  # noqa: E402
     LABEL_MODE,
     LEARNING_MODEL,
     MODEL_EPOCHS,
-    MODEL_JSON_FILE,
+    MODEL_JSON,
     MODEL_LOSS,
     MODEL_LOSS_EXPRESSION,
     MODEL_METRIC,
@@ -57,6 +61,13 @@ def mock_db():
     db = MagicMock()
     db.exec.return_value.first.return_value = None
     return db
+
+
+@pytest.fixture(autouse=True)
+def stub_model_json():
+    """generate_code() embeds the saved model JSON; tests have no file on disk, so stub the reader."""
+    with patch("app.services.code_generation._read_model_json", return_value={"class_name": "Sequential"}):
+        yield
 
 
 def _make_model(
@@ -466,7 +477,7 @@ class TestTemplateRenderLoss:
         data = {
             DATASET: {FILE_NAME: "data.csv", FILE_TARGET: "label", MODEL_TRAINING_SPLIT: 80},
             LEARNING_MODEL: {
-                MODEL_JSON_FILE: "model.json",
+                MODEL_JSON: "r'''{}'''",
                 MODEL_OPTIMIZER: "adam",
                 MODEL_METRIC: "accuracy",
                 MODEL_EPOCHS: 5,
@@ -490,7 +501,7 @@ class TestTemplateRenderLoss:
         data = {
             DATASET: {FILE_NAME: "data.csv", FILE_TARGET: "target", MODEL_TRAINING_SPLIT: 80},
             LEARNING_MODEL: {
-                MODEL_JSON_FILE: "model.json",
+                MODEL_JSON: "r'''{}'''",
                 MODEL_OPTIMIZER: "adam",
                 MODEL_METRIC: "mae",
                 MODEL_EPOCHS: 5,
@@ -513,7 +524,7 @@ class TestTemplateRenderLoss:
                 LABEL_MODE: "categorical",
             },
             LEARNING_MODEL: {
-                MODEL_JSON_FILE: "model.json",
+                MODEL_JSON: "r'''{}'''",
                 MODEL_OPTIMIZER: "adam",
                 MODEL_METRIC: "accuracy",
                 MODEL_EPOCHS: 10,
@@ -698,7 +709,7 @@ class TestTemplateOneHotEncoding:
         data = {
             DATASET: {FILE_NAME: "data.csv", FILE_TARGET: "label", MODEL_TRAINING_SPLIT: 80},
             LEARNING_MODEL: {
-                MODEL_JSON_FILE: "model.json",
+                MODEL_JSON: "r'''{}'''",
                 MODEL_OPTIMIZER: "adam",
                 MODEL_METRIC: "accuracy",
                 MODEL_EPOCHS: 5,
@@ -715,7 +726,7 @@ class TestTemplateOneHotEncoding:
         data = {
             DATASET: {FILE_NAME: "data.csv", FILE_TARGET: "label", MODEL_TRAINING_SPLIT: 80},
             LEARNING_MODEL: {
-                MODEL_JSON_FILE: "model.json",
+                MODEL_JSON: "r'''{}'''",
                 MODEL_OPTIMIZER: "adam",
                 MODEL_METRIC: "accuracy",
                 MODEL_EPOCHS: 5,
@@ -899,3 +910,70 @@ class TestDatasetLinkAndFilenameSanitization:
 
         assert _file_location(_make_file(file_type="csv", file_name="../../etc/passwd")) == "passwd.csv"
         assert _file_location(_make_file(file_type="zip", file_name="..\\..\\images.zip")) == "images"
+
+
+# ---------------------------------------------------------------------------
+# Model JSON embedded in the downloaded script (issue #647)
+# ---------------------------------------------------------------------------
+
+
+class TestEmbeddedModelJson:
+    def test_read_model_json_returns_parsed_file(self, tmp_path, monkeypatch):
+        monkeypatch.setattr("app.services.model_run.MODEL_GENERATION_LOCATION", str(tmp_path))
+        (tmp_path / "iris.json").write_text('{"class_name": "Sequential"}')
+
+        assert _read_model_json("iris") == {"class_name": "Sequential"}
+
+    def test_read_model_json_missing_file_raises_404(self, tmp_path, monkeypatch):
+        monkeypatch.setattr("app.services.model_run.MODEL_GENERATION_LOCATION", str(tmp_path))
+
+        with pytest.raises(CodeGenerationError, match="save the model again") as exc_info:
+            _read_model_json("iris")
+        assert exc_info.value.status_code == 404
+
+    def test_read_model_json_corrupt_file_raises(self, tmp_path, monkeypatch):
+        monkeypatch.setattr("app.services.model_run.MODEL_GENERATION_LOCATION", str(tmp_path))
+        (tmp_path / "iris.json").write_text("{not json")
+
+        with pytest.raises(CodeGenerationError, match="save the model again"):
+            _read_model_json("iris")
+
+    @pytest.mark.parametrize(
+        "model_json",
+        [
+            {"class_name": "Sequential", "config": {"name": "iris"}},
+            {"config": {"name": 'quote " and back\\slash'}},
+            {"config": {"name": "has ''' inside"}},
+        ],
+    )
+    def test_model_json_literal_round_trips(self, model_json):
+        assert json.loads(ast.literal_eval(_model_json_literal(model_json))) == model_json
+
+    @pytest.mark.parametrize(
+        ("problem_type", "file_type", "file_name", "target_field"),
+        [
+            (ProblemType.CLASSIFICATION, "csv", "iris.csv", "species"),
+            (ProblemType.REGRESSION, "csv", "housing.csv", "price"),
+            (ProblemType.IMAGE_CLASSIFICATION, "zip", "images.zip", None),
+        ],
+    )
+    def test_rendered_script_embeds_model_json_and_opens_no_json_file(
+        self, mock_db, problem_type, file_type, file_name, target_field
+    ):
+        model_json = {"class_name": "Sequential", "config": {"name": "iris", "layers": []}}
+        model = _make_model(problem_type, target_field=target_field, batch_size=4)
+        image_props = MagicMock(image_size=64, batch_size=4, color_mode="rgb", label_mode="categorical")
+        mock_db.exec.return_value.first.side_effect = [model, _make_file(file_type, file_name), image_props]
+
+        with patch("app.services.code_generation._read_model_json", return_value=model_json):
+            code = generate_code("iris", mock_db)
+
+        tree = ast.parse(code)  # the script must be valid Python
+        assert ".json" not in code
+        assigns = [
+            n.value.value
+            for n in ast.walk(tree)
+            if isinstance(n, ast.Assign) and getattr(n.targets[0], "id", None) == "json_string"
+        ]
+        assert len(assigns) == 1
+        assert json.loads(assigns[0]) == model_json

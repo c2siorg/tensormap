@@ -5,7 +5,7 @@ from jinja2 import Environment, FileSystemLoader, TemplateError, TemplateNotFoun
 from sqlmodel import Session, select
 
 from app.models import DataFile, ImageProperties, ModelBasic
-from app.services.model_run import _emits_logits
+from app.services.model_run import _emits_logits, _helper_generate_json_model_file_location
 from app.shared.constants import (
     BATCH_SIZE,
     CLASS_WEIGHT_MODE,
@@ -20,7 +20,7 @@ from app.shared.constants import (
     MODEL_EPOCHS,
     MODEL_GENERATION_LOCATION,
     MODEL_GENERATION_TYPE,
-    MODEL_JSON_FILE,
+    MODEL_JSON,
     MODEL_LOSS,
     MODEL_LOSS_EXPRESSION,
     MODEL_METRIC,
@@ -71,6 +71,23 @@ def _model_emits_logits(model_name: str, model_configs: ModelBasic) -> bool:
     return True
 
 
+def _read_model_json(model_name: str) -> dict:
+    """Load the saved Keras model JSON so it can be embedded in the generated script."""
+    try:
+        with open(_helper_generate_json_model_file_location(model_name)) as f:
+            return json.load(f)
+    except (OSError, ValueError) as e:
+        logger.warning("Model JSON for %r not readable: %s", model_name, e)
+        raise CodeGenerationError("Model architecture not found. Please save the model again.") from e
+
+
+def _model_json_literal(model_json: dict) -> str:
+    """Return a Python string literal that holds the model JSON, pretty-printed for readability."""
+    pretty = json.dumps(model_json, indent=2)
+    # A raw triple-quoted string is easy to read; use repr() if the JSON itself contains three single quotes.
+    return f"r'''{pretty}'''" if "'''" not in pretty else repr(pretty)
+
+
 def _loss_expression(loss: str, from_logits: bool = True) -> str:
     """Return the Python expression string for compiling with the specified loss."""
     from_logits_str = "True" if from_logits else "False"
@@ -94,6 +111,7 @@ def generate_code(model_name: str, db: Session) -> str:
     if file is None:
         raise CodeGenerationError(f"Dataset file not found (id={model_configs.file_id})")
 
+    model_json = _read_model_json(model_name)
     loss = model_configs.loss or default_loss_for_problem_type(model_configs.model_type)
     from_logits = _model_emits_logits(model_name, model_configs)
 
@@ -104,7 +122,7 @@ def generate_code(model_name: str, db: Session) -> str:
             MODEL_TRAINING_SPLIT: model_configs.training_split,
         },
         LEARNING_MODEL: {
-            MODEL_JSON_FILE: model_name + MODEL_GENERATION_TYPE,
+            MODEL_JSON: _model_json_literal(model_json),
             MODEL_OPTIMIZER: model_configs.optimizer,
             MODEL_METRIC: model_configs.metric,
             MODEL_EPOCHS: model_configs.epochs,

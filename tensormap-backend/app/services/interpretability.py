@@ -349,6 +349,21 @@ class InterpretabilityService:
         }
         return type_map.get(model.model_type, "classification")
 
+    def _load_keras_model(self, job_id: str) -> Any:
+        """Load trained Keras model for ``job_id``, raising FileNotFoundError if absent."""
+        import tensorflow as tf
+
+        model_path = EXPORTS_BASE / job_id / "model.keras"
+        try:
+            return tf.keras.models.load_model(model_path)
+        except FileNotFoundError:
+            raise
+        except ValueError as exc:
+            # Keras 3 raises ValueError("File not found: filepath=...") when model.keras is missing.
+            if not model_path.exists():
+                raise FileNotFoundError(f"model.keras not found for job: {job_id}") from exc
+            raise
+
     def _evaluate_model_on_test_data(
         self,
         job_id: str,
@@ -361,10 +376,7 @@ class InterpretabilityService:
         Returns:
             Tuple of (y_true_classes, y_pred_classes, y_pred_probs, class_names, analysis_type)
         """
-        import tensorflow as tf
-
-        model_path = EXPORTS_BASE / job_id / "model.keras"
-        model = tf.keras.models.load_model(model_path)
+        model = self._load_keras_model(job_id)
         analysis_type = self.get_analysis_type(job_id, session)
 
         if analysis_type == "image_classification":
@@ -434,7 +446,16 @@ class InterpretabilityService:
         if target_field not in features.columns:
             raise ValueError(f"Target field '{target_field}' not found in dataset")
 
-        features = features.dropna()
+        # Mirror model_run._prepare_training_data: drop rows with NaN or inf/-inf
+        # before deterministic shuffling and splitting so test rows stay aligned.
+        numeric_cols = features.select_dtypes(include=[np.number]).columns
+        has_inf = (
+            np.isinf(features[numeric_cols]).any(axis=1)
+            if len(numeric_cols) > 0
+            else pd.Series(False, index=features.index)
+        )
+        has_missing = features.isnull().any(axis=1)
+        features = features[~(has_missing | has_inf)]
         features = features.sample(frac=1, random_state=42).reset_index(drop=True)
 
         training_split = model.training_split if model.training_split else 80
@@ -886,10 +907,7 @@ class InterpretabilityService:
         Returns:
             Dictionary with residuals, y_pred, y_true, mae, mse, analysis_type
         """
-        import tensorflow as tf
-
-        model_path = EXPORTS_BASE / job_id / "model.keras"
-        model = tf.keras.models.load_model(model_path)
+        model = self._load_keras_model(job_id)
 
         X_test, y_test, _ = self._load_test_data(job_id, session)
 
@@ -1019,7 +1037,6 @@ class InterpretabilityService:
             Dictionary with features, importances_mean, importances_std,
             n_samples_used, n_repeats, analysis_type
         """
-        import tensorflow as tf
         from sklearn.base import BaseEstimator, ClassifierMixin, RegressorMixin
         from sklearn.inspection import permutation_importance
 
@@ -1037,8 +1054,7 @@ class InterpretabilityService:
 
         is_regression = model_basic.model_type == ProblemType.REGRESSION
 
-        model_path = EXPORTS_BASE / job_id / "model.keras"
-        keras_model = tf.keras.models.load_model(model_path)
+        keras_model = self._load_keras_model(job_id)
 
         X_test, y_test, feature_names = self._load_test_data_with_features(job_id, session)
 
@@ -1211,10 +1227,7 @@ class InterpretabilityService:
         Returns:
             Dictionary with all predictions (not paginated)
         """
-        import tensorflow as tf
-
-        model_path = EXPORTS_BASE / job_id / "model.keras"
-        model = tf.keras.models.load_model(model_path)
+        model = self._load_keras_model(job_id)
 
         # Load test data with both class names and feature names in a single pass
         X_test, y_test, class_names, feature_names = self._load_test_data_complete(job_id, session)
@@ -1300,8 +1313,6 @@ class InterpretabilityService:
         positive_label: str | None = None,
     ) -> dict:
         """Compute disparate impact and demographic disparity metrics (blocking)."""
-        import tensorflow as tf
-
         job = session.get(TrainingJob, job_id)
         if not job:
             raise ValueError(f"Training job not found: {job_id}")
@@ -1318,10 +1329,7 @@ class InterpretabilityService:
             available = list(raw_test_df.columns)
             raise ValueError(f"Sensitive feature '{sensitive_feature}' not found in dataset. Available: {available}")
 
-        model_path = EXPORTS_BASE / job_id / "model.keras"
-        if not model_path.exists():
-            raise FileNotFoundError(f"model.keras not found for job: {job_id}")
-        model = tf.keras.models.load_model(model_path)
+        model = self._load_keras_model(job_id)
 
         y_pred_raw = model.predict(X_test, verbose=0)
         y_pred_classes, _ = _resolve_classification_predictions(y_pred_raw)
@@ -1462,12 +1470,7 @@ class InterpretabilityService:
 
     def _compute_layer_diagnostics_sync(self, job_id: str, session: Session) -> dict:
         """Analyze trainable weights for each layer in the trained model (blocking)."""
-        import tensorflow as tf
-
-        model_path = EXPORTS_BASE / job_id / "model.keras"
-        if not model_path.exists():
-            raise FileNotFoundError(f"model.keras not found for job: {job_id}")
-        model = tf.keras.models.load_model(model_path)
+        model = self._load_keras_model(job_id)
 
         layers_diag: list[dict[str, Any]] = []
         total_parameters = 0
@@ -1585,10 +1588,7 @@ class InterpretabilityService:
         Loads the trained model from exports, runs predictions on the test split,
         and computes prediction uncertainty metrics.
         """
-        import tensorflow as tf
-
-        model_path = EXPORTS_BASE / job_id / "model.keras"
-        model = tf.keras.models.load_model(model_path)
+        model = self._load_keras_model(job_id)
 
         X_test, y_test, class_names = self._load_test_data(job_id, session)
         if len(X_test) == 0:

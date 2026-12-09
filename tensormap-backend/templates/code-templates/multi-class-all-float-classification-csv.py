@@ -13,6 +13,8 @@ def deep_learning_model():
     # CategoricalCrossentropy requires one-hot encoded targets; SparseCategoricalCrossentropy uses integer labels
     if "{{data.dl_model.loss}}" == "categorical_crossentropy":
         y = pd.get_dummies(y)
+    elif not pd.api.types.is_numeric_dtype(y):
+        y = pd.Categorical(y).codes
 
     split_index = int(len(X) * {{data.dataset.training_split}} / 100)
 
@@ -21,9 +23,11 @@ def deep_learning_model():
     x_testing = X[split_index:]
     y_testing = y[split_index:]
 
-    # Preprocessing - scaling
-    x_training = x_training / np.linalg.norm(x_training)
-    x_testing = x_testing / np.linalg.norm(x_testing)
+    # Preprocessing - scaling (use training norm for both splits to avoid leakage)
+    train_norm = np.linalg.norm(x_training)
+    if train_norm > 0:
+        x_training = x_training / train_norm
+        x_testing = x_testing / train_norm
 
     with open("{{data.dl_model.json_file}}") as f:
         json_string = f.read()

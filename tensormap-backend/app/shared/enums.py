@@ -59,3 +59,14 @@ def default_loss_for_problem_type(problem_type: int | None) -> str:
     if problem_type in (ProblemType.CLASSIFICATION, ProblemType.IMAGE_CLASSIFICATION):
         return LossFunction.SPARSE_CATEGORICAL_CROSSENTROPY.value
     return LossFunction.MEAN_SQUARED_ERROR.value
+
+
+CLASSIFICATION_METRICS = frozenset({Metric.ACCURACY})
+REGRESSION_METRICS = frozenset({Metric.MSE})
+
+
+def metrics_for_problem_type(problem_type: int | None) -> frozenset[Metric]:
+    """Return the allowed metrics for a given problem type."""
+    if problem_type in (ProblemType.CLASSIFICATION, ProblemType.IMAGE_CLASSIFICATION):
+        return CLASSIFICATION_METRICS
+    return REGRESSION_METRICS

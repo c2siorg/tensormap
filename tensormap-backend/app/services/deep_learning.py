@@ -38,11 +38,13 @@ from app.shared.constants import (
 )
 from app.shared.enums import (
     CLASSIFICATION_LOSSES,
+    CLASSIFICATION_METRICS,
     LossFunction,
     Metric,
     Optimizer,
     ProblemType,
     losses_for_problem_type,
+    metrics_for_problem_type,
 )
 from app.shared.logging_config import get_logger
 
@@ -468,10 +470,15 @@ def update_training_config_service(
         return _resp(400, False, f"Optimizer {config['optimizer']!r} is not supported. Choose one of: {valid_opts}.")
 
     try:
-        Metric(config["metric"])
+        metric_enum = Metric(config["metric"])
     except ValueError:
         valid_metrics = ", ".join(sorted(m.value for m in Metric))
         return _resp(400, False, f"Metric {config['metric']!r} is not supported. Choose one of: {valid_metrics}.")
+
+    if metric_enum not in metrics_for_problem_type(problem_type_id):
+        kind = "classification" if metrics_for_problem_type(problem_type_id) is CLASSIFICATION_METRICS else "regression"
+        allowed = ", ".join(sorted(x.value for x in metrics_for_problem_type(problem_type_id)))
+        return _resp(400, False, f"Metric {config['metric']!r} cannot be used for {kind}. Choose one of: {allowed}.")
 
     try:
         loss_enum = LossFunction(loss)

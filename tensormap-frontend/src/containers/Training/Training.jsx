@@ -55,8 +55,8 @@ const optimizerOptions = [
 ];
 
 const metricOptions = [
-  { key: "acc_1", label: "Accuracy", value: "accuracy" },
-  { key: "acc_2", label: "MSE", value: "mse" },
+  { key: "acc_1", label: "Accuracy", value: "accuracy", group: "Classification" },
+  { key: "acc_2", label: "MSE", value: "mse", group: "Regression" },
 ];
 
 // Values must match the LossFunction enum on the backend.
@@ -807,17 +807,25 @@ export default function Training() {
                 <Select
                   value={trainingConfig.problem_type_id || ""}
                   onValueChange={(v) => {
-                    const defaultLoss =
-                      problemTypeOptions.find((o) => o.value === v)?.defaultLoss ?? "";
+                    const selectedProb = problemTypeOptions.find((o) => o.value === v);
+                    const defaultLoss = selectedProb?.defaultLoss ?? "";
                     const nextTarget = v === "3" ? "" : trainingConfig.target_field;
+                    const metricAllowed = metricOptions.some(
+                      (m) => m.value === trainingConfig.metric && m.group === selectedProb?.lossGroup,
+                    );
+                    const nextMetric = metricAllowed ? trainingConfig.metric : "";
                     setTrainingConfig((prev) => ({
                       ...prev,
                       problem_type_id: v,
                       loss: defaultLoss,
+                      metric: nextMetric,
                       target_field: v === "3" ? "" : prev.target_field,
                     }));
                     updateValidationErrors("problem_type_id", v);
                     updateValidationErrors("loss", defaultLoss);
+                    if (!metricAllowed) {
+                      updateValidationErrors("metric", "");
+                    }
                     updateValidationErrors("file_id", trainingConfig.file_id, {
                       problem_type_id: v,
                     });
@@ -968,7 +976,9 @@ export default function Training() {
                     <SelectValue placeholder="Select metric" />
                   </SelectTrigger>
                   <SelectContent className="z-[9999] bg-white shadow-lg border backdrop-blur-sm">
-                    {metricOptions.map((o) => (
+                    {metricOptions
+                      .filter((o) => !problemLossGroup || o.group === problemLossGroup)
+                      .map((o) => (
                       <SelectItem key={o.key} value={o.value}>
                         {o.label}
                       </SelectItem>

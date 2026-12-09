@@ -811,7 +811,8 @@ export default function Training() {
                     const defaultLoss = selectedProb?.defaultLoss ?? "";
                     const nextTarget = v === "3" ? "" : trainingConfig.target_field;
                     const metricAllowed = metricOptions.some(
-                      (m) => m.value === trainingConfig.metric && m.group === selectedProb?.lossGroup,
+                      (m) =>
+                        m.value === trainingConfig.metric && m.group === selectedProb?.lossGroup,
                     );
                     const nextMetric = metricAllowed ? trainingConfig.metric : "";
                     setTrainingConfig((prev) => ({
@@ -979,10 +980,10 @@ export default function Training() {
                     {metricOptions
                       .filter((o) => !problemLossGroup || o.group === problemLossGroup)
                       .map((o) => (
-                      <SelectItem key={o.key} value={o.value}>
-                        {o.label}
-                      </SelectItem>
-                    ))}
+                        <SelectItem key={o.key} value={o.value}>
+                          {o.label}
+                        </SelectItem>
+                      ))}
                   </SelectContent>
                 </Select>
                 {validationErrors.metric && (

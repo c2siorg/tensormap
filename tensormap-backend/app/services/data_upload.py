@@ -80,6 +80,11 @@ def add_file_service(db: Session, file_wrapper: Any, project_id: uuid_pkg.UUID |
                 os.remove(file_path)
             return _resp(400, False, "Could not read CSV column names. Upload rejected.")
 
+        if not headers:
+            with contextlib.suppress(OSError):
+                os.remove(file_path)
+            return _resp(400, False, "CSV file is empty or has no column headers. Upload rejected.")
+
         seen_headers: set[str] = set()
         duplicate_headers: list[str] = []
         for header in headers:
@@ -189,7 +194,7 @@ def add_file_service(db: Session, file_wrapper: Any, project_id: uuid_pkg.UUID |
         else:
             try:
                 row_count = sum(chunk.shape[0] for chunk in pd.read_csv(file_path, chunksize=10_000))
-            except (pd.errors.ParserError, OSError, UnicodeDecodeError, MemoryError):
+            except (pd.errors.ParserError, pd.errors.EmptyDataError, OSError, UnicodeDecodeError, MemoryError):
                 logger.warning("Could not extract row_count from %s", file_path)
 
     record = DataFile(
@@ -250,7 +255,7 @@ def get_all_files_service(
                     file.row_count = row_count
                     db.add(file)
                     db.commit()
-                except (pd.errors.ParserError, OSError, UnicodeDecodeError, MemoryError):
+                except (pd.errors.ParserError, pd.errors.EmptyDataError, OSError, UnicodeDecodeError, MemoryError):
                     logger.warning("Failed to read CSV for file %s (id=%s)", file.file_name, file.id)
                     fields = []
                     row_count = 0
@@ -271,7 +276,7 @@ def get_all_files_service(
         body = {"success": True, "message": "Saved files found successfully", "data": data}
         body["pagination"] = {"total": total, "offset": offset, "limit": limit}
         return body, 200
-    except pd.errors.ParserError:
+    except (pd.errors.ParserError, pd.errors.EmptyDataError):
         logger.exception("CSV parsing error")
         return _resp(500, False, "An error occurred while parsing a CSV file")
     except (SQLAlchemyError, OSError, UnicodeDecodeError, MemoryError):

@@ -180,7 +180,7 @@ class EvaluationService:
 
     def _get_training_feature_names_and_classes(
         self, training_data_file: DataFile, target_field: str | None
-    ) -> tuple[list[str], list[str]]:
+    ) -> tuple[list[str], list[str], bool]:
         """Inspects the training dataset to extract expected feature columns and class names."""
         file_path = self._resolve_csv_path(training_data_file, "Training dataset file")
 
@@ -202,15 +202,17 @@ class EvaluationService:
                 feature_names.append(col)
 
         class_names: list[str] = []
+        numeric_target = False
         if target_field and target_field in df.columns:
             target_series = df[target_field]
             if not pd.api.types.is_numeric_dtype(target_series):
                 class_names = [str(c) for c in pd.Categorical(target_series).categories]
             else:
+                numeric_target = True
                 unique_vals = sorted(target_series.unique())
                 class_names = [str(int(c)) if isinstance(c, float) and c.is_integer() else str(c) for c in unique_vals]
 
-        return feature_names, class_names
+        return feature_names, class_names, numeric_target
 
     def _load_dataset_file(self, file_id: UUID, session: Session) -> tuple[DataFile, pd.DataFrame]:
         """Loads and returns dataset file record and DataFrame."""
@@ -250,7 +252,7 @@ class EvaluationService:
             raise AppException(400, "Holdout evaluation is currently supported for tabular models.")
 
         effective_target = target_field or model.target_field
-        feature_names, train_class_names = self._get_training_feature_names_and_classes(
+        feature_names, train_class_names, numeric_target = self._get_training_feature_names_and_classes(
             training_data_file, model.target_field
         )
 
@@ -278,18 +280,25 @@ class EvaluationService:
                 "No valid rows remaining in evaluation dataset after removing missing values.",
             )
 
-        # Vectorize features
+        # Vectorize features and filter NaN / Inf rows
         try:
             X_numeric = clean_df[feature_names].apply(pd.to_numeric, errors="coerce")
-            if X_numeric.isna().any().any():
-                clean_df = clean_df.loc[~X_numeric.isna().any(axis=1)]
-                X_numeric = X_numeric.dropna()
-            X_mat = X_numeric.values.astype(np.float32)
+            X_float64 = X_numeric.to_numpy(dtype=np.float64)
+            finite_mask = np.isfinite(X_float64).all(axis=1)
+            if not np.all(finite_mask):
+                clean_df = clean_df.iloc[finite_mask].copy()
+                X_numeric = X_numeric.iloc[finite_mask].copy()
+            X_mat = X_numeric.to_numpy(dtype=np.float32)
+            float32_finite_mask = np.isfinite(X_mat).all(axis=1)
+            if not np.all(float32_finite_mask):
+                clean_df = clean_df.iloc[float32_finite_mask].copy()
+                X_numeric = X_numeric.iloc[float32_finite_mask].copy()
+                X_mat = X_mat[float32_finite_mask]
         except Exception as err:
             raise AppException(400, f"Failed to convert feature matrix to numeric values: {err}") from err
 
         if len(X_mat) == 0:
-            raise AppException(400, "Evaluation dataset contains no valid numeric rows for features.")
+            raise AppException(400, "Evaluation dataset contains no valid finite numeric rows for features.")
 
         keras_model = self._load_model(job_id)
         raw_preds = keras_model.predict(X_mat, batch_size=batch_size, verbose=0)
@@ -302,29 +311,29 @@ class EvaluationService:
             emits_logits = _keras_model_emits_logits(keras_model)
             pred_classes, pred_probs = _resolve_classification_predictions(raw_preds, emits_logits=emits_logits)
 
-            # Determine class mapping
-            class_names = train_class_names
-            if not class_names:
-                unique_targets = sorted(clean_df[effective_target].unique())
-                class_names = [str(u) for u in unique_targets]
-
-            # Encode actual classes
-            if not pd.api.types.is_numeric_dtype(clean_df[effective_target]):
+            # Numeric targets are used directly as sparse class indices by the
+            # training worker, so never remap gaps such as 0/2 to 0/1.
+            if numeric_target:
+                class_names = [str(i) for i in range(pred_probs.shape[1])]
+                mapped_classes = []
+                for v in raw_targets:
+                    try:
+                        numeric_value = float(v)
+                        if not numeric_value.is_integer():
+                            mapped_classes.append(-1)
+                        else:
+                            class_idx = int(numeric_value)
+                            mapped_classes.append(class_idx if 0 <= class_idx < pred_probs.shape[1] else -1)
+                    except (TypeError, ValueError, OverflowError):
+                        mapped_classes.append(-1)
+                y_true_classes = np.array(mapped_classes, dtype=int)
+            else:
+                class_names = train_class_names
+                if not class_names:
+                    unique_targets = sorted(clean_df[effective_target].unique())
+                    class_names = [str(u) for u in unique_targets]
                 cat_targets = pd.Categorical(clean_df[effective_target], categories=class_names)
                 y_true_classes = cat_targets.codes
-            else:
-                try:
-                    y_true_classes = np.array(
-                        [
-                            class_names.index(str(int(v)))
-                            if isinstance(v, (int, float)) and float(v).is_integer()
-                            else class_names.index(str(v))
-                            for v in raw_targets
-                        ]
-                    )
-                except ValueError:
-                    # Fallback to direct numeric conversion
-                    y_true_classes = _resolve_ground_truth_classes(raw_targets)
 
             # Drop any invalid target rows (-1 from unknown category)
             valid_mask = y_true_classes >= 0
@@ -350,7 +359,7 @@ class EvaluationService:
             loss_val: float | None = None
             try:
                 if len(class_names) == pred_probs.shape[1] and len(np.unique(y_true_classes)) > 1:
-                    loss_val = float(round(log_loss(y_true_classes, pred_probs), 4))
+                    loss_val = float(round(log_loss(y_true_classes, pred_probs, labels=np.arange(len(class_names))), 4))
             except Exception:
                 loss_val = None
 
@@ -412,6 +421,14 @@ class EvaluationService:
                     400,
                     f"Target column '{effective_target}' contains non-numeric values for regression model: {err}",
                 ) from err
+
+            finite_target_mask = np.isfinite(y_true) & np.isfinite(y_pred)
+            if not np.all(finite_target_mask):
+                y_true = y_true[finite_target_mask]
+                y_pred = y_pred[finite_target_mask]
+                clean_df = clean_df.iloc[finite_target_mask].copy()
+            if len(y_true) == 0:
+                raise AppException(400, "Evaluation dataset contains no finite numeric target/prediction rows.")
 
             mse = float(mean_squared_error(y_true, y_pred))
             rmse = float(np.sqrt(mse))
@@ -491,7 +508,7 @@ class EvaluationService:
         if problem_type == "image_classification":
             raise AppException(400, "Batch prediction is currently supported for tabular models.")
 
-        feature_names, train_class_names = self._get_training_feature_names_and_classes(
+        feature_names, train_class_names, numeric_target = self._get_training_feature_names_and_classes(
             training_data_file, model.target_field
         )
 
@@ -504,14 +521,19 @@ class EvaluationService:
                 f"Prediction dataset is missing required feature columns: {', '.join(sorted(missing_features))}",
             )
 
-        # Drop rows with NaNs in required feature columns to match evaluation preprocessing
+        # Drop rows with NaN or Inf in required feature columns to match evaluation preprocessing
         clean_df = df.dropna(subset=feature_names).copy()
         try:
             X_numeric = clean_df[feature_names].apply(pd.to_numeric, errors="coerce")
-            if X_numeric.isna().any().any():
-                clean_df = clean_df.loc[~X_numeric.isna().any(axis=1)]
-                X_numeric = X_numeric.dropna()
-            X_mat = X_numeric.values.astype(np.float32)
+            finite_mask = np.isfinite(X_numeric.to_numpy(dtype=np.float64)).all(axis=1)
+            if not np.all(finite_mask):
+                clean_df = clean_df.iloc[finite_mask].copy()
+                X_numeric = X_numeric.iloc[finite_mask].copy()
+            X_mat = X_numeric.to_numpy(dtype=np.float32)
+            float32_finite_mask = np.isfinite(X_mat).all(axis=1)
+            if not np.all(float32_finite_mask):
+                clean_df = clean_df.iloc[float32_finite_mask].copy()
+                X_mat = X_mat[float32_finite_mask]
         except Exception as err:
             raise AppException(400, f"Failed to convert feature matrix to numeric values: {err}") from err
 
@@ -528,7 +550,10 @@ class EvaluationService:
         if problem_type == "classification":
             emits_logits = _keras_model_emits_logits(keras_model)
             pred_classes, pred_probs = _resolve_classification_predictions(raw_preds, emits_logits=emits_logits)
-            class_names = train_class_names or [f"Class {i}" for i in range(pred_probs.shape[1])]
+            if numeric_target:
+                class_names = [str(i) for i in range(pred_probs.shape[1])]
+            else:
+                class_names = train_class_names or [f"Class {i}" for i in range(pred_probs.shape[1])]
 
             pred_labels = [class_names[c] if c < len(class_names) else f"Class {c}" for c in pred_classes]
             confidences = [round(float(np.max(p)), 4) for p in pred_probs]

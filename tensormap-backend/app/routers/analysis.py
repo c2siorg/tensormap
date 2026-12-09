@@ -162,7 +162,10 @@ async def get_confusion_matrix(
     # Compute and cache
     try:
         result = await _service.compute_confusion_matrix_async(job_id, db)
-    except (ValueError, FileNotFoundError, OSError) as exc:
+    except FileNotFoundError as exc:
+        logger.exception("Model artifact or dataset missing for job %s", job_id)
+        raise HTTPException(status_code=404, detail="Model artifact or dataset not found") from exc
+    except (ValueError, OSError) as exc:
         logger.exception("Confusion matrix computation failed for job %s", job_id)
         raise HTTPException(status_code=500, detail=f"Analysis computation failed: {exc}") from exc
     return JSONResponse(status_code=200, content={**result, "cached": False})
@@ -227,7 +230,10 @@ async def get_roc_curve(
 
     try:
         result = await _service.compute_roc_curve_async(job_id, db)
-    except (ValueError, FileNotFoundError, OSError) as exc:
+    except FileNotFoundError as exc:
+        logger.exception("Model artifact or dataset missing for job %s", job_id)
+        raise HTTPException(status_code=404, detail="Model artifact or dataset not found") from exc
+    except (ValueError, OSError) as exc:
         logger.exception("ROC curve computation failed for job %s", job_id)
         raise HTTPException(status_code=500, detail=f"Analysis computation failed: {exc}") from exc
     return JSONResponse(status_code=200, content={**result, "cached": False})
@@ -298,7 +304,10 @@ async def get_calibration_curve(
 
     try:
         result = await _service.compute_calibration_curve_async(job_id, db, n_bins=n_bins)
-    except (ValueError, FileNotFoundError, OSError) as exc:
+    except FileNotFoundError as exc:
+        logger.exception("Model artifact or dataset missing for job %s", job_id)
+        raise HTTPException(status_code=404, detail="Model artifact or dataset not found") from exc
+    except (ValueError, OSError) as exc:
         logger.exception("Calibration curve computation failed for job %s", job_id)
         raise HTTPException(status_code=500, detail=f"Analysis computation failed: {exc}") from exc
     return JSONResponse(status_code=200, content={**result, "cached": False})
@@ -519,7 +528,10 @@ async def get_predictions(
 
     try:
         result = await _service.get_predictions_async(job_id, offset, limit, filter_correct, db)
-    except (ValueError, FileNotFoundError, OSError) as exc:
+    except FileNotFoundError as exc:
+        logger.exception("Model artifact or dataset missing for job %s", job_id)
+        raise HTTPException(status_code=404, detail="Model artifact or dataset not found") from exc
+    except (ValueError, OSError) as exc:
         logger.exception("Predictions computation failed for job %s", job_id)
         raise HTTPException(status_code=500, detail=f"Predictions computation failed: {exc}") from exc
 
@@ -573,7 +585,10 @@ async def get_residuals(
     # Compute and cache
     try:
         result = await _service.compute_regression_analysis_async(job_id, db)
-    except (ValueError, FileNotFoundError, OSError) as exc:
+    except FileNotFoundError as exc:
+        logger.exception("Model artifact or dataset missing for job %s", job_id)
+        raise HTTPException(status_code=404, detail="Model artifact or dataset not found") from exc
+    except (ValueError, OSError) as exc:
         logger.exception("Regression analysis computation failed for job %s", job_id)
         raise HTTPException(status_code=500, detail=f"Analysis computation failed: {exc}") from exc
 

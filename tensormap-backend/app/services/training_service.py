@@ -203,27 +203,32 @@ def _train_in_thread(
             model_run(model_name, session, loop=loop, job_id=job_id, resume=resume)
         except Exception as e:  # noqa: BLE001 - last-resort guard for the background thread
             logger.exception("Background training failed for job %s: %s", job_id, e)
+            already_failed = False
             try:
-                update_job_status(job_id, TrainingStatus.FAILED, session, error_message=str(e))
+                existing = session.get(TrainingJob, job_id)
+                already_failed = existing is not None and existing.status == TrainingStatus.FAILED
+                if not already_failed:
+                    update_job_status(job_id, TrainingStatus.FAILED, session, error_message=str(e))
             except Exception:  # noqa: BLE001
                 logger.exception("Failed to mark job %s as failed", job_id)
-            with contextlib.suppress(Exception):
-                schedule_room_emit(
-                    sio,
-                    loop,
-                    job_id,
-                    training_event(
+            if not already_failed:
+                with contextlib.suppress(Exception):
+                    schedule_room_emit(
+                        sio,
+                        loop,
                         job_id,
-                        "status",
-                        status="failed",
-                        phase=None,
-                        epoch=None,
-                        batch=None,
-                        steps=None,
-                        error=str(e),
-                        error_message=str(e),
-                    ),
-                )
+                        training_event(
+                            job_id,
+                            "status",
+                            status="failed",
+                            phase=None,
+                            epoch=None,
+                            batch=None,
+                            steps=None,
+                            error=str(e),
+                            error_message=str(e),
+                        ),
+                    )
 
 
 def is_training_active(job_id: str) -> bool:

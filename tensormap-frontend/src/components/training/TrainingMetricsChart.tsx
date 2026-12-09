@@ -14,6 +14,11 @@ import ReproducibilityDetails from "./ReproducibilityDetails";
 import ResumeTrainingPanel from "./ResumeTrainingPanel";
 import { TrainingMetricsChartProps } from "@/types/training";
 
+function parseUtcTimestamp(timestamp: string): number {
+  const hasTimezone = /(?:Z|[+-]\d{2}:?\d{2}|GMT)$/i.test(timestamp);
+  return new Date(hasTimezone ? timestamp : `${timestamp}Z`).getTime();
+}
+
 export default function TrainingMetricsChart({
   jobId,
   totalEpochs,
@@ -44,17 +49,18 @@ export default function TrainingMetricsChart({
   // Calculate elapsed time
   const elapsedTime = useMemo(() => {
     if (!startedAt) return 0;
-    const start = new Date(startedAt).getTime();
+    const start = parseUtcTimestamp(startedAt);
+    if (!Number.isFinite(start)) return 0;
     const now = Date.now();
-    return Math.floor((now - start) / 1000);
+    return Math.max(0, Math.floor((now - start) / 1000));
   }, [startedAt, currentEpoch]); // Re-calculate when epoch changes
 
   // Calculate ETA
   const eta = useMemo(() => {
     if (currentEpoch === 0 || elapsedTime === 0) return 0;
     const timePerEpoch = elapsedTime / currentEpoch;
-    const remainingEpochs = totalEpochs - currentEpoch;
-    return Math.floor(timePerEpoch * remainingEpochs);
+    const remainingEpochs = Math.max(0, totalEpochs - currentEpoch);
+    return Math.max(0, Math.floor(timePerEpoch * remainingEpochs));
   }, [currentEpoch, elapsedTime, totalEpochs]);
 
   // Get current metrics (last epoch)
@@ -69,7 +75,7 @@ export default function TrainingMetricsChart({
         epoch: bestCheckpoint.epoch,
         metric: bestCheckpoint.metric,
         value: bestCheckpoint.value,
-        val_loss: bestCheckpoint.value,
+        ...(bestCheckpoint.metric === "val_loss" ? { val_loss: bestCheckpoint.value } : {}),
       };
     }
     const withValidation = metrics.filter((m) => m.val_loss != null);

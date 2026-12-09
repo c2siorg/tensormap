@@ -152,6 +152,30 @@ function isValidTrainingEvent(data, structured) {
           isCounter(data.steps, true)))
     );
   }
+  if (data.type === "checkpoint") {
+    return (
+      Number.isInteger(data.epoch) &&
+      typeof data.metric === "string" &&
+      typeof data.value === "number" &&
+      Number.isFinite(data.value)
+    );
+  }
+  if (data.type === "early_stopping") {
+    return (
+      Number.isInteger(data.stopped_epoch) &&
+      Number.isInteger(data.best_epoch) &&
+      typeof data.monitor === "string"
+    );
+  }
+  if (data.type === "learning_rate_reduced") {
+    return (
+      Number.isInteger(data.epoch) &&
+      typeof data.old_lr === "number" &&
+      Number.isFinite(data.old_lr) &&
+      typeof data.new_lr === "number" &&
+      Number.isFinite(data.new_lr)
+    );
+  }
   return false;
 }
 

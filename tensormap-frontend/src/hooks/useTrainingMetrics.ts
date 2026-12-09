@@ -139,12 +139,13 @@ export function useTrainingMetrics(
   const [startedAt, setStartedAt] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [bestCheckpoint, setBestCheckpoint] = useState<BestCheckpoint | null>(null);
-  const [isSocketConnected, setIsSocketConnected] = useState(true);
+  const [isSocketConnected, setIsSocketConnected] = useState(() => getTrainingSocket().connected);
   const [resumable, setResumable] = useState(false);
   const [checkpointEpoch, setCheckpointEpoch] = useState<number | null>(null);
 
   const cleanupRef = useRef<(() => void) | null>(null);
   const jobMetaRequestRef = useRef(0);
+  const metricsRequestRef = useRef(0);
   const pollingIntervalRef = useRef<NodeJS.Timeout | null>(null);
 
   // Reset state when jobId changes
@@ -156,30 +157,56 @@ export function useTrainingMetrics(
     setStartedAt(null);
     setError(null);
     setBestCheckpoint(null);
+    setResumable(false);
+    setCheckpointEpoch(null);
   }, [jobId]);
 
   // Fetch metrics from API (fallback, catch-up, or initial load)
   const fetchMetrics = useCallback(async () => {
     if (!jobId) return;
+    const requestId = ++metricsRequestRef.current;
 
     try {
       const response = await axios.get(`${urls.BACKEND_TRAINING_JOB}/${jobId}/metrics`);
+      if (requestId !== metricsRequestRef.current) return;
       if (response.data && response.data.data && Array.isArray(response.data.data)) {
         setMetrics((previous) => mergeEpochMetrics(previous, response.data.data));
         setCurrentEpoch((previous) => Math.max(previous, response.data.data.length));
       }
     } catch (err) {
-      logger.error("Failed to fetch metrics:", err);
+      if (requestId === metricsRequestRef.current) {
+        logger.error("Failed to fetch metrics:", err);
+      }
     }
   }, [jobId]);
 
-  // Read resume and checkpoint metadata for jobs.
+  // Read resume, status, and checkpoint metadata for jobs.
   const fetchJobMeta = useCallback(async () => {
     if (!jobId) return;
     const requestId = ++jobMetaRequestRef.current;
     try {
       const job = await getTrainingJob(jobId);
       if (requestId !== jobMetaRequestRef.current) return;
+      if (job?.status) {
+        setStatus((prev) => {
+          if (
+            prev === "idle" ||
+            prev === "pending" ||
+            job.status === "completed" ||
+            job.status === "failed" ||
+            job.status === "cancelled"
+          ) {
+            return job.status;
+          }
+          return prev;
+        });
+      }
+      if (job?.started_at) {
+        setStartedAt((prev) => prev ?? job.started_at);
+      }
+      if (job?.error_message) {
+        setError((prev) => prev ?? job.error_message);
+      }
       setResumable(Boolean(job?.resumable));
       setCheckpointEpoch(typeof job?.checkpoint_epoch === "number" ? job.checkpoint_epoch : null);
       if (job?.best_checkpoint) {
@@ -256,6 +283,7 @@ export function useTrainingMetrics(
 
     socket.on("connect", handleConnect);
     socket.on("disconnect", handleDisconnect);
+    setIsSocketConnected(Boolean(socket.connected));
 
     // Subscribe to job room
     const cleanup = subscribeToJob(jobId, handleJobEvent);
@@ -281,7 +309,7 @@ export function useTrainingMetrics(
   }, [fetchJobMeta]);
 
   useEffect(() => {
-    if (status === "failed" || status === "cancelled") {
+    if (status === "completed" || status === "failed" || status === "cancelled") {
       fetchJobMeta();
     }
   }, [status, fetchJobMeta]);
@@ -300,6 +328,7 @@ export function useTrainingMetrics(
     if (!isSocketConnected && status === "running") {
       pollingIntervalRef.current = setInterval(() => {
         fetchMetrics();
+        fetchJobMeta();
       }, 3000);
     }
 
@@ -309,7 +338,7 @@ export function useTrainingMetrics(
         pollingIntervalRef.current = null;
       }
     };
-  }, [jobId, isSocketConnected, status, fetchMetrics]);
+  }, [jobId, isSocketConnected, status, fetchMetrics, fetchJobMeta]);
 
   // Cancel training
   const cancel = useCallback(() => {

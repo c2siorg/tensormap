@@ -26,6 +26,7 @@ from app.services.model_export import (
     export_savedmodel,
     export_tflite,
     get_export_formats,
+    reclaimable_export_bytes,
     validate_onnx_compatible,
 )
 
@@ -668,19 +669,26 @@ def test_get_export_formats_structure(tmp_path):
         assert "onnx_supported" in formats["onnx"]
 
 
-def test_cleanup_deletes_old_directories(tmp_path, db_session: Session):
-    """cleanup_exports deletes export directories older than retention_days."""
-    # Create old export directory
+def test_cleanup_deletes_old_exports_and_keeps_trained_model(tmp_path, db_session: Session):
+    """cleanup_exports removes cached exports older than retention_days but keeps model.keras."""
+    # Create old export directory with the trained model and cached exports
     old_job_id = str(uuid4())
     old_dir = tmp_path / "exports" / old_job_id
     old_dir.mkdir(parents=True)
     (old_dir / "model.keras").write_text("old")
+    (old_dir / "my_model.tflite").write_text("tflite")
+    (old_dir / "my_model.onnx").write_text("onnx")
+    (old_dir / "my_model.savedmodel.zip").write_text("zip")
+    (old_dir / "my_model.keras").write_text("keras copy")
+    (old_dir / ".export-abc123").mkdir()
+    (old_dir / ".export-abc123" / "partial.pb").write_text("partial")
 
     # Create recent export directory
     recent_job_id = str(uuid4())
     recent_dir = tmp_path / "exports" / recent_job_id
     recent_dir.mkdir(parents=True)
     (recent_dir / "model.keras").write_text("recent")
+    (recent_dir / "my_model.tflite").write_text("tflite")
 
     # Parent model row so the training_job FK constraint is satisfied (Postgres/CI).
     db_session.add(ModelBasic(id=1, model_name="export-cleanup-model"))
@@ -710,8 +718,130 @@ def test_cleanup_deletes_old_directories(tmp_path, db_session: Session):
         count = cleanup_exports(retention_days=7, session=db_session)
 
         assert count == 1
-        assert not old_dir.exists()
-        assert recent_dir.exists()
+        # The trained model is the source for analysis and re-exports and must survive.
+        assert (old_dir / "model.keras").read_text() == "old"
+        assert sorted(p.name for p in old_dir.iterdir()) == ["model.keras"]
+        # Recent jobs are untouched.
+        assert (recent_dir / "model.keras").exists()
+        assert (recent_dir / "my_model.tflite").exists()
+
+
+def test_cleanup_removes_checkpoints_of_old_failed_job(tmp_path, db_session: Session):
+    """A failed job has no trained model; its resume checkpoints and directory are reclaimed."""
+    job_id = str(uuid4())
+    export_dir = tmp_path / "exports" / job_id
+    (export_dir / "checkpoints").mkdir(parents=True)
+    (export_dir / "checkpoints" / "epoch-3.keras").write_text("ckpt")
+
+    db_session.add(ModelBasic(id=1, model_name="export-cleanup-failed-model"))
+    db_session.commit()
+    db_session.add(
+        TrainingJob(
+            id=job_id,
+            model_id=1,
+            status=TrainingStatus.FAILED,
+            hyperparams={},
+            completed_at=datetime.now(UTC) - timedelta(days=10),
+        )
+    )
+    db_session.commit()
+
+    with patch("app.services.model_export.EXPORTS_BASE", tmp_path / "exports"):
+        count = cleanup_exports(retention_days=7, session=db_session)
+
+    assert count == 1
+    assert not export_dir.exists()
+
+
+def test_cleanup_is_noop_when_only_trained_model_remains(tmp_path, db_session: Session):
+    """A job directory that only holds model.keras is not counted or modified."""
+    job_id = str(uuid4())
+    export_dir = tmp_path / "exports" / job_id
+    export_dir.mkdir(parents=True)
+    (export_dir / "model.keras").write_text("trained")
+
+    db_session.add(ModelBasic(id=1, model_name="export-cleanup-noop-model"))
+    db_session.commit()
+    db_session.add(
+        TrainingJob(
+            id=job_id,
+            model_id=1,
+            status=TrainingStatus.COMPLETED,
+            hyperparams={},
+            completed_at=datetime.now(UTC) - timedelta(days=30),
+        )
+    )
+    db_session.commit()
+
+    with patch("app.services.model_export.EXPORTS_BASE", tmp_path / "exports"):
+        assert cleanup_exports(retention_days=7, session=db_session) == 0
+
+    assert (export_dir / "model.keras").read_text() == "trained"
+
+
+def test_cleanup_without_session_keeps_trained_model(tmp_path):
+    """The mtime-based fallback also keeps model.keras."""
+    import os
+
+    job_id = str(uuid4())
+    export_dir = tmp_path / "exports" / job_id
+    export_dir.mkdir(parents=True)
+    (export_dir / "model.keras").write_text("trained")
+    (export_dir / "my_model.onnx").write_text("onnx")
+    old = (datetime.now(UTC) - timedelta(days=10)).timestamp()
+    os.utime(export_dir, (old, old))
+
+    with patch("app.services.model_export.EXPORTS_BASE", tmp_path / "exports"):
+        assert cleanup_exports(retention_days=7) == 1
+
+    assert sorted(p.name for p in export_dir.iterdir()) == ["model.keras"]
+
+
+def test_cleanup_skips_symlinks(tmp_path, db_session: Session):
+    """Symlinks inside a job directory are left alone so cleanup never follows them."""
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "keep.txt").write_text("keep")
+
+    job_id = str(uuid4())
+    export_dir = tmp_path / "exports" / job_id
+    export_dir.mkdir(parents=True)
+    (export_dir / "model.keras").write_text("trained")
+    (export_dir / "linked").symlink_to(outside, target_is_directory=True)
+
+    db_session.add(ModelBasic(id=1, model_name="export-cleanup-symlink-model"))
+    db_session.commit()
+    db_session.add(
+        TrainingJob(
+            id=job_id,
+            model_id=1,
+            status=TrainingStatus.COMPLETED,
+            hyperparams={},
+            completed_at=datetime.now(UTC) - timedelta(days=10),
+        )
+    )
+    db_session.commit()
+
+    with patch("app.services.model_export.EXPORTS_BASE", tmp_path / "exports"):
+        cleanup_exports(retention_days=7, session=db_session)
+
+    assert (outside / "keep.txt").exists()
+    assert (export_dir / "model.keras").exists()
+
+
+def test_reclaimable_export_bytes_excludes_trained_models(tmp_path):
+    """Storage accounting only counts cached exports, not the trained models retention keeps."""
+    job_dir = tmp_path / "exports" / str(uuid4())
+    (job_dir / "checkpoints").mkdir(parents=True)
+    (job_dir / "model.keras").write_bytes(b"m" * 5000)
+    (job_dir / "my_model.tflite").write_bytes(b"t" * 300)
+    (job_dir / "checkpoints" / "epoch-1.keras").write_bytes(b"c" * 200)
+
+    with patch("app.services.model_export.EXPORTS_BASE", tmp_path / "exports"):
+        assert reclaimable_export_bytes() == 500
+
+    with patch("app.services.model_export.EXPORTS_BASE", tmp_path / "missing"):
+        assert reclaimable_export_bytes() == 0
 
 
 def test_delete_job_exports(tmp_path):
@@ -995,6 +1125,7 @@ def test_storage_limit_triggers_cleanup(tmp_path, db_session: Session):
         export_dir = tmp_path / "exports" / job_id
         export_dir.mkdir(parents=True)
         (export_dir / "model.keras").write_text("old" * 1000)  # Some content
+        (export_dir / "storage-test-model.tflite").write_text("tflite" * 1000)
 
         job = TrainingJob(
             id=job_id,
@@ -1012,12 +1143,14 @@ def test_storage_limit_triggers_cleanup(tmp_path, db_session: Session):
     with patch("app.services.model_export.EXPORTS_BASE", tmp_path / "exports"):
         count = cleanup_exports(retention_days=1, session=db_session)
 
-        # Should delete all 3 directories (all are > 1 day old)
+        # Should clean all 3 directories (all are > 1 day old)
         assert count == 3
 
         for job_id in old_jobs:
             export_dir = tmp_path / "exports" / job_id
-            assert not export_dir.exists()
+            assert not (export_dir / "storage-test-model.tflite").exists()
+            # Aggressive cleanup still keeps the trained model.
+            assert (export_dir / "model.keras").exists()
 
 
 def test_export_size_in_formats_response(tmp_path, mock_keras_model):

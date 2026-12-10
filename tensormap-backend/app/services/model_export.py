@@ -2,6 +2,11 @@
 
 Exports are generated lazily on first request and cached in exports/{job_id}/.
 Background cleanup task removes exports older than retention_days.
+
+The same directory also holds ``model.keras``, the trained model written when a
+job completes. It is the source every export, analysis and evaluation is built
+from and cannot be regenerated, so retention cleanup never removes it; only
+deleting the model or project does.
 """
 
 import os
@@ -20,6 +25,11 @@ from app.shared.logging_config import get_logger
 logger = get_logger(__name__)
 
 EXPORTS_BASE = Path("./exports")
+
+# Files in exports/{job_id}/ that are training output rather than cached exports.
+# Retention cleanup keeps them; delete_job_exports() still removes them when the
+# model or project is deleted.
+SOURCE_ARTIFACTS = frozenset({"model.keras"})
 
 
 def _sanitize_filename(name: str) -> str:
@@ -57,7 +67,7 @@ def _new_scratch_dir(export_dir: Path) -> Path:
 
     The caller removes the directory in a ``finally`` block. If the process is killed
     mid-export (OOM, SIGKILL) a ``.export-*`` directory is left behind; it is reclaimed
-    when the retention task deletes the whole job directory.
+    by the retention task along with the job's other cached exports.
     """
     return Path(tempfile.mkdtemp(prefix=".export-", dir=export_dir))
 
@@ -430,16 +440,78 @@ def _get_expiry_date(file_path: Path) -> str:
     return expires_at.isoformat()
 
 
-def cleanup_exports(retention_days: int = 7, session: Session = None) -> int:
-    """Deletes export directories for jobs completed > retention_days ago.
+def _reclaimable_entries(export_dir: Path) -> list[Path]:
+    """Return the entries of a job's export directory that retention may delete.
 
-    Returns count of directories deleted.
+    Everything except the source artifacts: cached SavedModel/TFLite/ONNX/Keras
+    exports, resume checkpoints and leftover ``.export-*`` scratch directories.
+    Symlinks are skipped so cleanup never acts on anything outside the directory.
+    """
+    if not export_dir.is_dir() or export_dir.is_symlink():
+        return []
+    return [
+        entry
+        for entry in export_dir.iterdir()
+        if not entry.is_symlink() and not (entry.name in SOURCE_ARTIFACTS and entry.is_file())
+    ]
+
+
+def _entry_size(entry: Path) -> int:
+    if entry.is_file():
+        return entry.stat().st_size
+    return sum(f.stat().st_size for f in entry.rglob("*") if f.is_file() and not f.is_symlink())
+
+
+def reclaimable_export_bytes() -> int:
+    """Total size of the cached exports that retention cleanup is allowed to delete.
+
+    Source artifacts are excluded: they are never reclaimed, so counting them
+    against the storage limit would keep aggressive cleanup running forever.
+    """
+    if not EXPORTS_BASE.is_dir():
+        return 0
+    total = 0
+    for export_dir in EXPORTS_BASE.iterdir():
+        for entry in _reclaimable_entries(export_dir):
+            try:
+                total += _entry_size(entry)
+            except OSError:
+                continue
+    return total
+
+
+def _clean_export_dir(export_dir: Path) -> bool:
+    """Delete a job's cached exports, keeping its source artifacts.
+
+    Removes the directory itself when nothing is left in it. Returns True if
+    anything was deleted.
+    """
+    removed = False
+    for entry in _reclaimable_entries(export_dir):
+        if entry.is_dir():
+            shutil.rmtree(entry)
+        else:
+            entry.unlink()
+        removed = True
+    if export_dir.is_dir() and not export_dir.is_symlink() and not any(export_dir.iterdir()):
+        export_dir.rmdir()
+        removed = True
+    return removed
+
+
+def cleanup_exports(retention_days: int = 7, session: Session = None) -> int:
+    """Delete cached exports for jobs completed more than retention_days ago.
+
+    The trained ``model.keras`` (see ``SOURCE_ARTIFACTS``) is kept, so analysis,
+    evaluation and re-exporting keep working for old jobs.
+
+    Returns the number of job directories cleaned.
     """
     if not EXPORTS_BASE.exists():
         return 0
 
     cutoff = datetime.now(UTC) - timedelta(days=retention_days)
-    deleted_count = 0
+    cleaned_count = 0
 
     # If session provided, query completed jobs
     if session:
@@ -451,30 +523,29 @@ def cleanup_exports(retention_days: int = 7, session: Session = None) -> int:
 
         for job in old_jobs:
             export_dir = EXPORTS_BASE / job.id
-            if export_dir.exists():
-                try:
-                    shutil.rmtree(export_dir)
-                    deleted_count += 1
-                    logger.info(f"Deleted export directory for job {job.id}")
-                except Exception as e:
-                    logger.error(f"Failed to delete export directory for job {job.id}: {e}")
+            try:
+                if _clean_export_dir(export_dir):
+                    cleaned_count += 1
+                    logger.info(f"Cleaned cached exports for job {job.id}")
+            except Exception as e:
+                logger.error(f"Failed to clean export directory for job {job.id}: {e}")
     else:
         # Fallback: iterate all directories and check mtime
         for export_dir in EXPORTS_BASE.iterdir():
-            if not export_dir.is_dir():
+            if not export_dir.is_dir() or export_dir.is_symlink():
                 continue
 
             # Check directory modification time
             mtime = datetime.fromtimestamp(export_dir.stat().st_mtime, UTC)
             if mtime < cutoff:
                 try:
-                    shutil.rmtree(export_dir)
-                    deleted_count += 1
-                    logger.info(f"Deleted export directory {export_dir.name}")
+                    if _clean_export_dir(export_dir):
+                        cleaned_count += 1
+                        logger.info(f"Cleaned cached exports in {export_dir.name}")
                 except Exception as e:
-                    logger.error(f"Failed to delete export directory {export_dir.name}: {e}")
+                    logger.error(f"Failed to clean export directory {export_dir.name}: {e}")
 
-    return deleted_count
+    return cleaned_count
 
 
 def delete_job_exports(job_id: str) -> bool:

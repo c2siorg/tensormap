@@ -96,7 +96,7 @@ async def lifespan(app: FastAPI):
         # Start background cleanup task for old export files
         async def _export_cleanup_loop():
             from app.database import get_session
-            from app.services.model_export import EXPORTS_BASE, cleanup_exports
+            from app.services.model_export import EXPORTS_BASE, cleanup_exports, reclaimable_export_bytes
 
             while True:
                 await asyncio.sleep(3600)  # hourly
@@ -104,24 +104,25 @@ async def lifespan(app: FastAPI):
                     retention_days = int(os.getenv("EXPORT_RETENTION_DAYS", "7"))
                     max_storage_gb = float(os.getenv("MAX_EXPORT_STORAGE_GB", "5.0"))
 
-                    # Check total storage usage
+                    # Check storage used by cached exports. Trained models are never
+                    # deleted by retention, so they do not count towards the limit.
                     if EXPORTS_BASE.exists():
-                        total_bytes = sum(f.stat().st_size for f in EXPORTS_BASE.rglob("*") if f.is_file())
+                        total_bytes = await asyncio.to_thread(reclaimable_export_bytes)
                         total_gb = total_bytes / (1024**3)
-                        logger.debug(f"Export storage usage: {total_gb:.2f} GB / {max_storage_gb} GB")
+                        logger.debug(f"Export cache usage: {total_gb:.2f} GB / {max_storage_gb} GB")
 
                         # If over limit, use aggressive cleanup (1 day retention)
                         if total_gb > max_storage_gb:
                             logger.warning(f"Export storage limit exceeded ({total_gb:.2f} GB > {max_storage_gb} GB)")
                             with get_session() as session:
                                 count = cleanup_exports(1, session)  # aggressive cleanup
-                            logger.info(f"Aggressive cleanup: deleted {count} directories")
+                            logger.info(f"Aggressive cleanup: cleaned {count} export directories")
                         else:
                             # Normal cleanup with configured retention
                             with get_session() as session:
                                 count = cleanup_exports(retention_days, session)
                             if count > 0:
-                                logger.info(f"Export cleanup: deleted {count} directories")
+                                logger.info(f"Export cleanup: cleaned {count} export directories")
                 except Exception as e:
                     logger.error(f"Export cleanup error: {e}")
 

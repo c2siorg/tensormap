@@ -82,6 +82,8 @@
 | GET | /api/v1/model/analysis/{job_id}/predictions | Sample predictions vs ground truth |
 | GET | /api/v1/model/analysis/{job_id}/export | Export analysis results as CSV or JSON |
 
+Analyses are computed on the dataset, target column, split and problem type recorded when the job was trained, not on the model's current training configuration. If the dataset file changed after training (for example through preprocessing), endpoints that would recompute a result return `409 Conflict`; results that are already cached are still returned.
+
 ### Model Export
 | Method | Endpoint | Description |
 |--------|----------|-------------|

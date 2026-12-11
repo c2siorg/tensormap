@@ -11,6 +11,7 @@ import contextlib
 import os
 import re
 import shutil
+import tempfile
 from pathlib import Path
 
 import tensorflow as tf
@@ -26,17 +27,29 @@ _CHECKPOINT_PATTERN = re.compile(r"^epoch-(\d+)\.keras$")
 
 def checkpoint_directory(job_id: str, export_base: Path | None = None) -> Path:
     """Return the directory that holds ``job_id``'s per-epoch checkpoints."""
-    return (export_base if export_base is not None else EXPORTS_BASE) / job_id / CHECKPOINT_DIRECTORY
+    base_dir = (export_base if export_base is not None else EXPORTS_BASE).resolve()
+    if not job_id or job_id in (".", "..") or Path(job_id).name != job_id:
+        raise ValueError(f"Invalid job_id for checkpoint directory: {job_id!r}")
+    job_dir = base_dir / job_id
+    directory = job_dir / CHECKPOINT_DIRECTORY
+    if job_dir.is_symlink() or directory.is_symlink() or directory.resolve().parent != job_dir:
+        raise OSError("Unsafe checkpoint directory")
+    return directory
 
 
 def latest_checkpoint(job_id: str, export_base: Path | None = None) -> tuple[Path, int] | None:
     """Return the newest checkpoint path and its completed-epoch number, if any."""
-    directory = checkpoint_directory(job_id, export_base)
+    try:
+        directory = checkpoint_directory(job_id, export_base)
+    except OSError:
+        return None
     if not directory.is_dir():
         return None
 
     newest: tuple[Path, int] | None = None
     for path in directory.glob("epoch-*.keras"):
+        if path.is_symlink() or not path.is_file():
+            continue
         match = _CHECKPOINT_PATTERN.match(path.name)
         if match is None:
             continue
@@ -68,18 +81,16 @@ class LatestCheckpointCallback(tf.keras.callbacks.Callback):
     def on_epoch_end(self, epoch: int, logs: dict | None = None) -> None:
         """Persist the epoch that just completed, replacing the previous checkpoint."""
         completed_epoch = epoch + 1
-        directory = checkpoint_directory(self.job_id, self.export_base)
-        target = directory / f"epoch-{completed_epoch:04d}.keras"
-        temporary = directory / f".epoch-{completed_epoch:04d}.tmp.keras"
-
         try:
+            directory = checkpoint_directory(self.job_id, self.export_base)
             directory.mkdir(parents=True, exist_ok=True)
-            self.model.save(temporary)
-            os.replace(temporary, target)
+            target = directory / f"epoch-{completed_epoch:04d}.keras"
+            with tempfile.TemporaryDirectory(dir=directory) as staging:
+                temporary = Path(staging) / target.name
+                self.model.save(temporary)
+                os.replace(temporary, target)
         except Exception:  # noqa: BLE001 - checkpointing must never abort training
             logger.exception("Could not save checkpoint for job %s at epoch %d", self.job_id, completed_epoch)
-            with contextlib.suppress(OSError):
-                temporary.unlink()
             return
 
         self.saved_epoch = completed_epoch

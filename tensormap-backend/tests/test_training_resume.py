@@ -9,6 +9,7 @@ import pytest
 from app.callbacks.resume_checkpoint import (
     LatestCheckpointCallback,
     checkpoint_directory,
+    clear_checkpoints,
     latest_checkpoint,
 )
 from app.exceptions import AppException
@@ -367,3 +368,41 @@ def test_resume_continues_a_real_keras_model_from_the_checkpoint(training_sessio
 
     assert recorder.epochs == [2, 3, 4]
     assert latest_checkpoint("job-real", export_base)[1] == 5
+
+
+def test_checkpoint_directory_blocks_traversal(export_base):
+    """checkpoint_directory rejects job_ids that escape export_base."""
+    for bad_id in ("../outside", ".", ""):
+        with pytest.raises(ValueError, match="Invalid job_id"):
+            checkpoint_directory(bad_id, export_base)
+        with pytest.raises(ValueError, match="Invalid job_id"):
+            clear_checkpoints(bad_id, export_base)
+
+
+@pytest.mark.parametrize("linked_job", [True, False])
+def test_linked_checkpoint_paths_are_skipped(export_base, linked_job):
+    original = _write_checkpoint(export_base, "other", 1)
+    job = export_base / "linked"
+    if linked_job:
+        job.symlink_to(original.parent.parent, target_is_directory=True)
+    else:
+        job.mkdir()
+        (job / "checkpoints").symlink_to(original.parent, target_is_directory=True)
+
+    assert latest_checkpoint("linked", export_base) is None
+    callback = LatestCheckpointCallback("linked", export_base)
+    callback.set_model(_FakeModel())
+    callback.on_epoch_end(1)
+    assert callback.saved_epoch is None
+    clear_checkpoints("linked", export_base)
+    assert list(original.parent.iterdir()) == [original]
+    assert original.read_bytes() == b"checkpoint"
+
+
+def test_latest_checkpoint_skips_symlinks(export_base):
+    """latest_checkpoint ignores symlinked checkpoint files."""
+    first = _write_checkpoint(export_base, "job-sym", 1)
+    (first.parent / "epoch-0005.keras").symlink_to(first)
+    result = latest_checkpoint("job-sym", export_base)
+    assert result is not None
+    assert result[1] == 1

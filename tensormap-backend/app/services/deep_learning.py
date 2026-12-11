@@ -778,6 +778,8 @@ def get_available_model_list(
     db: Session, project_id: uuid_pkg.UUID | None = None, offset: int = 0, limit: int = 50
 ) -> tuple:
     """Return a paginated list of saved models with basic info (backward compatible)."""
+    if offset < 0 or not (1 <= limit <= 200):
+        return _resp(400, False, "Invalid pagination parameters: offset must be >= 0 and limit between 1 and 200")
     base_filter = select(ModelBasic).order_by(ModelBasic.created_on.desc())
     if project_id is not None:
         base_filter = base_filter.where(ModelBasic.project_id == project_id)
@@ -875,6 +877,8 @@ def get_training_history_service(
     db: Session, project_id: uuid_pkg.UUID | None = None, offset: int = 0, limit: int = 50
 ) -> tuple:
     """Return a paginated list of models with enriched metadata for training history view."""
+    if offset < 0 or not (1 <= limit <= 200):
+        return _resp(400, False, "Invalid pagination parameters: offset must be >= 0 and limit between 1 and 200")
     base_filter = select(ModelBasic).order_by(ModelBasic.created_on.desc())
     if project_id is not None:
         base_filter = base_filter.where(ModelBasic.project_id == project_id)
@@ -952,7 +956,11 @@ def _validate_model_path(model_name: str) -> str:
     """
     path = os.path.realpath(os.path.join(MODEL_GENERATION_LOCATION, model_name + MODEL_GENERATION_TYPE))
     base_dir = os.path.realpath(MODEL_GENERATION_LOCATION)
-    if not path.startswith(base_dir + os.sep) and path != base_dir:
+    try:
+        contained = os.path.commonpath([base_dir, path]) == base_dir and path != base_dir
+    except ValueError:
+        contained = False
+    if not contained:
         raise ValueError("Invalid model path: escapes model directory")
     return path
 

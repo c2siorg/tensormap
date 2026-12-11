@@ -7,6 +7,7 @@ from pydantic import ValidationError
 from app.ir.analysis import GraphAnalysis, analyze_canvas, analyze_graph
 from app.ir.schema import IRGraph, validate_ir_graph
 from app.layers.registry import LAYER_CATEGORIES, LAYER_REGISTRY, get_layers_by_category
+from app.services.graph_comparison import compare_graph_architectures
 
 router = APIRouter(prefix="/layers", tags=["layers"])
 
@@ -68,6 +69,18 @@ async def analyze_graph_endpoint(body: dict[str, Any]):
     if not isinstance(canvas, dict):
         raise HTTPException(status_code=400, detail="Provide either 'graph_ir' or 'canvas' in the request body.")
     return analyze_canvas(canvas)
+
+
+@router.post("/compare-graphs")
+async def compare_graphs_endpoint(body: dict[str, Any]):
+    """Statically compare two model architectures ('graph_a' and 'graph_b')."""
+    if "graph_a" not in body or "graph_b" not in body:
+        raise HTTPException(status_code=400, detail="Provide both 'graph_a' and 'graph_b' in the request body.")
+    try:
+        comparison = compare_graph_architectures(body["graph_a"], body["graph_b"])
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e)) from e
+    return {"success": True, "message": "Graph comparison completed successfully", "data": comparison}
 
 
 @router.get("/{type_key}")

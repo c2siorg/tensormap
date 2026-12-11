@@ -41,7 +41,11 @@ def _get_file_path(file: DataFile) -> str:
     settings = get_settings()
     upload_folder = os.path.realpath(settings.upload_folder)
     file_path = os.path.realpath(os.path.join(upload_folder, file.disk_name))
-    if not (file_path == upload_folder or file_path.startswith(upload_folder + os.sep)):
+    try:
+        contained = os.path.commonpath([upload_folder, file_path]) == upload_folder and file_path != upload_folder
+    except ValueError:
+        contained = False
+    if not contained:
         raise ValueError(f"Path traversal detected: {file.disk_name} resolves outside upload directory")
     return file_path
 
@@ -109,6 +113,8 @@ def add_target_service(db: Session, file_id: uuid_pkg.UUID, target: str) -> tupl
 
 def get_all_targets_service(db: Session, offset: int = 0, limit: int = 50) -> tuple:
     """Return all target field assignments with pagination."""
+    if offset < 0 or not (1 <= limit <= 200):
+        return _resp(400, False, "Invalid pagination parameters: offset must be >= 0 and limit between 1 and 200")
     total = db.exec(select(func.count()).select_from(DataProcess)).one()
 
     stmt = (

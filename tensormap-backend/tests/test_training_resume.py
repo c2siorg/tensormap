@@ -367,3 +367,28 @@ def test_resume_continues_a_real_keras_model_from_the_checkpoint(training_sessio
 
     assert recorder.epochs == [2, 3, 4]
     assert latest_checkpoint("job-real", export_base)[1] == 5
+
+
+def test_checkpoint_directory_blocks_traversal(export_base):
+    """checkpoint_directory rejects job_ids that escape export_base."""
+    from app.callbacks.resume_checkpoint import checkpoint_directory, clear_checkpoints
+
+    for bad_id in ("../outside", ".", ""):
+        with pytest.raises(ValueError, match="Invalid job_id"):
+            checkpoint_directory(bad_id, export_base)
+        with pytest.raises(ValueError, match="Invalid job_id"):
+            clear_checkpoints(bad_id, export_base)
+
+
+def test_latest_checkpoint_skips_symlinks(export_base, monkeypatch):
+    """latest_checkpoint ignores symlinked checkpoint files."""
+    from pathlib import Path
+
+    _write_checkpoint(export_base, "job-sym", 1)
+    _write_checkpoint(export_base, "job-sym", 5)
+
+    orig_is_symlink = Path.is_symlink
+    monkeypatch.setattr(Path, "is_symlink", lambda self: self.name == "epoch-0005.keras" or orig_is_symlink(self))
+    result = latest_checkpoint("job-sym", export_base)
+    assert result is not None
+    assert result[1] == 1

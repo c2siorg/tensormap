@@ -26,17 +26,23 @@ _CHECKPOINT_PATTERN = re.compile(r"^epoch-(\d+)\.keras$")
 
 def checkpoint_directory(job_id: str, export_base: Path | None = None) -> Path:
     """Return the directory that holds ``job_id``'s per-epoch checkpoints."""
-    return (export_base if export_base is not None else EXPORTS_BASE) / job_id / CHECKPOINT_DIRECTORY
+    base_dir = (export_base if export_base is not None else EXPORTS_BASE).resolve()
+    job_dir = (base_dir / job_id).resolve()
+    if job_dir == base_dir or base_dir not in job_dir.parents:
+        raise ValueError(f"Invalid job_id for checkpoint directory: {job_id!r}")
+    return job_dir / CHECKPOINT_DIRECTORY
 
 
 def latest_checkpoint(job_id: str, export_base: Path | None = None) -> tuple[Path, int] | None:
     """Return the newest checkpoint path and its completed-epoch number, if any."""
     directory = checkpoint_directory(job_id, export_base)
-    if not directory.is_dir():
+    if not directory.is_dir() or directory.is_symlink():
         return None
 
     newest: tuple[Path, int] | None = None
     for path in directory.glob("epoch-*.keras"):
+        if path.is_symlink() or not path.is_file():
+            continue
         match = _CHECKPOINT_PATTERN.match(path.name)
         if match is None:
             continue
@@ -48,8 +54,11 @@ def latest_checkpoint(job_id: str, export_base: Path | None = None) -> tuple[Pat
 
 def clear_checkpoints(job_id: str, export_base: Path | None = None) -> None:
     """Remove every checkpoint for ``job_id``. Safe when none exist."""
+    directory = checkpoint_directory(job_id, export_base)
+    if directory.is_symlink():
+        return
     with contextlib.suppress(OSError):
-        shutil.rmtree(checkpoint_directory(job_id, export_base))
+        shutil.rmtree(directory)
 
 
 class LatestCheckpointCallback(tf.keras.callbacks.Callback):

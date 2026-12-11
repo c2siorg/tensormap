@@ -139,8 +139,9 @@ def analyze_dataset_quality(
                 percentage=round(percentage, 2),
             )
 
-        if pd.api.types.is_numeric_dtype(values):
-            inf_count = int(np.isinf(values).sum())
+        if pd.api.types.is_numeric_dtype(values) and not pd.api.types.is_bool_dtype(values):
+            numeric_arr = pd.to_numeric(values, errors="coerce").to_numpy(dtype=np.float64)
+            inf_count = int(np.isinf(numeric_arr).sum())
             if inf_count:
                 infinite_total += inf_count
                 percentage = (inf_count / rows * 100) if rows else 0.0
@@ -178,8 +179,16 @@ def analyze_dataset_quality(
                 distinct_count=distinct_count,
             )
 
-    numeric_cols = frame.select_dtypes(include=[np.number]).columns
-    inf_mask = np.isinf(frame[numeric_cols]).any(axis=1) if len(numeric_cols) > 0 else False
+    numeric_cols = [
+        c for c in frame.columns if pd.api.types.is_numeric_dtype(frame[c]) and not pd.api.types.is_bool_dtype(frame[c])
+    ]
+    if numeric_cols:
+        inf_arrays = [
+            np.isinf(pd.to_numeric(frame[c], errors="coerce").to_numpy(dtype=np.float64)) for c in numeric_cols
+        ]
+        inf_mask = np.logical_or.reduce(inf_arrays)
+    else:
+        inf_mask = False
     usable_mask = (~frame.isna().any(axis=1)) & (~inf_mask) if columns else None
     usable_rows = int(usable_mask.sum()) if usable_mask is not None else 0
     if rows and usable_rows == 0:
@@ -189,18 +198,28 @@ def analyze_dataset_quality(
             "Training removes rows with missing values, leaving no usable rows. Resolve missing data before training.",
             blocking=True,
         )
-    if training_split is not None and 0 < training_split < 100 and usable_rows:
-        training_rows = int(usable_rows * training_split / 100)
-        evaluation_rows = usable_rows - training_rows
-        if training_rows == 0 or evaluation_rows == 0:
+    if training_split is not None:
+        if not np.isfinite(training_split) or not (0 < training_split < 100):
             add_issue(
-                "empty_training_split",
+                "invalid_training_split",
                 "error",
-                "The selected train/test split leaves no rows in one partition. Add usable rows or adjust the split.",
+                "training_split must be a finite number strictly between 0 and 100.",
                 blocking=True,
-                training_rows=training_rows,
-                evaluation_rows=evaluation_rows,
+                training_split=None if not np.isfinite(training_split) else training_split,
             )
+        elif usable_rows:
+            training_rows = int(usable_rows * training_split / 100)
+            evaluation_rows = usable_rows - training_rows
+            if training_rows == 0 or evaluation_rows == 0:
+                add_issue(
+                    "empty_training_split",
+                    "error",
+                    "The selected train/test split leaves no rows in one partition. "
+                    "Add usable rows or adjust the split.",
+                    blocking=True,
+                    training_rows=training_rows,
+                    evaluation_rows=evaluation_rows,
+                )
 
     target_required = problem_type_id != int(ProblemType.IMAGE_CLASSIFICATION)
     selected_target = target_field if isinstance(target_field, str) else ""

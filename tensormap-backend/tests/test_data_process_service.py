@@ -879,3 +879,22 @@ class TestPreprocessData:
 
         assert status == 422
         assert body["success"] is False
+
+
+class TestDataProcessPathAndPaginationGuards:
+    def test_get_file_path_rejects_upload_root_and_traversal(self, tmp_path):
+        from app.services.data_process import _get_file_path
+
+        with patch("app.services.data_process.get_settings") as mock_settings:
+            mock_settings.return_value.upload_folder = str(tmp_path)
+            for bad_name in ("", ".", "../escape.csv"):
+                f = MagicMock()
+                f.disk_name = bad_name
+                with pytest.raises(ValueError, match="Path traversal detected"):
+                    _get_file_path(f)
+
+    def test_get_all_targets_rejects_invalid_pagination(self, mock_db):
+        for offset, limit in [(-1, 10), (0, 0), (0, 201)]:
+            body, status = get_all_targets_service(mock_db, offset=offset, limit=limit)
+            assert status == 400
+            assert body["success"] is False

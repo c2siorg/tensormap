@@ -301,3 +301,13 @@ def test_start_training_with_hyperparameter_overrides_stored_in_job(client, db_s
         "epochs": 25,
         "batch_size": 64,
     }
+
+
+def test_parse_max_concurrent_jobs_handles_invalid_and_non_positive():
+    from app.services.training_service import _parse_max_concurrent_jobs
+
+    assert _parse_max_concurrent_jobs(None) == 3
+    assert _parse_max_concurrent_jobs("5") == 5
+    assert _parse_max_concurrent_jobs("0") == 1
+    assert _parse_max_concurrent_jobs("-2") == 1
+    assert _parse_max_concurrent_jobs("invalid") == 3

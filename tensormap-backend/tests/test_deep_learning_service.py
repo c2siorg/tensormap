@@ -280,3 +280,27 @@ class TestGetTrainingHistoryService:
         assert body["success"] is True
         assert len(body["data"]) == 1
         assert body["data"][0]["batch_size"] == 64
+
+    def test_pagination_bounds_rejected(self, mock_db):
+        from app.services.deep_learning import get_available_model_list, get_training_history_service
+
+        for offset, limit in [(-1, 10), (0, 0), (0, 201)]:
+            b1, s1 = get_available_model_list(mock_db, offset=offset, limit=limit)
+            assert s1 == 400 and b1["success"] is False
+            b2, s2 = get_training_history_service(mock_db, offset=offset, limit=limit)
+            assert s2 == 400 and b2["success"] is False
+
+    def test_validate_model_path_blocks_traversal_and_root(self, tmp_path):
+        from app.services.deep_learning import _validate_model_path
+
+        with (
+            patch("app.services.deep_learning.MODEL_GENERATION_LOCATION", str(tmp_path)),
+            patch("app.services.deep_learning.MODEL_GENERATION_TYPE", ""),
+            pytest.raises(ValueError, match="Invalid model path"),
+        ):
+            _validate_model_path(".")
+        with (
+            patch("app.services.deep_learning.MODEL_GENERATION_LOCATION", str(tmp_path)),
+            pytest.raises(ValueError, match="Invalid model path"),
+        ):
+            _validate_model_path("../escape")

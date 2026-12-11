@@ -269,18 +269,19 @@ class EvaluationService:
                 "No valid rows remaining in evaluation dataset after removing missing values.",
             )
 
-        # Vectorize features
+        # Vectorize features and filter NaN / Inf rows
         try:
             X_numeric = clean_df[feature_names].apply(pd.to_numeric, errors="coerce")
-            if X_numeric.isna().any().any():
-                clean_df = clean_df.loc[~X_numeric.isna().any(axis=1)]
-                X_numeric = X_numeric.dropna()
+            finite_mask = np.isfinite(X_numeric.to_numpy(dtype=np.float64)).all(axis=1)
+            if not np.all(finite_mask):
+                clean_df = clean_df.loc[finite_mask]
+                X_numeric = X_numeric.loc[finite_mask]
             X_mat = X_numeric.values.astype(np.float32)
         except Exception as err:
             raise AppException(400, f"Failed to convert feature matrix to numeric values: {err}") from err
 
         if len(X_mat) == 0:
-            raise AppException(400, "Evaluation dataset contains no valid numeric rows for features.")
+            raise AppException(400, "Evaluation dataset contains no valid finite numeric rows for features.")
 
         keras_model = self._load_model(job_id)
         raw_preds = keras_model.predict(X_mat, batch_size=batch_size, verbose=0)
@@ -299,23 +300,22 @@ class EvaluationService:
                 unique_targets = sorted(clean_df[effective_target].unique())
                 class_names = [str(u) for u in unique_targets]
 
-            # Encode actual classes
+            # Encode actual classes; map unseen numeric labels to -1 instead of
+            # falling back to raw integers for the entire array.
             if not pd.api.types.is_numeric_dtype(clean_df[effective_target]):
                 cat_targets = pd.Categorical(clean_df[effective_target], categories=class_names)
                 y_true_classes = cat_targets.codes
             else:
-                try:
-                    y_true_classes = np.array(
-                        [
-                            class_names.index(str(int(v)))
-                            if isinstance(v, (int, float)) and float(v).is_integer()
-                            else class_names.index(str(v))
-                            for v in raw_targets
-                        ]
+                class_to_idx = {name: idx for idx, name in enumerate(class_names)}
+                mapped_classes = []
+                for v in raw_targets:
+                    key = (
+                        str(int(v))
+                        if isinstance(v, (int, float, np.integer, np.floating)) and float(v).is_integer()
+                        else str(v)
                     )
-                except ValueError:
-                    # Fallback to direct numeric conversion
-                    y_true_classes = _resolve_ground_truth_classes(raw_targets)
+                    mapped_classes.append(class_to_idx.get(key, -1))
+                y_true_classes = np.array(mapped_classes, dtype=int)
 
             # Drop any invalid target rows (-1 from unknown category)
             valid_mask = y_true_classes >= 0
@@ -341,7 +341,7 @@ class EvaluationService:
             loss_val: float | None = None
             try:
                 if len(class_names) == pred_probs.shape[1] and len(np.unique(y_true_classes)) > 1:
-                    loss_val = float(round(log_loss(y_true_classes, pred_probs), 4))
+                    loss_val = float(round(log_loss(y_true_classes, pred_probs, labels=np.arange(len(class_names))), 4))
             except Exception:
                 loss_val = None
 
@@ -403,6 +403,14 @@ class EvaluationService:
                     400,
                     f"Target column '{effective_target}' contains non-numeric values for regression model: {err}",
                 ) from err
+
+            finite_target_mask = np.isfinite(y_true) & np.isfinite(y_pred)
+            if not np.all(finite_target_mask):
+                y_true = y_true[finite_target_mask]
+                y_pred = y_pred[finite_target_mask]
+                clean_df = clean_df.loc[finite_target_mask]
+            if len(y_true) == 0:
+                raise AppException(400, "Evaluation dataset contains no finite numeric target/prediction rows.")
 
             mse = float(mean_squared_error(y_true, y_pred))
             rmse = float(np.sqrt(mse))
@@ -495,13 +503,14 @@ class EvaluationService:
                 f"Prediction dataset is missing required feature columns: {', '.join(sorted(missing_features))}",
             )
 
-        # Drop rows with NaNs in required feature columns to match evaluation preprocessing
+        # Drop rows with NaN or Inf in required feature columns to match evaluation preprocessing
         clean_df = df.dropna(subset=feature_names).copy()
         try:
             X_numeric = clean_df[feature_names].apply(pd.to_numeric, errors="coerce")
-            if X_numeric.isna().any().any():
-                clean_df = clean_df.loc[~X_numeric.isna().any(axis=1)]
-                X_numeric = X_numeric.dropna()
+            finite_mask = np.isfinite(X_numeric.to_numpy(dtype=np.float64)).all(axis=1)
+            if not np.all(finite_mask):
+                clean_df = clean_df.loc[finite_mask]
+                X_numeric = X_numeric.loc[finite_mask]
             X_mat = X_numeric.values.astype(np.float32)
         except Exception as err:
             raise AppException(400, f"Failed to convert feature matrix to numeric values: {err}") from err

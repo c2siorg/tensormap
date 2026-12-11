@@ -22,10 +22,22 @@ from app.shared.logging_config import get_logger
 
 logger = get_logger(__name__)
 
+
+def _parse_max_concurrent_jobs(raw: str | None, default: int = 3) -> int:
+    """Safely parse MAX_CONCURRENT_TRAINING_JOBS with fallback and >= 1 clamping."""
+    if raw is None:
+        return default
+    try:
+        return max(1, int(raw))
+    except (TypeError, ValueError):
+        logger.warning("Invalid MAX_CONCURRENT_TRAINING_JOBS=%r; falling back to %d", raw, default)
+        return default
+
+
 # Maximum number of jobs allowed to run concurrently. Counted across PENDING and
 # RUNNING so a burst of quick requests can't all slip past before any flips to
 # RUNNING (the spec's RUNNING-only check has that race).
-MAX_CONCURRENT_TRAINING_JOBS = int(os.getenv("MAX_CONCURRENT_TRAINING_JOBS", "3"))
+MAX_CONCURRENT_TRAINING_JOBS = _parse_max_concurrent_jobs(os.getenv("MAX_CONCURRENT_TRAINING_JOBS"))
 
 # Strong references to in-flight background tasks. Without this, asyncio may
 # garbage-collect a fire-and-forget task mid-run (see asyncio.create_task docs).

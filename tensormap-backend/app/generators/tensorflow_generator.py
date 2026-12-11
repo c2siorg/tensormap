@@ -227,20 +227,20 @@ class TensorFlowGenerator:
 
         spec = LAYER_REGISTRY[layer_type]
 
-        # Convert IRNode params to Keras constructor kwargs
-        build_args = ir_to_keras_build_args(node)
-
         # Resolve Keras class from string path (e.g., "tf.keras.layers.Dense")
         keras_class = self._resolve_keras_class(spec.keras_class)
 
-        # Special handling for activation="none" (use "linear" in Keras)
-        if "activation" in build_args and build_args["activation"] == "none":
-            build_args["activation"] = "linear"
-
-        # Add name parameter for debugging/visualization
-        build_args["name"] = node.id
-
         try:
+            # Convert IRNode params to Keras constructor kwargs
+            build_args = ir_to_keras_build_args(node)
+
+            # Special handling for activation="none" (use "linear" in Keras)
+            if "activation" in build_args and build_args["activation"] == "none":
+                build_args["activation"] = "linear"
+
+            # Add name parameter for debugging/visualization
+            build_args["name"] = node.id
+
             return keras_class(**build_args)
         except Exception as e:
             raise TensorFlowGeneratorError(f"Failed to build layer {layer_type} for node {node.id}: {e}") from e

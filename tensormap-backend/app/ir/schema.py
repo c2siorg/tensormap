@@ -395,6 +395,37 @@ class IRValidationError(ValueError):
         }
 
 
+def parse_reshape_target_shape(value: str) -> tuple[int, ...]:
+    """Parse a reshape target such as ``7,7,64`` or ``(7, 7, 64)`` strictly."""
+    raw = value.strip()
+    if not raw:
+        raise ValueError("Reshape node requires a target_shape")
+
+    closing_for = {"(": ")", "[": "]"}
+    if raw[0] in closing_for:
+        if raw[-1] != closing_for[raw[0]]:
+            raise ValueError(f"Reshape node target_shape {value!r} has mismatched delimiters")
+        raw = raw[1:-1].strip()
+    elif raw[-1] in {")", "]"}:
+        raise ValueError(f"Reshape node target_shape {value!r} has mismatched delimiters")
+
+    parts = raw.split(",")
+    # Accept the trailing comma used by one-dimensional Python tuples.
+    if len(parts) > 1 and not parts[-1].strip():
+        parts.pop()
+    if not raw or any(not part.strip() for part in parts):
+        raise ValueError(f"Reshape node target_shape {value!r} must be comma-separated integers")
+
+    try:
+        dims = tuple(int(part.strip()) for part in parts)
+    except ValueError:
+        raise ValueError(f"Reshape node target_shape {value!r} must be comma-separated integers") from None
+
+    if any(dim == 0 or dim < -1 for dim in dims) or dims.count(-1) > 1:
+        raise ValueError(f"Reshape node target_shape {value!r} must use positive sizes (with at most one -1)")
+    return dims
+
+
 def validate_ir_graph(graph: IRGraph) -> list[IRValidationError]:
     """
     Validate the IR graph structure and constraints.
@@ -442,12 +473,23 @@ def validate_ir_graph(graph: IRGraph) -> list[IRValidationError]:
                 )
             )
 
-    # Build adjacency list for graph traversal
+    # Build adjacency list for graph traversal and reject duplicate edges
     incoming_edges: dict[str, list[str]] = {node.id: [] for node in graph.nodes}
     outgoing_edges: dict[str, list[str]] = {node.id: [] for node in graph.nodes}
+    seen_edges: set[tuple[str, str]] = set()
 
     for edge in graph.edges:
         if edge.source_id in node_ids and edge.target_id in node_ids:
+            pair = (edge.source_id, edge.target_id)
+            if pair in seen_edges:
+                errors.append(
+                    IRValidationError(
+                        message=f"Duplicate edge from {edge.source_id} to {edge.target_id}",
+                        node_id=edge.target_id,
+                    )
+                )
+                continue
+            seen_edges.add(pair)
             incoming_edges[edge.target_id].append(edge.source_id)
             outgoing_edges[edge.source_id].append(edge.target_id)
 
@@ -491,7 +533,9 @@ def validate_ir_graph(graph: IRGraph) -> list[IRValidationError]:
     for node in graph.nodes:
         if node.node_params.layer_type == "reshape":
             shape = getattr(node.node_params, "target_shape", None)
-            if not shape:
-                errors.append(IRValidationError(message="Reshape node requires a target_shape", node_id=node.id))
+            try:
+                parse_reshape_target_shape(shape)
+            except ValueError as exc:
+                errors.append(IRValidationError(message=str(exc), node_id=node.id))
 
     return errors

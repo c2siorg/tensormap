@@ -24,6 +24,7 @@ from app.ir.schema import (
     NodeParams,
     ReshapeParams,
     SimpleRNNParams,
+    parse_reshape_target_shape,
 )
 
 
@@ -155,9 +156,9 @@ def reactflow_to_ir(canvas_json: dict) -> IRGraph:
     for e in rf_edges:
         in_edges_map[e.get("target")].append(e)
 
-    for n in canvas_json.get("nodes", []):
-        ndata = n.get("data", {})
-        nparams = ndata.get("params", {})
+    for n in canvas_json.get("nodes") or []:
+        ndata = n.get("data") or {}
+        nparams = ndata.get("params") or {}
         ntype = resolve_layer_type(n)
 
         try:
@@ -166,7 +167,7 @@ def reactflow_to_ir(canvas_json: dict) -> IRGraph:
             # Re-raise with node context for better error messages
             raise TranslationError(f"Node {n.get('id')}: {e}", field_name=e.field_name) from e
 
-        pos = n.get("position", {"x": 0, "y": 0})
+        pos = n.get("position") or {"x": 0, "y": 0}
 
         # Determine input node ids
         in_nodes = [e.get("source") for e in in_edges_map.get(n.get("id"), [])]
@@ -174,7 +175,7 @@ def reactflow_to_ir(canvas_json: dict) -> IRGraph:
         ir_n = IRNode(
             id=n.get("id"),
             node_params=typed_params,
-            name=ndata.get("name", ntype),
+            name=ndata.get("name") or ntype,
             position=pos,
             input_node_ids=in_nodes,
         )
@@ -207,9 +208,7 @@ def ir_to_keras_build_args(node: IRNode) -> dict:
 
     # Special handling for Reshape layer: convert target_shape string to tuple
     if node.node_params.layer_type == "reshape" and "target_shape" in params:
-        # Convert "7,7,64" or "(7, 7, 64)" → (7, 7, 64)
-        shape_str = str(params["target_shape"]).strip().strip("()[] ")
-        params["target_shape"] = tuple(int(x.strip()) for x in shape_str.split(",") if x.strip())
+        params["target_shape"] = parse_reshape_target_shape(str(params["target_shape"]))
 
     if node.node_params.layer_type == "dropout" and "rate" in params:
         # test_ir_build_args_dropout expects {"rate": 0.5}

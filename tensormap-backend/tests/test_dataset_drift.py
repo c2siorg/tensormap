@@ -339,3 +339,48 @@ def test_drift_categorical_unseen_requires_significance(tmp_path):
     # Despite unseen 'C', because pvalue is 0.80 (not significant), drift should NOT be detected
     assert cat_feature["drift_detected"] is False
     assert cat_feature["drift_severity"] == "none"
+def test_drift_empty_target_csv_rejected(tmp_path):
+    body, status = _run_drift(tmp_path, "")
+
+    assert status == 400
+    assert "Could not read target CSV file" in body["message"]
+
+
+def test_drift_empty_baseline_csv_rejected(tmp_path):
+    target_content = "value\n" + "\n".join(str(i) for i in range(20))
+
+    body, status = _run_drift(
+        tmp_path,
+        target_content=target_content,
+        baseline_content="",
+    )
+
+    assert status == 400
+    assert "Could not read baseline CSV file" in body["message"]
+
+
+def test_drift_invalid_alpha_rejected(tmp_path):
+    csv_content = "value\n" + "\n".join(str(i) for i in range(20))
+
+    for alpha in (0, 1, -0.1, 1.1):
+        body, status = _run_drift(
+            tmp_path,
+            target_content=csv_content,
+            alpha=alpha,
+        )
+
+        assert status == 400
+        assert "alpha must be between 0 and 1" in body["message"]
+
+
+def test_drift_invalid_split_strategy_rejected(tmp_path):
+    csv_content = "value\n" + "\n".join(str(i) for i in range(20))
+
+    body, status = _run_drift(
+        tmp_path,
+        target_content=csv_content,
+        split_strategy="invalid",
+    )
+
+    assert status == 400
+    assert "split_strategy must be either" in body["message"]

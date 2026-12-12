@@ -26,6 +26,7 @@
 | POST | /api/v1/data/process/preprocess/{file_id} | Apply transformations |
 | POST | /api/v1/data/process/revert/{file_id} | Revert dataset to pre-processed state |
 | GET | /api/v1/data/process/backup/{file_id} | Check preprocessing backup status |
+| GET | /api/v1/data/process/drift/{file_id} | Dataset drift and covariate shift report |
 
 ### Project
 | Method | Endpoint | Description |

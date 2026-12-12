@@ -151,6 +151,15 @@ def compute_dataset_drift(
     If baseline_file_id is provided, compares two separate uploaded dataset files.
     Otherwise, splits the dataset by `training_split` ratio to compare train vs test split.
     """
+        if not (0 < alpha < 1):
+        return _response(400, False, "alpha must be between 0 and 1.")
+
+    if split_strategy not in {"sequential", "random"}:
+        return _response(
+            400,
+            False,
+            "split_strategy must be either 'sequential' or 'random'.",
+        )
     file = db.exec(select(DataFile).where(DataFile.id == file_id)).first()
     if file is None:
         return _response(404, False, "Dataset file was not found")
@@ -172,7 +181,14 @@ def compute_dataset_drift(
 
     try:
         frame_target = pd.read_csv(target_path)
-    except (pd.errors.ParserError, OSError, UnicodeDecodeError, MemoryError, ValueError):
+    except (
+        pd.errors.EmptyDataError,
+        pd.errors.ParserError,
+        OSError,
+        UnicodeDecodeError,
+        MemoryError,
+        ValueError,
+    ):
         logger.exception("Could not read uploaded CSV for file_id=%s", file_id)
         return _response(400, False, "Could not read target CSV file.")
 
@@ -199,7 +215,14 @@ def compute_dataset_drift(
 
         try:
             frame_baseline = pd.read_csv(baseline_path)
-        except (pd.errors.ParserError, OSError, UnicodeDecodeError, MemoryError, ValueError):
+        except (
+            pd.errors.EmptyDataError,
+            pd.errors.ParserError,
+            OSError,
+            UnicodeDecodeError,
+            MemoryError,
+            ValueError,
+        ):
             logger.exception("Could not read baseline CSV for file_id=%s", baseline_file_id)
             return _response(400, False, "Could not read baseline CSV file.")
 

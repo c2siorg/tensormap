@@ -21,7 +21,7 @@ A web application for visually creating machine learning algorithms via drag-and
 ## Prerequisites
 
 - [Node.js](https://nodejs.org/) >= 22.12.0
-- Python 3.12+
+- Python 3.12 (required by TensorFlow 2.16)
 - PostgreSQL
 - [Docker](https://docs.docker.com/get-docker/) (optional, for containerized setup)
 
@@ -53,7 +53,7 @@ Uploaded datasets are written to `tensormap-backend/data/` on the host, and data
 ```bash
 cd tensormap-backend
 cp .env.example .env          # Configure DB credentials
-uv sync --extra dev           # --extra dev adds pytest and ruff
+uv sync --python 3.12 --extra dev  # --extra dev adds pytest and ruff
 uv run uvicorn app.main:socket_app --reload --port 4300
 ```
 

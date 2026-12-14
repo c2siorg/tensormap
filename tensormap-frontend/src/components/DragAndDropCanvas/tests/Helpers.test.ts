@@ -10,6 +10,7 @@ import {
   generateModelJSON,
   getConnectionError,
   validateShapeParam,
+  validateParamValue,
 } from "../Helpers";
 import * as registryHook from "../../../hooks/useLayerRegistry";
 import type { LayerRegistryResponse, LayerSpec } from "../../../types/registry";
@@ -571,6 +572,24 @@ describe("Helpers", () => {
           "Model name can only contain letters, numbers, hyphens, and underscores",
         );
       }
+    });
+  });
+
+  describe("validateParamValue", () => {
+    it("rejects booleans, whitespace strings, and non-finite numbers for numeric params", () => {
+      const intSpec = { name: "units", type: "int" as const, required: false, default: 32, min: 0 };
+      const floatSpec = {
+        name: "rate",
+        type: "float" as const,
+        required: false,
+        default: 0.5,
+        min: 0,
+      };
+      expect(validateParamValue("units", true, intSpec)).toBe("units must be an integer");
+      expect(validateParamValue("units", "   ", intSpec)).toBe("units must be an integer");
+      expect(validateParamValue("rate", false, floatSpec)).toBe("rate must be a number");
+      expect(validateParamValue("rate", "   ", floatSpec)).toBe("rate must be a number");
+      expect(validateParamValue("rate", Infinity, floatSpec)).toBe("rate must be a number");
     });
   });
 

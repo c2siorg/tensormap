@@ -69,6 +69,12 @@ async def start_training(request: TrainingStartRequest, db: Session = Depends(ge
             "Training configuration not set. Please configure training parameters first.",
         )
 
+    from app.shared.enums import validate_metric_for_problem_type
+
+    metric_err = validate_metric_for_problem_type(model.metric, model.model_type)
+    if metric_err is not None:
+        raise AppException(400, metric_err)
+
     # Reject early if we're already at the concurrency limit (raises 429).
     check_concurrency_limit(db)
 

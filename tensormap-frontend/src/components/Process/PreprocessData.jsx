@@ -1,7 +1,9 @@
-import { useState, useEffect } from "react";
+import { useState, useEffect, useMemo } from "react";
 import PropTypes from "prop-types";
+import { useRecoilValue } from "recoil";
 import { Button } from "@/components/ui/button";
-import { getCovMatrix, transformData } from "../../services/FileServices";
+import { transformData } from "../../services/FileServices";
+import { projectFiles } from "../../shared/atoms";
 import TransformationCreator from "./TransformationCreator";
 import TransformationList from "./TransformationList";
 import FeedbackDialog from "../shared/FeedbackDialog";
@@ -10,40 +12,36 @@ import logger from "../../shared/logger";
 /**
  * CSV data preprocessing panel.
  *
- * Loads column names and lets users build a list of per-column
- * transformations, then submits them to the backend.
+ * Reads column names from the cached project files list and lets users build
+ * a list of per-column transformations, then submits them to the backend.
  *
- * @param {{ fileId: string, updateFileList: () => void }} props
+ * @param {{ fileId?: string, updateFileList: () => void }} props
  */
 function PreprocessData({ fileId, updateFileList }) {
-  const [data, setData] = useState(null);
+  const files = useRecoilValue(projectFiles);
   const [transformations, setTransformations] = useState([]);
   const [disableButton, setDisableButton] = useState(true);
   const [modalOpen, setModalOpen] = useState(false);
   const [modalOpenDuplicateFeature, setModalOpenDuplicateFeature] = useState(false);
   const [datasetCreatedSuccesfully, setDatasetCreatedSuccesfully] = useState(true);
   const [message, setMessage] = useState("");
-  const [fetchError, setFetchError] = useState(null);
+
+  const selectedFile = useMemo(() => {
+    if (!fileId) {
+      return null;
+    }
+    return files.find((f) => String(f.file_id) === String(fileId)) ?? null;
+  }, [files, fileId]);
+
+  const features = useMemo(
+    () => (Array.isArray(selectedFile?.fields) ? selectedFile.fields : []),
+    [selectedFile],
+  );
+
+  const hasColumnError = Boolean(selectedFile?.error && features.length === 0);
 
   useEffect(() => {
     setTransformations([]);
-    if (!fileId) {
-      setData(null);
-      setFetchError(null);
-      return;
-    }
-    const fetchData = async () => {
-      try {
-        setFetchError(null);
-        const response = await getCovMatrix(fileId);
-        setData(Object.keys(response.data_types));
-      } catch (e) {
-        logger.error(e);
-        setFetchError(e.message);
-        setData(null);
-      }
-    };
-    fetchData();
   }, [fileId]);
 
   useEffect(() => {
@@ -95,8 +93,12 @@ function PreprocessData({ fileId, updateFileList }) {
         success={datasetCreatedSuccesfully}
         message={message}
       />
-      {fetchError && <div className="mb-4 text-sm text-destructive">{fetchError}</div>}
-      <TransformationCreator features={data ? data : []} onAdd={handleAddTransformation} />
+      {hasColumnError && (
+        <div className="mb-4 text-sm text-destructive">
+          Unable to load columns for this dataset.
+        </div>
+      )}
+      <TransformationCreator features={features} onAdd={handleAddTransformation} />
       {transformations.length > 0 && (
         <TransformationList
           transformations={transformations}

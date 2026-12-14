@@ -324,6 +324,15 @@ export function canSaveModel(
     return { valid: false, errors };
   }
 
+  if (!/^[A-Za-z0-9_-]+$/.test(modelName.trim())) {
+    errors.push({
+      nodeId: "model",
+      field: "name",
+      message: "Model name can only contain letters, numbers, hyphens, and underscores",
+    });
+    return { valid: false, errors };
+  }
+
   // Check nodes exist
   if (!modelData.nodes || modelData.nodes.length === 0) {
     errors.push({

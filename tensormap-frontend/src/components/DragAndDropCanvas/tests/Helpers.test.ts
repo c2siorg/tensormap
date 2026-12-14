@@ -561,6 +561,17 @@ describe("Helpers", () => {
       expect(validateShapeParam("shape", null)).toBe(expected);
       expect(validateShapeParam("shape", undefined)).toBe(expected);
     });
+
+    it("rejects model names with invalid characters", () => {
+      for (const badName of ["my model", "my/model", "model@1"]) {
+        const res = canSaveModel(badName, { nodes: [], edges: [] }, mockRegistryData);
+        expect(res.valid).toBe(false);
+        expect(res.errors[0].field).toBe("name");
+        expect(res.errors[0].message).toBe(
+          "Model name can only contain letters, numbers, hyphens, and underscores",
+        );
+      }
+    });
   });
 
   describe("generateModelJSON", () => {

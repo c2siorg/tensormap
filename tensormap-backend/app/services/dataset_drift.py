@@ -96,10 +96,10 @@ def _compute_numeric_psi(
 
 def _compute_categorical_psi(base_series: pd.Series, target_series: pd.Series) -> tuple[float, list[dict], list[str]]:
     """Compute Categorical PSI and category frequency comparisons."""
-    base_counts = base_series.value_counts()
-    target_counts = target_series.value_counts()
+    base_counts = base_series.astype(str).value_counts()
+    target_counts = target_series.astype(str).value_counts()
 
-    all_categories = sorted(list(set(base_counts.index).union(set(target_counts.index))))
+    all_categories = sorted(set(base_counts.index).union(set(target_counts.index)))
     n_base = float(len(base_series))
     n_target = float(len(target_series))
 

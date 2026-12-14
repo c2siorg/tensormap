@@ -9,12 +9,13 @@ A web application for visually creating machine learning algorithms via drag-and
 
 - Drag-and-drop neural network design using ReactFlow
 - Reverse engineer visual models to TensorFlow Python code
-- Real-time model training with live progress via WebSocket
+- Live training progress over WebSocket, with optional early stopping and learning rate reduction when a metric plateaus
+- Recent runs with controls to cancel active jobs or resume failed and cancelled jobs from a saved checkpoint
 - Automated hyperparameter tuning (Grid and Random search) with real-time trial progression
 - Post-training model evaluation and interpretability (confusion matrix, ROC curves, feature importance, probability calibration, and exportable reports)
 - Multi-format model export (SavedModel, TFLite, ONNX, and Keras)
 - CSV and image dataset upload, validation, and preprocessing with undo/revert support
-- Dataset quality profiler and target class imbalance analyzer
+- Dataset quality and class imbalance reports, with [API endpoints](tensormap-backend/docs/API_CHANGELOG.md#data-process) for numeric outliers and dataset drift
 - Multi-run training job comparison charts
 - Live model check: inferred output shapes and parameter counts on every layer, with problems pointed at the layer that causes them (see [graph analysis](tensormap-backend/docs/GRAPH_ANALYSIS.md))
 

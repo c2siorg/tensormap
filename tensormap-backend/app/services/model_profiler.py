@@ -13,6 +13,7 @@ from app.schemas.model_profiler import (
     ModelComplexityProfile,
 )
 from app.shared.constants import MODEL_GENERATION_LOCATION, MODEL_GENERATION_TYPE
+from app.shared.keras_helpers import extract_layer_output_shape
 from app.shared.logging_config import get_logger
 
 logger = get_logger(__name__)
@@ -80,7 +81,7 @@ def profile_keras_model(model: Any, batch_size: int = 32) -> ModelComplexityProf
         total_p = trainable + non_trainable
         out_shape_list: list[Any] | None = None
         try:
-            raw_shape = getattr(layer, "output_shape", None)
+            raw_shape = extract_layer_output_shape(layer)
             if raw_shape is None and current_shape is not None:
                 try:
                     raw_shape = layer.compute_output_shape(current_shape)
@@ -92,10 +93,10 @@ def profile_keras_model(model: Any, batch_size: int = 32) -> ModelComplexityProf
                 out_shape_list = list(raw_shape)
                 total_activation_bytes += _shape_elements(raw_shape, batch_size) * 4
             elif isinstance(raw_shape, list):
-                out_shape_list = [list(s) if isinstance(s, tuple) else str(s) for s in raw_shape]
+                out_shape_list = [list(s) if isinstance(s, tuple) else s for s in raw_shape]
                 for sub_shape in raw_shape:
-                    if isinstance(sub_shape, tuple):
-                        total_activation_bytes += _shape_elements(sub_shape, batch_size) * 4
+                    if isinstance(sub_shape, (tuple, list)):
+                        total_activation_bytes += _shape_elements(tuple(sub_shape), batch_size) * 4
         except Exception as e:
             logger.debug("Could not inspect output_shape for %s: %s", layer.name, e)
 

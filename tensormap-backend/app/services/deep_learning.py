@@ -44,6 +44,7 @@ from app.shared.enums import (
     ProblemType,
     losses_for_problem_type,
 )
+from app.shared.keras_helpers import format_layer_output_shape
 from app.shared.logging_config import get_logger
 
 logger = get_logger(__name__)
@@ -118,15 +119,11 @@ def _build_model_summary(keras_model) -> dict:
     """Extract a structured architecture summary from a built Keras model."""
     layers = []
     for layer in keras_model.layers:
-        try:
-            output_shape = str(layer.output_shape)
-        except AttributeError:
-            output_shape = "unknown"
         layers.append(
             {
                 "name": layer.name,
                 "type": layer.__class__.__name__,
-                "output_shape": output_shape,
+                "output_shape": format_layer_output_shape(layer),
                 "param_count": int(layer.count_params()),
             }
         )
@@ -155,51 +152,66 @@ def _get_tensorflow():
         ) from exc
 
 
-def model_validate_service(db: Session, incoming: dict, project_id: uuid_pkg.UUID | None = None) -> tuple:
-    """Validate a model graph with Keras, persist the configuration, and save the JSON file."""
-    # NEW: Try to convert to IRGraph and use new generator
+def _compile_and_validate_graph(graph_payload: dict) -> tuple[dict | None, Any | None, dict | None, tuple | None]:
+    """Translate, validate, and instantiate a Keras model from a ReactFlow graph.
+
+    Tries the IR-first pipeline (``reactflow_to_ir`` -> ``validate_ir_graph`` ->
+    ``TensorFlowGenerator``) and falls back to the legacy ``model_generation``
+    converter only when IR translation itself fails (legacy canvas formats).
+
+    Returns:
+        ``(model_generated, keras_model, graph_ir_data, error_response)`` where
+        ``error_response`` is non-None when validation failed.
+    """
+    from app.generators.tensorflow_generator import TensorFlowGenerator, TensorFlowGeneratorError
+    from app.ir.translator import TranslationError, reactflow_to_ir
+
     graph_ir_data = None
     graph_ir = None
+    translation_error: str | None = None
     try:
-        from app.ir.translator import reactflow_to_ir
-
-        graph_ir = reactflow_to_ir(incoming["model"])
+        graph_ir = reactflow_to_ir(graph_payload)
         graph_ir_data = graph_ir.model_dump()
-        logger.debug("Successfully converted ReactFlow to IRGraph for model validation")
+        logger.debug("Successfully converted ReactFlow to IRGraph")
 
         # Surface structural graph errors early with clear messages instead of
         # opaque Keras failures later on.
         blocking = _blocking_ir_errors(graph_ir)
         if blocking:
-            return _resp(400, False, "; ".join(blocking))
+            return None, None, graph_ir_data, _resp(400, False, "; ".join(blocking))
+    except TranslationError as e:
+        translation_error = str(e)
+        logger.warning("Failed to convert ReactFlow to IRGraph (trying legacy generator): %s", translation_error)
     except Exception as e:
         logger.warning("Failed to convert ReactFlow to IRGraph (falling back to legacy generator): %s", str(e))
 
-    # Try new registry-driven generator first if we have IRGraph
     model_generated = None
     if graph_ir is not None:
         try:
-            from app.generators.tensorflow_generator import TensorFlowGenerator
-
-            generator = TensorFlowGenerator()
-            keras_model = generator.build_model(graph_ir)
-            # Convert Keras model back to JSON for storage (maintains compatibility)
+            keras_model = TensorFlowGenerator().build_model(graph_ir)
             model_generated = json.loads(keras_model.to_json())
             logger.info("Model validated using new registry-driven generator")
+        except TensorFlowGeneratorError as e:
+            logger.warning("Registry-driven model generator rejected the graph: %s", str(e))
+            return None, None, graph_ir_data, _resp(400, False, str(e))
         except Exception as e:
-            logger.warning("New generator failed, falling back to legacy: %s", str(e))
+            logger.warning("New generator failed unexpectedly, falling back to legacy: %s", str(e))
             model_generated = None
 
-    # Fallback to legacy generator if new generator failed or IRGraph conversion failed
     if model_generated is None:
         try:
-            model_generated = model_generation(model_params=incoming["model"])
+            model_generated = model_generation(model_params=graph_payload)
         except ValueError as e:
-            # model_generation() raises ValueError with a user-facing message for
-            # malformed graphs (dangling edges, orphan nodes, missing or invalid
-            # node parameters). Surface it as a clean 400.
-            logger.warning("Legacy model generation rejected the graph: %s", str(e))
-            return _resp(400, False, str(e))
+            # Prefer the original IR translation error if the graph is not a
+            # legacy custom* canvas (so modern nodes do not get a misleading
+            # "Model has no input layer" message from legacy code).
+            has_legacy_nodes = isinstance(graph_payload, dict) and any(
+                isinstance(n, dict) and str(n.get("type", "")).startswith("custom")
+                for n in graph_payload.get("nodes", [])
+            )
+            msg = translation_error if (translation_error and not has_legacy_nodes) else str(e)
+            logger.warning("Model generation rejected the graph: %s", msg)
+            return None, None, graph_ir_data, _resp(400, False, msg)
         except (KeyError, TypeError):
             # Malformed graph cases are validated inside model_generation() and
             # raise ValueError, so a KeyError/TypeError escaping here signals an
@@ -207,7 +219,12 @@ def model_validate_service(db: Session, incoming: dict, project_id: uuid_pkg.UUI
             # server-side and return a generic 500 instead of disguising the bug
             # as malformed input (or leaking raw exception details to the client).
             logger.exception("Unexpected internal error in legacy model generation")
-            return _resp(500, False, "Model generation failed due to an internal error. Please try again.")
+            return (
+                None,
+                None,
+                graph_ir_data,
+                _resp(500, False, "Model generation failed due to an internal error. Please try again."),
+            )
 
     try:
         tf_module = _get_tensorflow()
@@ -216,8 +233,22 @@ def model_validate_service(db: Session, incoming: dict, project_id: uuid_pkg.UUI
         logger.error("Model validation error: %s", str(e))
         for error in errors.err_msgs:
             if error in str(e):
-                return _resp(400, False, errors.err_msgs[error])
-        return _resp(400, False, "Model validation failed. Please recheck the model and inputs")
+                return None, None, graph_ir_data, _resp(400, False, errors.err_msgs[error])
+        return (
+            None,
+            None,
+            graph_ir_data,
+            _resp(400, False, "Model validation failed. Please recheck the model and inputs"),
+        )
+
+    return model_generated, keras_model, graph_ir_data, None
+
+
+def model_validate_service(db: Session, incoming: dict, project_id: uuid_pkg.UUID | None = None) -> tuple:
+    """Validate a model graph with Keras, persist the configuration, and save the JSON file."""
+    model_generated, keras_model, graph_ir_data, err_resp = _compile_and_validate_graph(incoming["model"])
+    if err_resp is not None:
+        return err_resp
 
     code = incoming[CODE]
     try:
@@ -298,67 +329,9 @@ def model_validate_service(db: Session, incoming: dict, project_id: uuid_pkg.UUI
 
 def model_save_service(db: Session, incoming: dict, model_name: str, project_id: uuid_pkg.UUID | None = None) -> tuple:
     """Validate a model graph with Keras and save architecture only (no training config)."""
-    # NEW: Try to convert to IRGraph and use new generator
-    graph_ir_data = None
-    graph_ir = None
-    try:
-        from app.ir.translator import reactflow_to_ir
-
-        graph_ir = reactflow_to_ir(incoming)
-        graph_ir_data = graph_ir.model_dump()
-        logger.debug("Successfully converted ReactFlow to IRGraph for model save")
-
-        # Surface structural graph errors early with clear messages instead of
-        # opaque Keras failures later on.
-        blocking = _blocking_ir_errors(graph_ir)
-        if blocking:
-            return _resp(400, False, "; ".join(blocking))
-    except Exception as e:
-        logger.warning("Failed to convert ReactFlow to IRGraph (falling back to legacy generator): %s", str(e))
-
-    # Try new registry-driven generator first if we have IRGraph
-    model_generated = None
-    if graph_ir is not None:
-        try:
-            from app.generators.tensorflow_generator import TensorFlowGenerator
-
-            generator = TensorFlowGenerator()
-            keras_model = generator.build_model(graph_ir)
-            # Convert Keras model back to JSON for storage (maintains compatibility)
-            model_generated = json.loads(keras_model.to_json())
-            logger.info("Model validated using new registry-driven generator")
-        except Exception as e:
-            logger.warning("New generator failed, falling back to legacy: %s", str(e))
-            model_generated = None
-
-    # Fallback to legacy generator if new generator failed or IRGraph conversion failed
-    if model_generated is None:
-        try:
-            model_generated = model_generation(model_params=incoming)
-        except ValueError as e:
-            # model_generation() raises ValueError with a user-facing message for
-            # malformed graphs (dangling edges, orphan nodes, missing or invalid
-            # node parameters). Surface it as a clean 400.
-            logger.warning("Legacy model generation rejected the graph: %s", str(e))
-            return _resp(400, False, str(e))
-        except (KeyError, TypeError):
-            # Malformed graph cases are validated inside model_generation() and
-            # raise ValueError, so a KeyError/TypeError escaping here signals an
-            # internal bug rather than user input. Log the full traceback
-            # server-side and return a generic 500 instead of disguising the bug
-            # as malformed input (or leaking raw exception details to the client).
-            logger.exception("Unexpected internal error in legacy model generation")
-            return _resp(500, False, "Model generation failed due to an internal error. Please try again.")
-
-    try:
-        tf_module = _get_tensorflow()
-        keras_model = tf_module.keras.models.model_from_json(json.dumps(model_generated))
-    except Exception as e:
-        logger.error("Model validation error: %s", str(e))
-        for error in errors.err_msgs:
-            if error in str(e):
-                return _resp(400, False, errors.err_msgs[error])
-        return _resp(400, False, "Model validation failed. Please recheck the model and inputs")
+    model_generated, keras_model, graph_ir_data, err_resp = _compile_and_validate_graph(incoming)
+    if err_resp is not None:
+        return err_resp
 
     try:
         model_name = _sanitize_model_name(model_name)

@@ -77,11 +77,31 @@ def translate_params_to_ir(layer_type: str, raw_params: dict) -> NodeParams:
             params_to_validate["shape"] = ",".join(non_empty)
 
     if layer_type == "conv2d":
-        # Handle legacy format: kernelX/kernelY → kernel_size, filter → filters
+        # Handle legacy format: kernelX/kernelY → kernel_size, strideX/strideY → strides, filter → filters
         if "filter" in params_to_validate and "filters" not in params_to_validate:
             params_to_validate["filters"] = params_to_validate["filter"]
         if "kernelX" in params_to_validate and "kernel_size" not in params_to_validate:
+            if (
+                "kernelY" in params_to_validate
+                and params_to_validate["kernelY"] is not None
+                and params_to_validate["kernelY"] != params_to_validate["kernelX"]
+            ):
+                raise TranslationError(
+                    "Asymmetric kernelX/kernelY is not supported by conv2d IR schema",
+                    field_name="kernelX",
+                )
             params_to_validate["kernel_size"] = params_to_validate["kernelX"]
+        if "strideX" in params_to_validate and "strides" not in params_to_validate:
+            if (
+                "strideY" in params_to_validate
+                and params_to_validate["strideY"] is not None
+                and params_to_validate["strideY"] != params_to_validate["strideX"]
+            ):
+                raise TranslationError(
+                    "Asymmetric strideX/strideY is not supported by conv2d IR schema",
+                    field_name="strideX",
+                )
+            params_to_validate["strides"] = params_to_validate["strideX"]
 
     if (
         (layer_type == "maxpool2d" or layer_type == "avgpool2d")
@@ -109,6 +129,13 @@ def translate_params_to_ir(layer_type: str, raw_params: dict) -> NodeParams:
         raise TranslationError(f"Unexpected error validating {layer_type}: {str(e)}") from e
 
 
+_LEGACY_LAYER_ALIASES = {
+    "conv": "conv2d",
+    "maxpool": "maxpool2d",
+    "globalavgpool": "globalavgpool2d",
+}
+
+
 def resolve_layer_type(node: dict) -> str:
     """Return the registry layer type of a ReactFlow node.
 
@@ -127,9 +154,10 @@ def resolve_layer_type(node: dict) -> str:
     raw_type = node.get("type")
     ntype = raw_type.lower().replace("node", "") if isinstance(raw_type, str) else ""
 
-    # Handle legacy "custom" prefix (e.g., "custominput" → "input")
+    # Handle legacy "custom" prefix (e.g., "custominput" → "input", "customconv" → "conv2d")
     if ntype.startswith("custom"):
         ntype = ntype[6:]  # Remove "custom" prefix
+        ntype = _LEGACY_LAYER_ALIASES.get(ntype, ntype)
 
     # Handle generic canvas nodes carrying layerType on data
     if ntype in ("genericlayer", "generic"):

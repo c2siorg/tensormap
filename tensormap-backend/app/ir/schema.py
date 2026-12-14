@@ -235,6 +235,37 @@ class BatchNormParams(BaseModel):
     epsilon: float = Field(default=0.001, ge=1e-7, description="Small constant for numerical stability")
 
 
+def parse_reshape_target_shape(raw: str | None) -> list[int]:
+    """Parse and validate a Reshape ``target_shape`` specification.
+
+    Accepts comma-separated integers optionally wrapped in parentheses or
+    brackets (e.g. ``'7,7,64'``, ``'(28, 28, 1)'``, or ``'-1,4'``). Allows
+    positive dimensions and at most one ``-1`` wildcard dimension.
+    """
+    if raw is None or not isinstance(raw, str) or not raw.strip():
+        raise ValueError("Reshape node requires a target_shape")
+
+    cleaned = raw.strip().strip("()[] ")
+    if not cleaned:
+        raise ValueError("Reshape node requires a target_shape")
+
+    parts = [part.strip() for part in cleaned.split(",")]
+    if len(parts) > 1 and parts[-1] == "":
+        parts = parts[:-1]
+    if not parts or any(part == "" for part in parts):
+        raise ValueError(f"target shape {raw!r} must be comma-separated whole numbers, for example '7,7,64'.")
+
+    try:
+        dims = [int(part) for part in parts]
+    except ValueError as err:
+        raise ValueError(f"target shape {raw!r} must be comma-separated whole numbers, for example '7,7,64'.") from err
+
+    if any(dim == 0 or dim < -1 for dim in dims) or dims.count(-1) > 1:
+        raise ValueError(f"target shape {raw!r} must use positive sizes, with at most one -1 to infer a size.")
+
+    return dims
+
+
 class ReshapeParams(BaseModel):
     """Parameters for Reshape layer."""
 
@@ -491,7 +522,9 @@ def validate_ir_graph(graph: IRGraph) -> list[IRValidationError]:
     for node in graph.nodes:
         if node.node_params.layer_type == "reshape":
             shape = getattr(node.node_params, "target_shape", None)
-            if not shape:
-                errors.append(IRValidationError(message="Reshape node requires a target_shape", node_id=node.id))
+            try:
+                parse_reshape_target_shape(shape)
+            except ValueError as err:
+                errors.append(IRValidationError(message=str(err), node_id=node.id, field_name="target_shape"))
 
     return errors

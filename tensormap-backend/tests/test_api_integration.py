@@ -229,8 +229,11 @@ def test_validate_model_valid(client: TestClient, db_session):
 
     payload = {
         "model": {
-            "nodes": [{"id": "input-1", "type": "custominput", "data": {"params": {"dim-1": 4}}}],
-            "edges": [],
+            "nodes": [
+                {"id": "input-1", "type": "custominput", "data": {"params": {"dim-1": 4}}},
+                {"id": "dense-1", "type": "customdense", "data": {"params": {"units": 1}}},
+            ],
+            "edges": [{"id": "edge-1", "source": "input-1", "target": "dense-1"}],
             "model_name": "ValidModel",
         },
         "code": {

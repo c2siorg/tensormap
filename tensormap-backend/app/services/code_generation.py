@@ -1,5 +1,6 @@
 import json
 import os
+from typing import Any
 
 from jinja2 import Environment, FileSystemLoader, TemplateError, TemplateNotFound, TemplateSyntaxError
 from sqlmodel import Session, select
@@ -71,6 +72,11 @@ def _model_emits_logits(model_name: str, model_configs: ModelBasic) -> bool:
     return True
 
 
+def _py_str_body(value: Any) -> str:
+    """Escape a value so it is safe inside a double-quoted Python string literal."""
+    return json.dumps("" if value is None else str(value))[1:-1]
+
+
 def _loss_expression(loss: str, from_logits: bool = True) -> str:
     """Return the Python expression string for compiling with the specified loss."""
     from_logits_str = "True" if from_logits else "False"
@@ -80,7 +86,7 @@ def _loss_expression(loss: str, from_logits: bool = True) -> str:
         return f"tf.keras.losses.BinaryCrossentropy(from_logits={from_logits_str})"
     if loss == LossFunction.SPARSE_CATEGORICAL_CROSSENTROPY:
         return f"tf.keras.losses.SparseCategoricalCrossentropy(from_logits={from_logits_str})"
-    return f'"{loss}"'
+    return json.dumps(str(loss))
 
 
 def generate_code(model_name: str, db: Session) -> str:
@@ -99,32 +105,34 @@ def generate_code(model_name: str, db: Session) -> str:
 
     data = {
         DATASET: {
-            FILE_NAME: _file_location(file),
-            FILE_TARGET: model_configs.target_field,
-            MODEL_TRAINING_SPLIT: model_configs.training_split,
+            FILE_NAME: _py_str_body(_file_location(file)),
+            FILE_TARGET: _py_str_body(model_configs.target_field),
+            MODEL_TRAINING_SPLIT: float(model_configs.training_split),
         },
         LEARNING_MODEL: {
-            MODEL_JSON_FILE: model_name + MODEL_GENERATION_TYPE,
-            MODEL_OPTIMIZER: model_configs.optimizer,
-            MODEL_METRIC: model_configs.metric,
-            MODEL_EPOCHS: model_configs.epochs,
-            MODEL_LOSS: loss,
+            MODEL_JSON_FILE: _py_str_body(model_name + MODEL_GENERATION_TYPE),
+            MODEL_OPTIMIZER: _py_str_body(model_configs.optimizer),
+            MODEL_METRIC: _py_str_body(model_configs.metric),
+            MODEL_EPOCHS: int(model_configs.epochs),
+            MODEL_LOSS: _py_str_body(loss),
             MODEL_LOSS_EXPRESSION: _loss_expression(loss, from_logits=from_logits),
-            BATCH_SIZE: model_configs.batch_size or 32,
-            CLASS_WEIGHT_MODE: model_configs.class_weight_mode,
+            BATCH_SIZE: int(model_configs.batch_size or 32),
+            CLASS_WEIGHT_MODE: (
+                _py_str_body(model_configs.class_weight_mode) if model_configs.class_weight_mode is not None else None
+            ),
         },
     }
 
     if file.file_type == "zip":
         image_prop = db.exec(select(ImageProperties).where(ImageProperties.id == model_configs.file_id)).first()
         if image_prop:
-            effective_image_batch = model_configs.batch_size or image_prop.batch_size or 32
+            effective_image_batch = int(model_configs.batch_size or image_prop.batch_size or 32)
             data[DATASET].update(
                 {
-                    IMG_SIZE: image_prop.image_size,
+                    IMG_SIZE: int(image_prop.image_size),
                     BATCH_SIZE: effective_image_batch,
-                    COLOR_MODE: image_prop.color_mode,
-                    LABEL_MODE: image_prop.label_mode,
+                    COLOR_MODE: _py_str_body(image_prop.color_mode),
+                    LABEL_MODE: _py_str_body(image_prop.label_mode),
                 }
             )
 

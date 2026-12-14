@@ -2,10 +2,14 @@ import tensorflow as tf
 
 
 def deep_learning_model():
-    image_size = ({{data.dataset.image_size}}, {{data.dataset.image_size}})
-    batch_size = {{data.dataset.batch_size}}
-    color_mode = "{{data.dataset.color_mode}}"
-    label_mode = "{{data.dataset.label_mode}}"
+    image_size = ({{data.dataset.image_size | default(224)}}, {{data.dataset.image_size | default(224)}})
+    batch_size = {{data.dataset.batch_size | default(data.dl_model.batch_size) | default(32)}}
+    color_mode = "{{data.dataset.color_mode | default('rgb')}}"
+    label_mode = "{{data.dataset.label_mode | default('int')}}"
+    if "{{data.dl_model.loss}}" == "categorical_crossentropy":
+        label_mode = "categorical"
+    elif "{{data.dl_model.loss}}" == "sparse_categorical_crossentropy":
+        label_mode = "int"
 
     directory = "{{data.dataset.file_name}}"
     validation_split = 1 - ({{data.dataset.training_split}} / 100)

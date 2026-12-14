@@ -826,6 +826,38 @@ class TestPreprocessData:
         assert list_status == 200
         assert list_body["data"][0]["fields"] == ["sepal_length", "sepal_width"]
 
+    @pytest.mark.parametrize(
+        "features",
+        [["species"], ["sepal_length", "sepal_width", "species"]],
+        ids=["last_column", "all_columns"],
+    )
+    @patch("app.services.data_process.get_settings")
+    def test_drop_column_rejects_removing_every_column(
+        self, mock_settings, mock_db, file_id, sample_file, tmp_path, features
+    ):
+        """Dropping every remaining column returns 422 and leaves the file untouched."""
+        csv = tmp_path / "iris.csv"
+        pd.DataFrame({name: [1.0, 2.0] for name in features}).to_csv(csv, index=False)
+        original = csv.read_bytes()
+        mock_settings.return_value.upload_folder = str(tmp_path)
+        mock_db.exec.return_value.first.return_value = sample_file
+
+        transformations = []
+        for feature in features:
+            t = MagicMock()
+            t.transformation = "Drop Column"
+            t.feature = feature
+            transformations.append(t)
+
+        body, status = preprocess_data(mock_db, file_id, transformations)
+
+        assert status == 422
+        assert body["success"] is False
+        assert "no columns" in body["message"]
+        assert csv.read_bytes() == original
+        assert not (tmp_path / "iris.csv.bak").exists()
+        mock_db.commit.assert_not_called()
+
     @patch("app.services.data_process.get_settings")
     def test_categorical_to_numerical(self, mock_settings, mock_db, file_id, sample_file, classification_csv):
         mock_settings.return_value.upload_folder = str(classification_csv)

@@ -774,6 +774,15 @@ def get_file_data(db: Session, file_id: uuid_pkg.UUID, page: int = 1, page_size:
 
 
 def _one_hot_encode(df: pd.DataFrame, col: str, _params: dict | None) -> pd.DataFrame:
+    # get_dummies keeps an existing column with the same name as a new dummy
+    # column, so the saved CSV would get duplicate headers. Reject it instead.
+    dummy_cols = pd.get_dummies(df[col], prefix=col).columns
+    collisions = [c for c in dummy_cols if c in df.columns and c != col]
+    if collisions:
+        raise ValueError(
+            f"One Hot Encoding: column '{col}' produces column(s) {collisions} that already exist. "
+            "Rename or drop the existing column(s) first."
+        )
     return pd.get_dummies(df, columns=[col], dtype=int)
 
 

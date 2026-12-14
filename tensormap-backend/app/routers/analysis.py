@@ -5,12 +5,18 @@ Provides endpoints for:
 - Feature importance analysis
 - Paginated prediction results
 
-Routes to different analysis types based on model_basic.model_type:
+Routes to different analysis types based on the problem type the job was trained
+with (recorded in training_job.reproducibility, falling back to model_basic.model_type):
 - classification (1): confusion matrix, classification report, feature importance
 - regression (2): residual plot, error histogram, feature importance (MSE-based)
 - image_classification (3): confusion matrix, classification report, per-class grid
+
+Analyses are computed on the dataset, target and split recorded when the job was
+trained. If the dataset file changed afterwards (for example by preprocessing),
+endpoints that need to recompute return 409; cached results are still served.
 """
 
+import asyncio
 import csv
 import io
 import json
@@ -24,7 +30,7 @@ from sqlmodel import Session
 
 from app.database import get_db
 from app.models.training_job import TrainingJob, TrainingStatus
-from app.services.interpretability import InterpretabilityService
+from app.services.interpretability import DatasetChangedError, InterpretabilityService
 from app.shared.logging_config import get_logger
 
 logger = get_logger(__name__)
@@ -162,6 +168,8 @@ async def get_confusion_matrix(
     # Compute and cache
     try:
         result = await _service.compute_confusion_matrix_async(job_id, db)
+    except DatasetChangedError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
     except (ValueError, FileNotFoundError, OSError) as exc:
         logger.exception("Confusion matrix computation failed for job %s", job_id)
         raise HTTPException(status_code=500, detail=f"Analysis computation failed: {exc}") from exc
@@ -227,6 +235,8 @@ async def get_roc_curve(
 
     try:
         result = await _service.compute_roc_curve_async(job_id, db)
+    except DatasetChangedError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
     except (ValueError, FileNotFoundError, OSError) as exc:
         logger.exception("ROC curve computation failed for job %s", job_id)
         raise HTTPException(status_code=500, detail=f"Analysis computation failed: {exc}") from exc
@@ -298,6 +308,8 @@ async def get_calibration_curve(
 
     try:
         result = await _service.compute_calibration_curve_async(job_id, db, n_bins=n_bins)
+    except DatasetChangedError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
     except (ValueError, FileNotFoundError, OSError) as exc:
         logger.exception("Calibration curve computation failed for job %s", job_id)
         raise HTTPException(status_code=500, detail=f"Analysis computation failed: {exc}") from exc
@@ -369,6 +381,8 @@ async def get_prediction_uncertainty(
 
     try:
         result, was_cached = await _service.compute_prediction_uncertainty_async(job_id, db)
+    except DatasetChangedError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except (FileNotFoundError, OSError) as exc:
@@ -427,6 +441,15 @@ async def get_feature_importance(
             status_code=400,
             detail="Feature importance not available for image classification models.",
         )
+
+    # Feature importance is computed in a background task, so check the dataset
+    # here: a 409 explains the problem, a failed background task only says "failed".
+    status = _service.cache.get_cached(job_id, "feature_importance_status", db) or {}
+    if not _service.cache.get_cached(job_id, "feature_importance", db) and status.get("status") != "computing":
+        try:
+            await asyncio.to_thread(_service.verify_job_dataset_unchanged, job_id, db)
+        except DatasetChangedError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
 
     try:
         result = await _service.compute_feature_importance_async(job_id, db)
@@ -519,6 +542,8 @@ async def get_predictions(
 
     try:
         result = await _service.get_predictions_async(job_id, offset, limit, filter_correct, db)
+    except DatasetChangedError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
     except (ValueError, FileNotFoundError, OSError) as exc:
         logger.exception("Predictions computation failed for job %s", job_id)
         raise HTTPException(status_code=500, detail=f"Predictions computation failed: {exc}") from exc
@@ -573,6 +598,8 @@ async def get_residuals(
     # Compute and cache
     try:
         result = await _service.compute_regression_analysis_async(job_id, db)
+    except DatasetChangedError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
     except (ValueError, FileNotFoundError, OSError) as exc:
         logger.exception("Regression analysis computation failed for job %s", job_id)
         raise HTTPException(status_code=500, detail=f"Analysis computation failed: {exc}") from exc
@@ -661,6 +688,8 @@ async def get_fairness_audit(
         result = await _service.compute_fairness_audit_async(
             job_id, sensitive_feature, privileged_group, db, positive_label=positive_label
         )
+    except DatasetChangedError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
     except FileNotFoundError as exc:
         raise HTTPException(
             status_code=404,

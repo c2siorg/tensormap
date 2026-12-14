@@ -10,6 +10,7 @@ Results are cached in training_job.analysis_cache JSON column.
 """
 
 import asyncio
+import uuid as uuid_pkg
 from pathlib import Path
 from typing import Any
 
@@ -40,6 +41,14 @@ EXPORTS_BASE = Path("./exports")
 
 # Strong references to in-flight feature importance background tasks to prevent GC
 _feature_importance_tasks: set[asyncio.Task] = set()
+
+
+class DatasetChangedError(ValueError):
+    """The dataset a job was trained on no longer matches the file on disk.
+
+    Raised instead of recomputing an analysis on different data, which would
+    report metrics for rows and labels the model was never evaluated on.
+    """
 
 
 def _resolve_classification_predictions(y_pred_raw: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
@@ -248,14 +257,84 @@ class InterpretabilityService:
     # Data loading helpers
     # ------------------------------------------------------------------
 
-    def _resolve_image_dataset_params(self, image_properties: Any, model: Any) -> dict[str, Any]:
+    @staticmethod
+    def _training_inputs(job: Any, model: Any) -> dict[str, Any]:
+        """Return the dataset and split settings a job was actually trained with.
+
+        Training records them in ``job.reproducibility`` when it starts. The model
+        row can be reconfigured afterwards (dataset, target, split, problem type),
+        so analysis must not rebuild a job's test set from it. Jobs created before
+        reproducibility snapshots existed fall back to the model row.
+        """
+        snapshot = job.reproducibility if isinstance(job.reproducibility, dict) else {}
+        dataset = snapshot.get("dataset") if isinstance(snapshot.get("dataset"), dict) else {}
+        config = snapshot.get("training_config") if isinstance(snapshot.get("training_config"), dict) else {}
+
+        def pick(recorded: Any, current: Any) -> Any:
+            return current if recorded is None else recorded
+
+        file_id = model.file_id
+        if dataset.get("file_id"):
+            try:
+                file_id = uuid_pkg.UUID(str(dataset["file_id"]))
+            except ValueError:
+                logger.warning("Ignoring malformed dataset file_id in reproducibility snapshot of job %s", job.id)
+
+        return {
+            "file_id": file_id,
+            "target_field": pick(config.get("target_field"), model.target_field),
+            "training_split": pick(config.get("training_split"), model.training_split),
+            "problem_type": pick(config.get("problem_type_id"), model.model_type),
+            "batch_size": pick(config.get("batch_size"), model.batch_size),
+            "fingerprint": dataset.get("fingerprint"),
+        }
+
+    @staticmethod
+    def _verify_dataset_unchanged(job: Any, inputs: dict[str, Any], session: Session) -> None:
+        """Raise DatasetChangedError if the job's dataset was modified or removed after training.
+
+        Uses the fingerprint recorded when training started, the same check that
+        guards resuming a job. Jobs without a recorded fingerprint are not checked.
+        """
+        expected = inputs.get("fingerprint")
+        if not expected:
+            return
+
+        from app.services.reproducibility import resolve_dataset_snapshot
+
+        current = resolve_dataset_snapshot(session, inputs["file_id"])
+        if current is None:
+            raise DatasetChangedError(
+                "The dataset this job was trained on has been deleted, so its analysis cannot be computed."
+            )
+        if current.get("fingerprint") != expected:
+            logger.warning("Dataset for job %s changed since training; refusing to recompute analysis", job.id)
+            raise DatasetChangedError(
+                "The dataset has changed since this job was trained (for example by preprocessing), so its "
+                "analysis cannot be computed. Revert the preprocessing or train a new run."
+            )
+
+    def verify_job_dataset_unchanged(self, job_id: str, session: Session) -> None:
+        """Raise DatasetChangedError if a job's training dataset changed since it was trained."""
+        job = session.get(TrainingJob, job_id)
+        if not job:
+            raise ValueError(f"Training job not found: {job_id}")
+        model = session.get(ModelBasic, job.model_id)
+        if not model:
+            raise ValueError(f"Model not found for job: {job_id}")
+        self._verify_dataset_unchanged(job, self._training_inputs(job, model), session)
+
+    def _resolve_image_dataset_params(
+        self, image_properties: Any, model: Any, training_inputs: dict[str, Any] | None = None
+    ) -> dict[str, Any]:
         """Resolve canonical image dataset parameters matching training configuration."""
+        inputs = training_inputs or {"batch_size": model.batch_size, "training_split": model.training_split}
         color_mode = image_properties.color_mode if image_properties and image_properties.color_mode else "rgb"
         img_dim = image_properties.image_size if image_properties and image_properties.image_size else 28
         batch_size_val = image_properties.batch_size if image_properties and image_properties.batch_size else 32
-        effective_batch_size = model.batch_size if model.batch_size is not None else batch_size_val
+        effective_batch_size = inputs["batch_size"] if inputs["batch_size"] is not None else batch_size_val
         label_mode = image_properties.label_mode if image_properties and image_properties.label_mode else "categorical"
-        training_split = model.training_split if model.training_split is not None else 80.0
+        training_split = inputs["training_split"] if inputs["training_split"] is not None else 80.0
         validation_split = max(0.01, min(0.99, 1.0 - (float(training_split) / 100.0)))
         return {
             "image_size": (img_dim, img_dim),
@@ -294,22 +373,25 @@ class InterpretabilityService:
         if not model:
             raise ValueError(f"Model not found for job: {job_id}")
 
-        if not model.file_id:
+        inputs = self._training_inputs(job, model)
+        if not inputs["file_id"]:
             raise ValueError(f"No dataset linked to model {model.model_name}")
 
-        data_file = session.get(DataFile, model.file_id)
+        data_file = session.get(DataFile, inputs["file_id"])
         if not data_file:
             raise ValueError(f"Data file not found for model {model.model_name}")
 
         if data_file.file_type != "zip":
             raise ValueError(f"Image dataset must be a ZIP archive, got '{data_file.file_type}'")
 
-        directory = _helper_generate_file_location(session, file_id=model.file_id)
+        self._verify_dataset_unchanged(job, inputs, session)
+
+        directory = _helper_generate_file_location(session, file_id=inputs["file_id"])
         if not Path(directory).is_dir():
             raise FileNotFoundError(f"Extracted image directory not found: {directory}")
 
         image_properties = session.get(ImageProperties, data_file.id)
-        params = self._resolve_image_dataset_params(image_properties, model)
+        params = self._resolve_image_dataset_params(image_properties, model, inputs)
 
         test_data = tf.keras.utils.image_dataset_from_directory(
             directory,
@@ -347,7 +429,8 @@ class InterpretabilityService:
             ProblemType.REGRESSION: "regression",
             ProblemType.IMAGE_CLASSIFICATION: "image_classification",
         }
-        return type_map.get(model.model_type, "classification")
+        problem_type = InterpretabilityService._training_inputs(job, model)["problem_type"]
+        return type_map.get(problem_type, "classification")
 
     def _evaluate_model_on_test_data(
         self,
@@ -395,7 +478,8 @@ class InterpretabilityService:
     ) -> tuple[np.ndarray, np.ndarray, list[str], list[str], pd.DataFrame]:
         """Loads and prepares test split of the dataset used for a training job.
 
-        Finds data_file via: training_job -> model_basic -> data_file.
+        Finds data_file via: training_job -> model_basic -> data_file, using the
+        dataset, target and split recorded when the job was trained.
         Applies same preprocessing used during training (dropna, shuffle random_state=42,
         deterministic split at training_split).
 
@@ -415,29 +499,32 @@ class InterpretabilityService:
         if not model:
             raise ValueError(f"Model not found for job: {job_id}")
 
-        if not model.file_id:
+        inputs = self._training_inputs(job, model)
+        if not inputs["file_id"]:
             raise ValueError(f"No dataset linked to model {model.model_name}")
 
-        data_file = session.get(DataFile, model.file_id)
+        data_file = session.get(DataFile, inputs["file_id"])
         if not data_file:
             raise ValueError(f"Data file not found for model {model.model_name}")
 
         if data_file.file_type != "csv":
             raise ValueError(f"Analysis is only supported for tabular CSV datasets, but got '{data_file.file_type}'")
 
+        self._verify_dataset_unchanged(job, inputs, session)
+
         upload_folder = get_settings().upload_folder
         file_path = f"{upload_folder}/{data_file.disk_name}"
 
         features = pd.read_csv(file_path)
 
-        target_field = model.target_field
+        target_field = inputs["target_field"]
         if target_field not in features.columns:
             raise ValueError(f"Target field '{target_field}' not found in dataset")
 
         features = features.dropna()
         features = features.sample(frac=1, random_state=42).reset_index(drop=True)
 
-        training_split = model.training_split if model.training_split else 80
+        training_split = inputs["training_split"] if inputs["training_split"] else 80
         split_index = int(len(features) * float(training_split) / 100)
 
         if require_non_empty_test and split_index >= len(features):
@@ -1035,7 +1122,7 @@ class InterpretabilityService:
         if not model_basic:
             raise ValueError(f"Model not found for job: {job_id}")
 
-        is_regression = model_basic.model_type == ProblemType.REGRESSION
+        is_regression = self._training_inputs(job, model_basic)["problem_type"] == ProblemType.REGRESSION
 
         model_path = EXPORTS_BASE / job_id / "model.keras"
         keras_model = tf.keras.models.load_model(model_path)
@@ -1306,7 +1393,8 @@ class InterpretabilityService:
         if not job:
             raise ValueError(f"Training job not found: {job_id}")
         model_obj = session.get(ModelBasic, job.model_id)
-        if model_obj and model_obj.target_field and sensitive_feature == model_obj.target_field:
+        target_field = self._training_inputs(job, model_obj)["target_field"] if model_obj else None
+        if target_field and sensitive_feature == target_field:
             raise ValueError(f"Sensitive feature '{sensitive_feature}' cannot be the target column.")
 
         X_test, y_test, class_names, raw_test_df = self._load_test_data_with_raw_features(job_id, session)

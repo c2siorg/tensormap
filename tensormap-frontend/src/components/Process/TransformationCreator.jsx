@@ -22,6 +22,7 @@ function TransformationCreator({ features, onAdd }) {
     "Clip Outliers",
     "Drop Missing Rows",
     "Fill Missing Values",
+    "Text Tokenization",
   ];
   const [selectedFeature, setSelectedFeature] = useState(features[0] || "");
   const [selectedTransformation, setSelectedTransformation] = useState(transformations[0]);

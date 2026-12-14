@@ -438,6 +438,19 @@ class TestDiagnostics:
         assert set(d.related_node_ids) == {"a", "b"}
         assert {n.node_id for n in a.nodes} == {"in", "a", "b", "tail"}
 
+    def test_cycle_excludes_a_one_way_bridge_between_two_cycles(self):
+        layers = [(node, {"layer_type": "dense", "units": 4}) for node in ("bridge", "a", "b", "c", "d")]
+        graph = make_graph(
+            [inp(4), *layers],
+            [("in", "a"), ("a", "b"), ("b", "a"), ("b", "bridge"), ("bridge", "c"), ("c", "d"), ("d", "c")],
+        )
+        analysis = analyze_graph(graph)
+        (diagnostic,) = analysis.diagnostics
+        assert diagnostic.code == DiagnosticCode.CYCLE
+        assert diagnostic.node_id == "a"
+        assert diagnostic.related_node_ids == ["a", "b", "c", "d"]
+        assert analysis.node("bridge").output_shape is None
+
     def test_edge_into_input_is_a_warning(self):
         graph = make_graph(
             [inp(4), ("d", {"layer_type": "dense", "units": 4})],

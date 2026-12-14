@@ -41,7 +41,7 @@ class TestPreprocessBackup:
             patch("app.services.data_process.get_settings") as mock_settings,
             patch("app.services.data_process.pd.read_csv") as mock_read_csv,
         ):
-            mock_read_csv.return_value = pd.DataFrame({"col": [1.0, 2.0]})
+            mock_read_csv.return_value = pd.DataFrame({"col": [1.0, 2.0], "other": [3.0, 4.0]})
             mock_settings.return_value.upload_folder = str(tmp_path)
             body, status = preprocess_data(
                 mock_db,
@@ -64,7 +64,7 @@ class TestPreprocessBackup:
             patch("app.services.data_process.pd.read_csv") as mock_read_csv,
             patch("app.services.data_process.shutil.copy2", side_effect=OSError("Permission denied")),
         ):
-            mock_read_csv.return_value = pd.DataFrame({"col": [1.0, 2.0]})
+            mock_read_csv.return_value = pd.DataFrame({"col": [1.0, 2.0], "other": [3.0, 4.0]})
             mock_settings.return_value.upload_folder = str(tmp_path)
             body, status = preprocess_data(
                 mock_db,

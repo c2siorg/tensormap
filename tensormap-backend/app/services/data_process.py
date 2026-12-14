@@ -793,7 +793,10 @@ def _categorical_to_numerical(df: pd.DataFrame, col: str, _params: dict | None) 
 
 
 def _drop_column(df: pd.DataFrame, col: str, _params: dict | None) -> pd.DataFrame:
-    return df.drop(columns=[col])
+    df = df.drop(columns=[col])
+    if df.columns.empty:
+        raise ValueError(f"Drop Column: Dropping column '{col}' leaves the dataset with no columns.")
+    return df
 
 
 def _require_numeric_column(series: pd.Series, col: str, operation: str) -> None:

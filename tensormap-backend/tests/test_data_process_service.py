@@ -880,6 +880,75 @@ class TestPreprocessData:
         assert status == 422
         assert body["success"] is False
 
+    @pytest.mark.parametrize(
+        ("transformation", "params"),
+        [
+            ("Min-Max Normalization", None),
+            ("Z-score Standardization", None),
+            ("Clip Outliers", {"method": "iqr"}),
+            ("Clip Outliers", {"method": "zscore"}),
+            ("Clip Outliers", {"method": "percentile"}),
+        ],
+    )
+    @patch("app.services.data_process.get_settings")
+    def test_rejects_infinite_values_in_statistical_transforms(
+        self, mock_settings, mock_db, file_id, tmp_path, transformation, params
+    ):
+        """inf/-inf make min/max/mean/std/quantiles non-finite, so these
+        transforms must reject the column instead of silently corrupting it."""
+        csv_path = tmp_path / "inf_scale.csv"
+        csv_path.write_text("x\n10.0\n20.0\ninf\n", encoding="utf-8")
+
+        inf_file = MagicMock(spec=DataFile)
+        inf_file.id = file_id
+        inf_file.file_name = "inf_scale"
+        inf_file.file_type = "csv"
+        inf_file.disk_name = "inf_scale.csv"
+
+        mock_settings.return_value.upload_folder = str(tmp_path)
+        mock_db.exec.return_value.first.return_value = inf_file
+
+        t = MagicMock()
+        t.transformation = transformation
+        t.feature = "x"
+        t.params = params
+
+        body, status = preprocess_data(mock_db, file_id, [t])
+
+        assert status == 422
+        assert body["success"] is False
+        assert "non-finite" in body["message"]
+        # The request fails before writing, so the dataset is left intact.
+        assert pd.read_csv(csv_path)["x"].tolist() == [10.0, 20.0, float("inf")]
+
+    @patch("app.services.data_process.get_settings")
+    def test_min_max_still_allows_missing_values(self, mock_settings, mock_db, file_id, tmp_path):
+        """NaN is not non-finite: it must stay allowed and be ignored by the stats."""
+        csv_path = tmp_path / "nan_scale.csv"
+        csv_path.write_text("x\n10.0\nNaN\n20.0\n", encoding="utf-8")
+
+        nan_file = MagicMock(spec=DataFile)
+        nan_file.id = file_id
+        nan_file.file_name = "nan_scale"
+        nan_file.file_type = "csv"
+        nan_file.disk_name = "nan_scale.csv"
+
+        mock_settings.return_value.upload_folder = str(tmp_path)
+        mock_db.exec.return_value.first.return_value = nan_file
+
+        t = MagicMock()
+        t.transformation = "Min-Max Normalization"
+        t.feature = "x"
+        t.params = None
+
+        body, status = preprocess_data(mock_db, file_id, [t])
+
+        assert status == 200
+        saved = pd.read_csv(csv_path)["x"].tolist()
+        assert saved[0] == 0.0
+        assert pd.isna(saved[1])
+        assert saved[2] == 1.0
+
 
 class TestDataProcessPathAndPaginationGuards:
     def test_get_file_path_rejects_upload_root_and_traversal(self, tmp_path):

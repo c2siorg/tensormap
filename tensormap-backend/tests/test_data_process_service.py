@@ -857,6 +857,70 @@ class TestPreprocessData:
         assert "species" not in df.columns
         assert any("species" in col for col in df.columns)
 
+    @patch("app.services.data_process.get_settings")
+    def test_one_hot_encoding_rejects_existing_column_name(
+        self, mock_settings, mock_db, file_id, sample_file, tmp_path
+    ):
+        """A dummy column named like an existing column must not produce duplicate headers."""
+        mock_settings.return_value.upload_folder = str(tmp_path)
+        mock_db.exec.return_value.first.return_value = sample_file
+        sample_file.columns = ["a", "a_x"]
+        original = "a,a_x\nx,5\ny,6\n"
+        (tmp_path / "iris.csv").write_text(original)
+
+        t = MagicMock()
+        t.transformation = "One Hot Encoding"
+        t.feature = "a"
+
+        body, status = preprocess_data(mock_db, file_id, [t])
+
+        assert status == 422
+        assert body["success"] is False
+        assert "'a_x'" in body["message"]
+        assert (tmp_path / "iris.csv").read_text() == original
+        assert not (tmp_path / "iris.csv.bak").exists()
+        assert sample_file.columns == ["a", "a_x"]
+        mock_db.commit.assert_not_called()
+
+    @patch("app.services.data_process.get_settings")
+    def test_one_hot_encoding_rejects_column_from_earlier_step(
+        self, mock_settings, mock_db, file_id, sample_file, tmp_path
+    ):
+        """A dummy column created earlier in the same request counts as existing."""
+        mock_settings.return_value.upload_folder = str(tmp_path)
+        mock_db.exec.return_value.first.return_value = sample_file
+        original = "a,a_b,c\nb_x,x,1\nq,y,2\n"
+        (tmp_path / "iris.csv").write_text(original)
+
+        first = MagicMock()
+        first.transformation = "One Hot Encoding"
+        first.feature = "a"
+        second = MagicMock()
+        second.transformation = "One Hot Encoding"
+        second.feature = "a_b"
+
+        body, status = preprocess_data(mock_db, file_id, [first, second])
+
+        assert status == 422
+        assert "'a_b_x'" in body["message"]
+        assert (tmp_path / "iris.csv").read_text() == original
+
+    @patch("app.services.data_process.get_settings")
+    def test_one_hot_encoding_without_collision(self, mock_settings, mock_db, file_id, sample_file, tmp_path):
+        """Columns that share a prefix but not a name are left alone."""
+        mock_settings.return_value.upload_folder = str(tmp_path)
+        mock_db.exec.return_value.first.return_value = sample_file
+        (tmp_path / "iris.csv").write_text("a,a_z\nx,5\ny,6\n")
+
+        t = MagicMock()
+        t.transformation = "One Hot Encoding"
+        t.feature = "a"
+
+        body, status = preprocess_data(mock_db, file_id, [t])
+
+        assert status == 200
+        assert (tmp_path / "iris.csv").read_text().splitlines()[0] == "a_z,a_x,a_y"
+
     def test_file_not_in_db(self, mock_db, file_id):
         mock_db.exec.return_value.first.return_value = None
 

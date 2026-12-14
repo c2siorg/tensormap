@@ -11,26 +11,29 @@ def deep_learning_model():
 
     directory = "{{data.dataset.file_name}}"
     validation_split = 1 - ({{data.dataset.training_split | default(80, true)}} / 100)
-    train_data = tf.keras.utils.image_dataset_from_directory(
-        directory,
-        validation_split=validation_split,
-        subset="training",
-        seed=123,
-        image_size=image_size,
-        batch_size=batch_size,
-        color_mode=color_mode,
-        label_mode=label_mode,
-    )
-    test_data = tf.keras.utils.image_dataset_from_directory(
-        directory,
-        validation_split=validation_split,
-        subset="validation",
-        seed=123,
-        image_size=image_size,
-        batch_size=batch_size,
-        color_mode=color_mode,
-        label_mode=label_mode,
-    )
+    dataset_kwargs = {
+        "seed": 123,
+        "image_size": image_size,
+        "batch_size": batch_size,
+        "color_mode": color_mode,
+        "label_mode": label_mode,
+    }
+    if validation_split > 0:
+        train_data = tf.keras.utils.image_dataset_from_directory(
+            directory,
+            validation_split=validation_split,
+            subset="training",
+            **dataset_kwargs,
+        )
+        test_data = tf.keras.utils.image_dataset_from_directory(
+            directory,
+            validation_split=validation_split,
+            subset="validation",
+            **dataset_kwargs,
+        )
+    else:
+        train_data = tf.keras.utils.image_dataset_from_directory(directory, **dataset_kwargs)
+        test_data = None
 
     with open("{{data.dl_model.json_file}}") as f:
         json_string = f.read()
@@ -69,7 +72,10 @@ def deep_learning_model():
 
     history = model.fit(train_data, epochs={{data.dl_model.epochs | default(10, true)}}, class_weight=class_weights)
 
-    test_loss, test_acc = model.evaluate(test_data, verbose=2)
+    if test_data is not None:
+        test_loss, test_acc = model.evaluate(test_data, verbose=2)
+    else:
+        test_loss, test_acc = None, None
 
     return history, test_loss, test_acc
 

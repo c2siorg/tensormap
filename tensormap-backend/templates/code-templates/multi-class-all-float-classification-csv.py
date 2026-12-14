@@ -13,10 +13,22 @@ def deep_learning_model():
     X = features.drop("{{data.dataset.target_field}}", axis=1)
     X = pd.get_dummies(X, dtype="float32").astype("float32")
     y = features["{{data.dataset.target_field}}"]
-    # CategoricalCrossentropy requires one-hot encoded targets; SparseCategoricalCrossentropy uses integer labels
+
+    with open("{{data.dl_model.json_file}}") as f:
+        json_string = f.read()
+    model = tf.keras.models.model_from_json(json_string, custom_objects=None)
+
+    # CategoricalCrossentropy requires one-hot encoded targets matching model output width;
+    # SparseCategoricalCrossentropy uses integer labels
     if "{{data.dl_model.loss}}" == "categorical_crossentropy":
-        y = pd.get_dummies(y)
-        y = y.astype("float32")
+        if not pd.api.types.is_numeric_dtype(y) or pd.api.types.is_bool_dtype(y):
+            y = pd.Categorical(y).codes
+        y_arr = np.asarray(y)
+        out_shape = getattr(model, "output_shape", None)
+        num_classes = out_shape[-1] if isinstance(out_shape, tuple) and len(out_shape) >= 2 else None
+        if not num_classes or num_classes < 2:
+            num_classes = (int(np.max(y_arr)) if y_arr.size > 0 else 0) + 1
+        y = tf.keras.utils.to_categorical(y_arr.ravel().astype(int), num_classes=num_classes).astype("float32")
     elif not pd.api.types.is_numeric_dtype(y) or pd.api.types.is_bool_dtype(y):
         target_dtype = "float32" if "{{data.dl_model.loss}}" == "binary_crossentropy" else "int64"
         y = pd.Series(pd.Categorical(y).codes, index=y.index, dtype=target_dtype)
@@ -27,10 +39,6 @@ def deep_learning_model():
     y_training = y[:split_index]
     x_testing = X[split_index:]
     y_testing = y[split_index:]
-
-    with open("{{data.dl_model.json_file}}") as f:
-        json_string = f.read()
-    model = tf.keras.models.model_from_json(json_string, custom_objects=None)
 
     model.compile(
         optimizer="{{data.dl_model.optimizer | default('adam', true)}}",

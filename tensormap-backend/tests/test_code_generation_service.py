@@ -712,7 +712,9 @@ class TestTemplateOneHotEncoding:
         }
         rendered = template.render(data=data)
         assert 'if "categorical_crossentropy" == "categorical_crossentropy":' in rendered
-        assert "y = pd.get_dummies(y)" in rendered
+        assert "tf.keras.utils.to_categorical" in rendered
+        assert 'getattr(model, "output_shape", None)' in rendered
+        assert "y = pd.get_dummies(y)" not in rendered
 
     def test_multi_class_template_raw_labels_for_sparse_categorical_crossentropy(self, template_env):
         template = template_env.get_template(CODE_TEMPLATE_FOLDER + "multi-class-all-float-classification-csv.py")

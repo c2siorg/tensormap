@@ -286,3 +286,84 @@ class TestGeneratedCodeEndToEndExecution:
 
         assert math.isfinite(ns["test_loss"])
         assert math.isfinite(ns["test_acc"])
+
+    def test_classification_categorical_loss_missing_class_uses_model_output_width(self, tmp_path, monkeypatch):
+        rng = np.random.default_rng(29)
+        df = pd.DataFrame(
+            {
+                "f1": np.concatenate([rng.normal(0.0, 0.4, 15), rng.normal(3.0, 0.4, 15)]),
+                "f2": np.concatenate([rng.normal(1.0, 0.4, 15), rng.normal(-2.0, 0.4, 15)]),
+                # Label 1 intentionally absent; three-output model must keep label 2 in column 2.
+                "label": [0] * 15 + [2] * 15,
+            }
+        )
+        df.to_csv(tmp_path / "missing_cls.csv", index=False)
+
+        model_json = _write_sequential_model_json(
+            tmp_path, "cls_missing_class", input_dim=2, output_units=3, activation="softmax"
+        )
+        model = _make_model_config(
+            model_name="cls_missing_class",
+            model_type=ProblemType.CLASSIFICATION,
+            target_field="label",
+            training_split=80,
+            loss=LossFunction.CATEGORICAL_CROSSENTROPY,
+            class_weight_mode="balanced",
+            graph_json=json.loads(model_json),
+        )
+        file = SimpleNamespace(file_name="missing_cls.csv", file_type="csv")
+        db = _mock_db_sequence(model, file)
+
+        code = generate_code("cls_missing_class", db)
+        captured: dict[str, np.ndarray] = {}
+        orig_fit = tf.keras.Model.fit
+
+        def _spy_fit(self, x=None, y=None, **kwargs):
+            captured["y_train"] = np.asarray(y)
+            return orig_fit(self, x=x, y=y, **kwargs)
+
+        monkeypatch.setattr(tf.keras.Model, "fit", _spy_fit)
+        monkeypatch.chdir(tmp_path)
+        ns: dict = {}
+        exec(compile(code, "<cls_missing_class>", "exec"), ns, ns)
+
+        assert captured["y_train"].shape == (24, 3)
+        assert np.all(captured["y_train"][:, 1] == 0.0)
+        assert np.any(captured["y_train"][:, 2] == 1.0)
+        assert math.isfinite(ns["test_loss"])
+        assert math.isfinite(ns["test_acc"])
+
+    def test_image_classification_full_training_split_skips_validation_subset(self, tmp_path, monkeypatch):
+        img_root = tmp_path / "full_split_imgs"
+        for cls_name, color in (("red", (220, 20, 20)), ("blue", (20, 20, 220))):
+            cls_dir = img_root / cls_name
+            cls_dir.mkdir(parents=True)
+            img_arr = np.broadcast_to(np.array(color, dtype=np.uint8), (16, 16, 3))
+            png_bytes = tf.image.encode_png(tf.constant(img_arr, dtype=tf.uint8)).numpy()
+            for idx in range(4):
+                (cls_dir / f"{cls_name}_{idx}.png").write_bytes(png_bytes)
+
+        model_json = _write_sequential_model_json(
+            tmp_path, "img_full_split", input_dim=(16, 16, 3), output_units=2, activation="softmax"
+        )
+        model = _make_model_config(
+            model_name="img_full_split",
+            model_type=ProblemType.IMAGE_CLASSIFICATION,
+            target_field=None,
+            training_split=100,
+            loss=LossFunction.CATEGORICAL_CROSSENTROPY,
+            batch_size=4,
+            graph_json=json.loads(model_json),
+        )
+        file = SimpleNamespace(file_name="full_split_imgs.zip", file_type="zip")
+        image_props = SimpleNamespace(image_size=16, batch_size=4, color_mode="rgb", label_mode="int")
+        db = _mock_db_sequence(model, file, image_props)
+
+        code = generate_code("img_full_split", db)
+        monkeypatch.chdir(tmp_path)
+        ns: dict = {}
+        exec(compile(code, "<img_full_split>", "exec"), ns, ns)
+
+        assert len(ns["history"].history["loss"]) == 1
+        assert ns["test_loss"] is None
+        assert ns["test_acc"] is None

@@ -5,7 +5,13 @@
  */
 
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import { canSaveModel, generateModelJSON, getConnectionError } from "../Helpers";
+import {
+  canSaveModel,
+  generateModelJSON,
+  getConnectionError,
+  validateShapeParam,
+  validateParamValue,
+} from "../Helpers";
 import * as registryHook from "../../../hooks/useLayerRegistry";
 import type { LayerRegistryResponse, LayerSpec } from "../../../types/registry";
 
@@ -448,6 +454,45 @@ describe("Helpers", () => {
       expect(err).toBeNull();
     });
 
+    it("rejects direct cycle connections", () => {
+      const edge = { id: "e1", source: "concat-1", target: "dense-1" };
+      const err = getConnectionError(
+        { source: "dense-1", target: "concat-1", sourceHandle: null, targetHandle: "input-0" },
+        [denseNode, concatNode],
+        [edge],
+      );
+      expect(err).toBe("This connection would create a cycle");
+    });
+
+    it("rejects transitive cycle connections", () => {
+      const dense2 = { ...denseNode, id: "dense-2" };
+      const edges = [
+        { id: "e1", source: "concat-1", target: "dense-1" },
+        { id: "e2", source: "dense-1", target: "dense-2" },
+      ];
+      const err = getConnectionError(
+        { source: "dense-2", target: "concat-1", sourceHandle: null, targetHandle: "input-0" },
+        [concatNode, denseNode, dense2],
+        edges,
+      );
+      expect(err).toBe("This connection would create a cycle");
+    });
+
+    it("allows valid skip connections without cycles", () => {
+      const dense2 = { ...denseNode, id: "dense-2" };
+      const edges = [
+        { id: "e1", source: "in-1", target: "dense-1" },
+        { id: "e2", source: "dense-1", target: "concat-1", targetHandle: "input-0" },
+        { id: "e3", source: "in-1", target: "dense-2" },
+      ];
+      const err = getConnectionError(
+        { source: "dense-2", target: "concat-1", sourceHandle: null, targetHandle: "input-1" },
+        [inputNode, denseNode, dense2, concatNode],
+        edges,
+      );
+      expect(err).toBeNull();
+    });
+
     it("accepts multi-dimensional string and array shapes for input layer", () => {
       const stringRegistry: LayerRegistryResponse = {
         ...mockRegistryData,
@@ -510,6 +555,79 @@ describe("Helpers", () => {
         expect(res.valid).toBe(false);
         expect(res.errors.some((e) => e.field === "shape")).toBe(true);
       }
+    });
+
+    it("rejects null and undefined shape values with a clear message", () => {
+      const expected = "shape must be an integer or comma-separated integers (e.g., 28,28,3)";
+      expect(validateShapeParam("shape", null)).toBe(expected);
+      expect(validateShapeParam("shape", undefined)).toBe(expected);
+    });
+
+    it("rejects model names with invalid characters", () => {
+      for (const badName of ["my model", "my/model", "model@1"]) {
+        const res = canSaveModel(badName, { nodes: [], edges: [] }, mockRegistryData);
+        expect(res.valid).toBe(false);
+        expect(res.errors[0].field).toBe("name");
+        expect(res.errors[0].message).toBe(
+          "Model name can only contain letters, numbers, hyphens, and underscores",
+        );
+      }
+    });
+  });
+
+  describe("validateParamValue", () => {
+    it("rejects booleans, whitespace strings, and non-finite numbers for numeric params", () => {
+      const intSpec = { name: "units", type: "int" as const, required: false, default: 32, min: 0 };
+      const floatSpec = {
+        name: "rate",
+        type: "float" as const,
+        required: false,
+        default: 0.5,
+        min: 0,
+      };
+      expect(validateParamValue("units", true, intSpec)).toBe("units must be an integer");
+      expect(validateParamValue("units", "   ", intSpec)).toBe("units must be an integer");
+      expect(validateParamValue("rate", false, floatSpec)).toBe("rate must be a number");
+      expect(validateParamValue("rate", "   ", floatSpec)).toBe("rate must be a number");
+      expect(validateParamValue("rate", Infinity, floatSpec)).toBe("rate must be a number");
+    });
+  });
+
+  describe("generateModelJSON", () => {
+    it("preserves sourceHandle and targetHandle when present and omits them when nullish", () => {
+      const json = generateModelJSON({
+        nodes: [
+          {
+            id: "in-1",
+            type: "genericlayer",
+            position: { x: 0, y: 0 },
+            data: { layerType: "input", params: { shape: 10 } },
+          },
+          {
+            id: "concat-1",
+            type: "genericlayer",
+            position: { x: 200, y: 0 },
+            data: { layerType: "concatenate", params: { axis: -1 } },
+          },
+        ],
+        edges: [
+          { id: "e1", source: "in-1", target: "concat-1", targetHandle: "input-0" },
+          {
+            id: "e2",
+            source: "in-1",
+            target: "concat-1",
+            sourceHandle: "out-0",
+            targetHandle: "input-1",
+          },
+          { id: "e3", source: "in-1", target: "concat-1", sourceHandle: null, targetHandle: null },
+        ],
+      });
+
+      expect(json.edges).toEqual([
+        { source: "in-1", target: "concat-1", targetHandle: "input-0" },
+        { source: "in-1", target: "concat-1", sourceHandle: "out-0", targetHandle: "input-1" },
+        { source: "in-1", target: "concat-1" },
+      ]);
     });
   });
 });

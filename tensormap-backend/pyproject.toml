@@ -2,7 +2,7 @@
 name = "tensormap-backend"
 version = "0.1.0"
 description = "TensorMap Python Server"
-requires-python = ">=3.12"
+requires-python = ">=3.12,<3.13"
 dependencies = [
     "fastapi>=0.115",
     "uvicorn[standard]>=0.34",
@@ -15,13 +15,17 @@ dependencies = [
     "numpy>=1.24",
     "pandas>=2.1",
     "tensorflow>=2.16,<2.17",
-    "keras>=3.0,<3.14",
+    # keras 3.16 calls np.array(copy=None), which the numpy 1.26 that tensorflow 2.16 needs rejects
+    "keras>=3,<3.16",
     "protobuf>=4.25,<5",
     "flatten-json>=0.1.13",
     "Jinja2>=3.1",
     "python-multipart>=0.0.9",
     "Werkzeug>=3.0",
+    # onnx 1.19.0 needs ml-dtypes>=0.5, but tensorflow 2.16 requires 0.3.x
+    # https://github.com/onnx/tensorflow-onnx/issues/2504
     "tf2onnx>=1.16",
+    "onnx>=1.17,<1.19",
     "scikit-learn>=1.4",
     "scipy>=1.11",
 ]

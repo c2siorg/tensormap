@@ -13,6 +13,7 @@ from app.config import get_settings
 from app.models.data import DataFile
 from app.models.ml import ModelBasic
 from app.models.project import Project
+from app.models.training_job import TrainingJob
 from app.schemas.project import ProjectCreateRequest, ProjectUpdateRequest
 from app.shared.constants import MODEL_GENERATION_LOCATION, MODEL_GENERATION_TYPE
 from app.shared.logging_config import get_logger
@@ -53,6 +54,8 @@ def create_project_service(db: Session, data: ProjectCreateRequest) -> tuple:
 
 def get_all_projects_service(db: Session, offset: int = 0, limit: int = 50) -> tuple:
     """Return a paginated list of projects with aggregated file and model counts."""
+    if offset < 0 or not (1 <= limit <= 200):
+        return _resp(400, False, "Invalid pagination parameters: offset must be >= 0 and limit between 1 and 200")
     try:
         total = db.exec(select(func.count()).select_from(Project)).one()
 
@@ -166,15 +169,10 @@ def delete_project_service(db: Session, project_id: uuid_pkg.UUID) -> tuple:
         data_files = db.exec(select(DataFile).where(DataFile.project_id == project_id)).all()
         models = db.exec(select(ModelBasic).where(ModelBasic.project_id == project_id)).all()
 
-        # Clean up exported model directories before the DB cascade removes the TrainingJob records
+        job_ids: list[str] = []
         for model in models:
             if model.id is not None:
-                try:
-                    from app.services.model_export import delete_model_exports
-
-                    delete_model_exports(model.id, db)
-                except Exception as e:
-                    logger.warning("Failed to clean up exports for model %s: %s", model.id, e)
+                job_ids.extend(db.exec(select(TrainingJob.id).where(TrainingJob.model_id == model.id)).all())
 
         db.delete(project)
         db.commit()
@@ -183,15 +181,31 @@ def delete_project_service(db: Session, project_id: uuid_pkg.UUID) -> tuple:
         logger.exception("Error deleting project")
         return _resp(500, False, "An error occurred while deleting the project")
 
+    try:
+        from app.services.model_export import delete_exports_for_job_ids
+
+        delete_exports_for_job_ids(job_ids)
+    except Exception as e:
+        logger.warning("Failed to clean up exports for project %s: %s", project_id, e)
+
     # Disk cleanup runs after the DB commit so that a failed commit never
     # orphans disk records. The trade-off: if the process is interrupted
     # between commit and cleanup, orphaned files remain with no DB record
     # to retry from. This is acceptable because the files are scoped to a
     # project that has been intentionally deleted.
+    def _is_contained(base_dir: str, candidate: str) -> bool:
+        if os.path.dirname(candidate) != base_dir or os.path.islink(candidate):
+            return False
+        resolved = os.path.realpath(candidate)
+        try:
+            return os.path.commonpath([base_dir, resolved]) == base_dir and resolved != base_dir
+        except ValueError:
+            return False
+
     n_files = 0
     for file in data_files:
-        file_path = os.path.realpath(os.path.join(upload_folder, file.disk_name))
-        if not file_path.startswith(upload_folder + os.sep):
+        file_path = os.path.join(upload_folder, file.disk_name)
+        if not _is_contained(upload_folder, file_path):
             logger.warning("Path traversal blocked for disk_name=%s", file.disk_name)
             continue
         with contextlib.suppress(FileNotFoundError):
@@ -200,7 +214,7 @@ def delete_project_service(db: Session, project_id: uuid_pkg.UUID) -> tuple:
             n_files += 1
 
         bak_path = file_path + ".bak"
-        if os.path.isfile(bak_path):
+        if _is_contained(upload_folder, bak_path) and os.path.isfile(bak_path):
             with contextlib.suppress(FileNotFoundError):
                 os.remove(bak_path)
 
@@ -209,16 +223,16 @@ def delete_project_service(db: Session, project_id: uuid_pkg.UUID) -> tuple:
             # stripping the extension (e.g. data_abc123.zip -> data_abc123/).
             # This mirrors the convention in add_file_service in data_upload.py.
             extract_dir_name = file.disk_name.rsplit(".", 1)[0]
-            extract_path = os.path.realpath(os.path.join(upload_folder, extract_dir_name))
-            if extract_path.startswith(upload_folder + os.sep):
+            extract_path = os.path.join(upload_folder, extract_dir_name)
+            if _is_contained(upload_folder, extract_path):
                 shutil.rmtree(extract_path, ignore_errors=True)
 
     # Remove generated model JSON files from disk.
     n_models = 0
     for model in models:
         if model.model_name:
-            json_path = os.path.realpath(os.path.join(model_json_dir, model.model_name + MODEL_GENERATION_TYPE))
-            if json_path.startswith(model_json_dir + os.sep):
+            json_path = os.path.join(model_json_dir, model.model_name + MODEL_GENERATION_TYPE)
+            if _is_contained(model_json_dir, json_path):
                 with contextlib.suppress(FileNotFoundError):
                     os.remove(json_path)
                     n_models += 1

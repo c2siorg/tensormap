@@ -22,6 +22,7 @@ import {
 } from "../services/socketService";
 import { getTrainingJob } from "../services/ModelServices";
 import {
+  BestCheckpoint,
   EpochMetric,
   EpochMetricUpdate,
   LegacyTrainingMetricsEvent,
@@ -44,6 +45,7 @@ interface UseTrainingMetricsReturn {
   isCancelled: boolean;
   resumable: boolean;
   checkpointEpoch: number | null;
+  bestCheckpoint?: BestCheckpoint | null;
 }
 
 export function mergeEpochMetric(
@@ -136,6 +138,7 @@ export function useTrainingMetrics(
   const [cancelRequested, setCancelRequested] = useState(false);
   const [startedAt, setStartedAt] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [bestCheckpoint, setBestCheckpoint] = useState<BestCheckpoint | null>(null);
   const [isSocketConnected, setIsSocketConnected] = useState(true);
   const [resumable, setResumable] = useState(false);
   const [checkpointEpoch, setCheckpointEpoch] = useState<number | null>(null);
@@ -144,13 +147,23 @@ export function useTrainingMetrics(
   const jobMetaRequestRef = useRef(0);
   const pollingIntervalRef = useRef<NodeJS.Timeout | null>(null);
 
-  // Fetch metrics from API (fallback or initial load)
+  // Reset state when jobId changes
+  useEffect(() => {
+    setMetrics([]);
+    setStatus("idle");
+    setCurrentEpoch(0);
+    setCancelRequested(false);
+    setStartedAt(null);
+    setError(null);
+    setBestCheckpoint(null);
+  }, [jobId]);
+
+  // Fetch metrics from API (fallback, catch-up, or initial load)
   const fetchMetrics = useCallback(async () => {
     if (!jobId) return;
 
     try {
       const response = await axios.get(`${urls.BACKEND_TRAINING_JOB}/${jobId}/metrics`);
-      // Backend returns {success, message, data: [...metrics...]}
       if (response.data && response.data.data && Array.isArray(response.data.data)) {
         setMetrics((previous) => mergeEpochMetrics(previous, response.data.data));
         setCurrentEpoch((previous) => Math.max(previous, response.data.data.length));
@@ -160,7 +173,7 @@ export function useTrainingMetrics(
     }
   }, [jobId]);
 
-  // Read resume metadata for terminal jobs (cancelled/failed -> button).
+  // Read resume and checkpoint metadata for jobs.
   const fetchJobMeta = useCallback(async () => {
     if (!jobId) return;
     const requestId = ++jobMetaRequestRef.current;
@@ -169,6 +182,14 @@ export function useTrainingMetrics(
       if (requestId !== jobMetaRequestRef.current) return;
       setResumable(Boolean(job?.resumable));
       setCheckpointEpoch(typeof job?.checkpoint_epoch === "number" ? job.checkpoint_epoch : null);
+      if (job?.best_checkpoint) {
+        setBestCheckpoint({
+          epoch: job.best_checkpoint.epoch,
+          metric: job.best_checkpoint.metric,
+          value: job.best_checkpoint.value,
+          restored: job.best_checkpoint.restored,
+        });
+      }
     } catch (err) {
       if (requestId === jobMetaRequestRef.current) {
         logger.error("Failed to fetch training job metadata:", err);
@@ -186,6 +207,13 @@ export function useTrainingMetrics(
       if (data.started_at) {
         setStartedAt(data.started_at);
       }
+      if (data.best_checkpoint) {
+        setBestCheckpoint({
+          epoch: data.best_checkpoint.epoch,
+          metric: data.best_checkpoint.metric,
+          value: data.best_checkpoint.value,
+        });
+      }
     } else if ("type" in data && data.type === "metrics") {
       // Live metrics use the same one-record-per-epoch shape as catch-up.
       const newMetric = toEpochMetricUpdate(data);
@@ -201,6 +229,8 @@ export function useTrainingMetrics(
       if (data.error) {
         setError(data.error);
       }
+    } else if ("type" in data && data.type === "checkpoint") {
+      setBestCheckpoint({ epoch: data.epoch, metric: data.metric, value: data.value });
     }
   }, []);
 
@@ -305,5 +335,6 @@ export function useTrainingMetrics(
     isCancelled: status === "cancelled",
     resumable,
     checkpointEpoch,
+    bestCheckpoint,
   };
 }

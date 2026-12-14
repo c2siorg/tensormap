@@ -165,14 +165,24 @@ class EvaluationService:
             logger.exception("Failed to load model from %s", model_path)
             raise AppException(500, f"Failed to load trained model: {err}") from err
 
+    def _resolve_csv_path(self, data_file: DataFile, not_found_prefix: str = "Dataset file") -> Path:
+        """Validate CSV file_type, enforce upload_folder containment, and verify file exists."""
+        if data_file.file_type != "csv":
+            raise AppException(400, "Holdout evaluation is only supported for tabular CSV datasets.")
+
+        upload_folder = Path(get_settings().upload_folder).resolve()
+        file_path = (upload_folder / data_file.disk_name).resolve()
+        if not file_path.is_relative_to(upload_folder) or file_path == upload_folder:
+            raise AppException(400, f"Invalid path for {not_found_prefix.lower()}.")
+        if not file_path.exists():
+            raise AppException(404, f"{not_found_prefix} not found on disk at {file_path}")
+        return file_path
+
     def _get_training_feature_names_and_classes(
         self, training_data_file: DataFile, target_field: str | None
     ) -> tuple[list[str], list[str]]:
         """Inspects the training dataset to extract expected feature columns and class names."""
-        upload_folder = get_settings().upload_folder
-        file_path = Path(upload_folder) / training_data_file.disk_name
-        if not file_path.exists():
-            raise AppException(404, f"Training dataset file not found at {file_path}")
+        file_path = self._resolve_csv_path(training_data_file, "Training dataset file")
 
         try:
             df = pd.read_csv(file_path).dropna()
@@ -208,10 +218,7 @@ class EvaluationService:
         if not data_file:
             raise AppException(404, f"Dataset file {file_id} not found")
 
-        upload_folder = get_settings().upload_folder
-        file_path = Path(upload_folder) / data_file.disk_name
-        if not file_path.exists():
-            raise AppException(404, f"Dataset file not found on disk at {file_path}")
+        file_path = self._resolve_csv_path(data_file, "Dataset file")
 
         try:
             df = pd.read_csv(file_path)
@@ -234,6 +241,8 @@ class EvaluationService:
         session: Session,
     ) -> BatchEvaluationResponse:
         """Evaluates a trained model against an uploaded holdout dataset."""
+        if batch_size < 1:
+            raise AppException(400, "batch_size must be at least 1.")
         _, model, training_data_file = self._get_job_and_model(job_id, session, file_id=file_id)
         problem_type = self._resolve_problem_type_str(model.model_type)
 

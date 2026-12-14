@@ -39,6 +39,10 @@ export function validateShapeParam(
 ): string | null {
   const minBound = min ?? 1;
 
+  if (value === null || value === undefined) {
+    return `${paramName} must be an integer or comma-separated integers (e.g., 28,28,3)`;
+  }
+
   if (typeof value === "number") {
     if (!Number.isInteger(value)) {
       return `${paramName} dimensions must be integers`;
@@ -114,6 +118,9 @@ export function validateParamValue(paramName: string, value: any, spec: ParamSpe
 
   // Type-specific validation
   if (spec.type === "int") {
+    if (typeof value === "boolean" || (typeof value === "string" && value.trim() === "")) {
+      return `${paramName} must be an integer`;
+    }
     const num = Number(value);
     if (!Number.isInteger(num)) {
       return `${paramName} must be an integer`;
@@ -127,8 +134,11 @@ export function validateParamValue(paramName: string, value: any, spec: ParamSpe
   }
 
   if (spec.type === "float") {
+    if (typeof value === "boolean" || (typeof value === "string" && value.trim() === "")) {
+      return `${paramName} must be a number`;
+    }
     const num = Number(value);
-    if (isNaN(num)) {
+    if (!Number.isFinite(num)) {
       return `${paramName} must be a number`;
     }
     if (spec.min !== undefined && spec.min !== null && num < spec.min) {
@@ -229,6 +239,24 @@ interface Connection {
  * no self-loops, no duplicate edges, and one input per layer unless the layer's
  * registry spec is flagged `merge` (Concatenate).
  */
+function createsCycle(source: string, target: string, edges: any[]): boolean {
+  const visited = new Set<string>([target]);
+  const queue: string[] = [target];
+  while (queue.length > 0) {
+    const current = queue.shift()!;
+    if (current === source) {
+      return true;
+    }
+    for (const edge of edges) {
+      if (edge.source === current && !visited.has(edge.target)) {
+        visited.add(edge.target);
+        queue.push(edge.target);
+      }
+    }
+  }
+  return false;
+}
+
 export function getConnectionError(
   connection: Connection,
   nodes: any[],
@@ -274,6 +302,10 @@ export function getConnectionError(
     }
   }
 
+  if (createsCycle(source, target, edges)) {
+    return "This connection would create a cycle";
+  }
+
   return null;
 }
 
@@ -294,6 +326,15 @@ export function canSaveModel(
       nodeId: "model",
       field: "name",
       message: "Model name is required",
+    });
+    return { valid: false, errors };
+  }
+
+  if (!/^[A-Za-z0-9_-]+$/.test(modelName.trim())) {
+    errors.push({
+      nodeId: "model",
+      field: "name",
+      message: "Model name can only contain letters, numbers, hyphens, and underscores",
     });
     return { valid: false, errors };
   }
@@ -415,6 +456,8 @@ export function generateModelJSON(modelData: ModelData) {
   const edges = modelData.edges.map((edge) => ({
     source: edge.source,
     target: edge.target,
+    ...(edge.sourceHandle != null ? { sourceHandle: edge.sourceHandle } : {}),
+    ...(edge.targetHandle != null ? { targetHandle: edge.targetHandle } : {}),
   }));
 
   return { nodes, edges };

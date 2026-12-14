@@ -23,6 +23,7 @@ from app.models.ml import ModelBasic
 from app.models.training_job import TrainingJob, TrainingStatus
 from app.schemas.training import JobReproducibilityResponse, TrainingStartRequest
 from app.services.dataset_quality import analyze_dataset_quality
+from app.services.training_preflight import model_dataset_shape_error
 from app.services.training_resume import mark_resume_launch_failed, prepare_resume, resume_state
 from app.services.training_service import (
     check_concurrency_limit,
@@ -70,6 +71,12 @@ async def start_training(request: TrainingStartRequest, db: Session = Depends(ge
             "Training configuration not set. Please configure training parameters first.",
         )
 
+    from app.shared.enums import validate_metric_for_problem_type
+
+    metric_err = validate_metric_for_problem_type(model.metric, model.model_type)
+    if metric_err is not None:
+        raise AppException(400, metric_err)
+
     # Reject early if we're already at the concurrency limit (raises 429).
     check_concurrency_limit(db)
 
@@ -89,13 +96,9 @@ async def start_training(request: TrainingStartRequest, db: Session = Depends(ge
         message = "; ".join(blocking_messages) or "Resolve the blocking dataset quality issues before training."
         raise AppException(400, f"Dataset quality checks prevent training: {message}")
 
-    if model.metric and model.model_type is not None:
-        try:
-            metric = Metric(model.metric)
-        except ValueError:
-            raise AppException(400, f"Metric {model.metric!r} is not supported.") from None
-        if metric not in metrics_for_problem_type(model.model_type):
-            raise AppException(400, f"Metric {model.metric!r} cannot be used for this problem type.")
+    shape_error = model_dataset_shape_error(model, quality_report)
+    if shape_error:
+        raise AppException(400, shape_error)
 
     hyperparams = {
         "optimizer": request.optimizer or model.optimizer,
@@ -123,6 +126,14 @@ async def start_training(request: TrainingStartRequest, db: Session = Depends(ge
             hyperparams["reduce_lr_min_lr"] = request.reduce_lr_min_lr
         if request.reduce_lr_monitor is not None:
             hyperparams["reduce_lr_monitor"] = request.reduce_lr_monitor
+    if request.restore_best_weights is not None:
+        hyperparams["restore_best_weights"] = request.restore_best_weights
+    if request.checkpoint_monitor is not None:
+        hyperparams["checkpoint_monitor"] = request.checkpoint_monitor
+    if request.checkpoint_mode is not None:
+        hyperparams["checkpoint_mode"] = request.checkpoint_mode
+    if request.checkpoint_min_delta is not None:
+        hyperparams["checkpoint_min_delta"] = request.checkpoint_min_delta
     job = create_training_job(
         model_id=model.id,
         project_id=model.project_id,
@@ -162,6 +173,8 @@ def list_training_jobs(
             "status": j.status.value,
             "started_at": j.started_at.isoformat() if j.started_at else None,
             "completed_at": j.completed_at.isoformat() if j.completed_at else None,
+            "hyperparams": j.hyperparams or {},
+            **resume_state(j),
         }
         for j in jobs
     ]
@@ -182,6 +195,7 @@ def get_training_job(job: TrainingJob = Depends(get_job_or_404), db: Session = D
         "latest_metrics": get_latest_metrics(job.id, db),
         "reproducibility": job.reproducibility,
         **resume_state(job),
+        "best_checkpoint": (job.analysis_cache or {}).get("best_checkpoint"),
     }
     return JSONResponse(status_code=200, content=_envelope("Training job retrieved", data))
 

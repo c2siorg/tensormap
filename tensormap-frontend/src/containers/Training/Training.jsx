@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef, useCallback } from "react";
+import { useState, useEffect, useRef, useCallback, useMemo } from "react";
 import { useParams } from "react-router-dom";
 import { Trash2 } from "lucide-react";
 import { useRecoilState, useRecoilValue } from "recoil";
@@ -27,6 +27,13 @@ import logger from "../../shared/logger";
 import FeedbackDialog from "../../components/shared/FeedbackDialog";
 import Result from "../../components/ResultPanel/Result/Result";
 import TrainingMetricsChart from "@/components/training/TrainingMetricsChart";
+import TrainingRunsPanel from "@/components/training/TrainingRunsPanel";
+import AdvancedTrainingSettings, {
+  buildAdvancedTrainingPayload,
+  defaultAdvancedTrainingConfig,
+  trainingMonitors,
+  validateAdvancedTraining,
+} from "@/components/training/AdvancedTrainingSettings";
 import DatasetQualityReport from "@/components/training/DatasetQualityReport";
 import useDatasetQualityReport from "@/hooks/useDatasetQualityReport";
 import ExportPanel from "@/components/export/ExportPanel";
@@ -34,12 +41,14 @@ import ReproducibilityDetails from "@/components/training/ReproducibilityDetails
 import {
   download_code,
   runModel,
+  resumeModelTraining,
   getTrainingHistory,
   updateTrainingConfig,
   deleteModel,
 } from "../../services/ModelServices";
 import { getAllFiles } from "../../services/FileServices";
-import { getTrainingSocket } from "../../services/socketService";
+import { getTrainingJobs } from "../../services/comparisonService";
+import { cancelJob, getTrainingSocket } from "../../services/socketService";
 import {
   models as modelListAtom,
   trainingHistory as trainingHistoryAtom,
@@ -55,8 +64,8 @@ const optimizerOptions = [
 ];
 
 const metricOptions = [
-  { key: "acc_1", label: "Accuracy", value: "accuracy" },
-  { key: "acc_2", label: "MSE", value: "mse" },
+  { key: "acc_1", label: "Accuracy", value: "accuracy", group: "Classification" },
+  { key: "acc_2", label: "MSE", value: "mse", group: "Regression" },
 ];
 
 // Values must match the LossFunction enum on the backend.
@@ -115,7 +124,14 @@ export default function Training() {
 
   const [selectedModel, setSelectedModel] = useState(null);
   const [activeJobId, setActiveJobId] = useState(null);
+  const [activeTotalEpochs, setActiveTotalEpochs] = useState(0);
   const [chartKey, setChartKey] = useState(0);
+  const [recentRuns, setRecentRuns] = useState([]);
+  const [runsLoading, setRunsLoading] = useState(false);
+  const [runsError, setRunsError] = useState(null);
+  const [runsBusyJobId, setRunsBusyJobId] = useState(null);
+  const [runsVersion, setRunsVersion] = useState(0);
+  const refreshRuns = useCallback(() => setRunsVersion((version) => version + 1), []);
   const [completedJobInfo, setCompletedJobInfo] = useState(null); // { jobId, modelName }
   const [resultValues, setResultValues] = useState([]);
   const [isLoading, setIsLoading] = useState(false);
@@ -154,6 +170,20 @@ export default function Training() {
     training_split: "",
     class_weight_mode: "none",
   });
+  const [advancedSettings, setAdvancedConfig] = useState(defaultAdvancedTrainingConfig);
+  const monitors = useMemo(
+    () => trainingMonitors(trainingConfig.metric, trainingConfig.training_split),
+    [trainingConfig.metric, trainingConfig.training_split],
+  );
+  const advancedConfig = useMemo(() => {
+    const supported = (name) => (monitors.includes(name) ? name : monitors[0]);
+    return {
+      ...advancedSettings,
+      earlyStoppingMonitor: supported(advancedSettings.earlyStoppingMonitor),
+      reduceLrMonitor: supported(advancedSettings.reduceLrMonitor),
+    };
+  }, [advancedSettings, monitors]);
+  const [advancedErrors, setAdvancedErrors] = useState({});
   // Until a problem type is chosen every loss is listed; afterwards only the ones that fit it.
   const problemLossGroup = problemTypeOptions.find(
     (o) => o.value === trainingConfig.problem_type_id,
@@ -582,6 +612,14 @@ export default function Training() {
       return;
     }
 
+    const advancedValidationErrors = validateAdvancedTraining(advancedConfig);
+    if (Object.keys(advancedValidationErrors).length > 0) {
+      setAdvancedErrors(advancedValidationErrors);
+      return;
+    }
+    setAdvancedErrors({});
+    const advancedOverrides = buildAdvancedTrainingPayload(advancedConfig);
+
     if (!socketRef.current?.connected) {
       setResultValues([
         "Cannot start training: not connected to server. Please wait and try again.",
@@ -592,6 +630,7 @@ export default function Training() {
     setResultValues([]);
     setIsLoading(true);
     setActiveJobId(null);
+    setActiveTotalEpochs(Number(trainingConfig.epochs) || 0);
     setCompletedJobInfo(null); // Clear previous completed job
 
     timeoutRef.current = setTimeout(() => {
@@ -600,10 +639,16 @@ export default function Training() {
       setResultValues(["Training timed out. The model may still be running on the server."]);
     }, 300000);
 
-    runModel(selectedModel, projectId)
+    const trainingRequest =
+      Object.keys(advancedOverrides).length > 0
+        ? runModel(selectedModel, projectId, advancedOverrides)
+        : runModel(selectedModel, projectId);
+
+    trainingRequest
       .then((job) => {
         clearTimeout(timeoutRef.current);
         setActiveJobId(job.job_id);
+        setRunsVersion((value) => value + 1);
         setIsLoading(false);
       })
       .catch((error) => {
@@ -627,6 +672,8 @@ export default function Training() {
     isSavedConfigurationCurrent,
     qualityReportLoading,
     qualityReportBlocksTraining,
+    trainingConfig.epochs,
+    advancedConfig,
   ]);
 
   const handleClear = () => {
@@ -635,6 +682,72 @@ export default function Training() {
     setActiveJobId(null);
     setCompletedJobInfo(null); // Also clear completed job info
   };
+
+  useEffect(() => {
+    if (!selectedModel) {
+      setRecentRuns([]);
+      setRunsError(null);
+      setRunsLoading(false);
+      return;
+    }
+
+    let cancelled = false;
+    setRunsLoading(true);
+    setRunsError(null);
+    getTrainingJobs(selectedModel)
+      .then((resp) => {
+        if (!cancelled) setRecentRuns(resp.data?.data ?? []);
+      })
+      .catch((error) => {
+        if (!cancelled) {
+          logger.error("Failed to load recent runs:", error);
+          setRunsError(error.response?.data?.message ?? "Failed to load recent runs.");
+        }
+      })
+      .finally(() => {
+        if (!cancelled) setRunsLoading(false);
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [selectedModel, runsVersion]);
+
+  const handleResumeRun = useCallback(
+    async (run) => {
+      setRunsBusyJobId(run.job_id);
+      setRunsError(null);
+      try {
+        await resumeModelTraining(run.job_id);
+        setResultValues([]);
+        setCompletedJobInfo(null);
+        setActiveTotalEpochs(Number(run.hyperparams?.epochs) || Number(trainingConfig.epochs) || 0);
+        setActiveJobId(run.job_id);
+        setChartKey((value) => value + 1);
+        setRunsVersion((value) => value + 1);
+      } catch (error) {
+        setRunsError(
+          error.response?.data?.message ?? error.message ?? "Could not resume training.",
+        );
+      } finally {
+        setRunsBusyJobId(null);
+      }
+    },
+    [trainingConfig.epochs],
+  );
+
+  const handleCancelRun = useCallback(async (run) => {
+    setRunsBusyJobId(run.job_id);
+    setRunsError(null);
+    try {
+      await cancelJob(run.job_id);
+      setRunsVersion((value) => value + 1);
+    } catch (error) {
+      setRunsError(error.response?.data?.message ?? error.message ?? "Could not cancel training.");
+    } finally {
+      setRunsBusyJobId(null);
+    }
+  }, []);
 
   const handleDeleteClick = (model, e) => {
     e.stopPropagation();
@@ -816,13 +929,14 @@ export default function Training() {
                 <Select
                   value={trainingConfig.problem_type_id || ""}
                   onValueChange={(v) => {
-                    const nextProblem = problemTypeOptions.find((o) => o.value === v);
-                    const defaultLoss = nextProblem?.defaultLoss ?? "";
-                    const nextMetrics = nextProblem?.metricValues ?? [];
-                    const nextMetric = nextMetrics.includes(trainingConfig.metric)
-                      ? trainingConfig.metric
-                      : (nextMetrics[0] ?? "");
+                    const selectedProb = problemTypeOptions.find((o) => o.value === v);
+                    const defaultLoss = selectedProb?.defaultLoss ?? "";
                     const nextTarget = v === "3" ? "" : trainingConfig.target_field;
+                    const metricAllowed = metricOptions.some(
+                      (m) =>
+                        m.value === trainingConfig.metric && m.group === selectedProb?.lossGroup,
+                    );
+                    const nextMetric = metricAllowed ? trainingConfig.metric : "";
                     setTrainingConfig((prev) => ({
                       ...prev,
                       problem_type_id: v,
@@ -832,7 +946,9 @@ export default function Training() {
                     }));
                     updateValidationErrors("problem_type_id", v);
                     updateValidationErrors("loss", defaultLoss);
-                    updateValidationErrors("metric", nextMetric);
+                    if (!metricAllowed) {
+                      updateValidationErrors("metric", "");
+                    }
                     updateValidationErrors("file_id", trainingConfig.file_id, {
                       problem_type_id: v,
                     });
@@ -983,11 +1099,13 @@ export default function Training() {
                     <SelectValue placeholder="Select metric" />
                   </SelectTrigger>
                   <SelectContent className="z-[9999] bg-white shadow-lg border backdrop-blur-sm">
-                    {visibleMetricOptions.map((o) => (
-                      <SelectItem key={o.key} value={o.value}>
-                        {o.label}
-                      </SelectItem>
-                    ))}
+                    {metricOptions
+                      .filter((o) => !problemLossGroup || o.group === problemLossGroup)
+                      .map((o) => (
+                        <SelectItem key={o.key} value={o.value}>
+                          {o.label}
+                        </SelectItem>
+                      ))}
                   </SelectContent>
                 </Select>
                 {validationErrors.metric && (
@@ -1077,6 +1195,16 @@ export default function Training() {
               </div>
             </div>
 
+            <AdvancedTrainingSettings
+              monitors={monitors}
+              value={advancedConfig}
+              errors={advancedErrors}
+              onChange={(patch) => {
+                setAdvancedConfig((prev) => ({ ...prev, ...patch }));
+                setAdvancedErrors({});
+              }}
+            />
+
             <section className="mt-6 space-y-2" aria-labelledby="dataset-quality-heading">
               <h3 id="dataset-quality-heading" className="text-sm font-semibold">
                 Dataset Quality Before Training
@@ -1129,12 +1257,16 @@ export default function Training() {
         <TrainingMetricsChart
           key={`${activeJobId}-${chartKey}`}
           jobId={activeJobId}
-          totalEpochs={Number(trainingConfig.epochs) || 0}
-          onResumed={() => setChartKey((value) => value + 1)}
+          totalEpochs={activeTotalEpochs || Number(trainingConfig.epochs) || 0}
+          onInterrupted={refreshRuns}
+          onResumed={() => {
+            setChartKey((value) => value + 1);
+            refreshRuns();
+          }}
           onComplete={(jobId) => {
-            // When training completes, show export panel
             setCompletedJobInfo({ jobId, modelName: selectedModel });
-            setActiveJobId(null); // Hide the live chart
+            setActiveJobId(null);
+            setRunsVersion((value) => value + 1);
           }}
         />
       )}
@@ -1145,6 +1277,20 @@ export default function Training() {
           <ExportPanel jobId={completedJobInfo.jobId} modelName={completedJobInfo.modelName} />
           <ReproducibilityDetails jobId={completedJobInfo.jobId} />
         </>
+      )}
+
+      {selectedModel && (
+        <TrainingRunsPanel
+          runs={recentRuns}
+          loading={runsLoading}
+          error={runsError}
+          busyJobId={runsBusyJobId}
+          activeJobId={activeJobId}
+          projectId={projectId}
+          modelName={selectedModel}
+          onResume={handleResumeRun}
+          onCancel={handleCancelRun}
+        />
       )}
 
       {/* Legacy text output for errors */}

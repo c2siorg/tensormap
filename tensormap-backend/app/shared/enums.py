@@ -66,3 +66,30 @@ def default_loss_for_problem_type(problem_type: int | None) -> str:
     if problem_type in (ProblemType.CLASSIFICATION, ProblemType.IMAGE_CLASSIFICATION):
         return LossFunction.SPARSE_CATEGORICAL_CROSSENTROPY.value
     return LossFunction.MEAN_SQUARED_ERROR.value
+
+
+CLASSIFICATION_METRICS = frozenset({Metric.ACCURACY})
+REGRESSION_METRICS = frozenset({Metric.MSE})
+
+
+def metrics_for_problem_type(problem_type: int | None) -> frozenset[Metric]:
+    """Return the allowed metrics for a given problem type."""
+    if problem_type in (ProblemType.CLASSIFICATION, ProblemType.IMAGE_CLASSIFICATION):
+        return CLASSIFICATION_METRICS
+    return REGRESSION_METRICS
+
+
+def validate_metric_for_problem_type(metric_value: str | None, problem_type: int | None) -> str | None:
+    """Return an error message if metric_value is unsupported or incompatible with problem_type."""
+    try:
+        metric_enum = Metric(metric_value)
+    except ValueError:
+        valid_metrics = ", ".join(sorted(m.value for m in Metric))
+        return f"Metric {metric_value!r} is not supported. Choose one of: {valid_metrics}."
+
+    allowed_metrics = metrics_for_problem_type(problem_type)
+    if metric_enum not in allowed_metrics:
+        kind = "classification" if allowed_metrics is CLASSIFICATION_METRICS else "regression"
+        allowed = ", ".join(sorted(x.value for x in allowed_metrics))
+        return f"Metric {metric_value!r} cannot be used for {kind}. Choose one of: {allowed}."
+    return None

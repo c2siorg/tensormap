@@ -955,9 +955,38 @@ def _fill_missing(df: pd.DataFrame, col: str, params: dict | None) -> pd.DataFra
     return df
 
 
+def _text_tokenization(df: pd.DataFrame, col: str, params: dict | None) -> pd.DataFrame:
+    """Tokenize a text column into fixed-length integer sequence columns."""
+    import re
+    from collections import Counter
+
+    params = params or {}
+    max_vocab_size = max(10, int(params.get("max_vocab_size", 1000)))
+    max_length = max(1, min(512, int(params.get("max_length", 32))))
+
+    texts = df[col].fillna("").astype(str).tolist()
+    tokenized = [re.findall(r"\b\w+\b", t.lower()) for t in texts]
+
+    # Reserve 0 for <PAD> and 1 for <OOV>
+    counts = Counter(tok for seq in tokenized for tok in seq)
+    vocab = {word: idx + 2 for idx, (word, _) in enumerate(counts.most_common(max_vocab_size - 2))}
+
+    sequences = []
+    for seq in tokenized:
+        ids = [vocab.get(tok, 1) for tok in seq[:max_length]]
+        if len(ids) < max_length:
+            ids.extend([0] * (max_length - len(ids)))
+        sequences.append(ids)
+
+    tok_cols = [f"{col}_tok_{i}" for i in range(max_length)]
+    tok_df = pd.DataFrame(sequences, columns=tok_cols, index=df.index)
+    df = df.drop(columns=[col])
+    return pd.concat([df, tok_df], axis=1)
+
+
 # Transformations that permanently remove or rename the target column would
 # corrupt any model already configured for this dataset — block them upfront.
-_TARGET_DESTRUCTIVE = frozenset({"Drop Column", "One Hot Encoding"})
+_TARGET_DESTRUCTIVE = frozenset({"Drop Column", "One Hot Encoding", "Text Tokenization"})
 
 # Single source of truth: maps transformation name → handler function.
 # Adding a new transformation only requires adding one entry here.
@@ -973,6 +1002,7 @@ _TRANSFORMATION_REGISTRY: dict[str, Callable[..., pd.DataFrame]] = {
     "Clip Outliers": _clip_outliers,
     "Drop Missing Rows": _drop_missing_rows,
     "Fill Missing Values": _fill_missing,
+    "Text Tokenization": _text_tokenization,
 }
 
 

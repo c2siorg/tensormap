@@ -805,6 +805,22 @@ def _require_numeric_column(series: pd.Series, col: str, operation: str) -> None
         )
 
 
+def _require_finite_values(series: pd.Series, col: str, operation: str) -> None:
+    """Reject +inf/-inf before statistics-based transforms.
+
+    min/max, mean/std and quantiles all become non-finite when the column
+    holds inf/-inf, so scaling silently collapses finite rows and clipping
+    either shifts values or does nothing. NaN stays allowed: pandas ignores
+    it in those statistics.
+    """
+    non_finite = int(np.isinf(series.to_numpy(dtype="float64", na_value=np.nan)).sum())
+    if non_finite:
+        raise ValueError(
+            f"{operation}: Column '{col}' contains {non_finite} non-finite value(s) (inf or -inf). "
+            "Replace or drop them before applying this transformation."
+        )
+
+
 def _parse_finite_float(params: dict, key: str, default: float, operation: str) -> float:
     """Parse a numeric parameter and ensure it is a finite float."""
     raw = params.get(key, default)
@@ -819,6 +835,7 @@ def _parse_finite_float(params: dict, key: str, default: float, operation: str) 
 
 def _min_max_normalize(df: pd.DataFrame, col: str, _params: dict | None) -> pd.DataFrame:
     _require_numeric_column(df[col], col, "Min-Max Normalization")
+    _require_finite_values(df[col], col, "Min-Max Normalization")
     col_min = df[col].min()
     col_max = df[col].max()
     if pd.isna(col_min) or pd.isna(col_max):
@@ -829,6 +846,7 @@ def _min_max_normalize(df: pd.DataFrame, col: str, _params: dict | None) -> pd.D
 
 def _zscore_standardize(df: pd.DataFrame, col: str, _params: dict | None) -> pd.DataFrame:
     _require_numeric_column(df[col], col, "Z-score Standardization")
+    _require_finite_values(df[col], col, "Z-score Standardization")
     mean = df[col].mean()
     std = df[col].std()
     if pd.isna(mean) or pd.isna(std):
@@ -867,6 +885,7 @@ def _sqrt_transform(df: pd.DataFrame, col: str, _params: dict | None) -> pd.Data
 
 def _clip_outliers(df: pd.DataFrame, col: str, params: dict | None) -> pd.DataFrame:
     _require_numeric_column(df[col], col, "Clip Outliers")
+    _require_finite_values(df[col], col, "Clip Outliers")
     params = params or {}
     method = params.get("method", "iqr")
 

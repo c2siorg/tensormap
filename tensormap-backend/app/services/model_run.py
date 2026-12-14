@@ -349,7 +349,7 @@ def _build_training_callbacks(
 
     loop = _training_loop_ctx.get()
     callbacks: list[tf.keras.callbacks.Callback] = [
-        MetricsCallback(job_id, make_session, sio, loop),
+        MetricsCallback(job_id, make_session, sio, loop, defer_completion=True),
         CancellationCheckCallback(job_id, make_session),
     ]
 
@@ -808,10 +808,25 @@ def _run(model_name: str, db: Session, job_id: str | None = None, resume: bool =
             if validation_data is not None or not hasattr(x_testing, "__len__") or len(x_testing) > 0:
                 model.evaluate(x_testing, y_testing, callbacks=callbacks, verbose=0)
 
-    # A completed job no longer needs resume checkpoints; keep them for failed or
-    # cancelled jobs so ``POST .../resume`` can continue the run. This is
-    # best-effort cleanup and must not turn a successful run into a failure.
-    if job_id is not None:
+    # Finalize training only after fit, callbacks (e.g. EarlyStopping weight
+    # restoration), and post-fit evaluation have all succeeded, then clear
+    # resume checkpoints. Failed/cancelled runs keep their checkpoints.
+    _finalize_training_job(job_id, model, callbacks)
+
+
+def _finalize_training_job(
+    job_id: str | None,
+    model: Any,
+    callbacks: list[tf.keras.callbacks.Callback],
+) -> None:
+    """Persist ``model.keras`` atomically, mark the job COMPLETED, and clean checkpoints."""
+    if job_id is None:
+        return
+
+    metrics_cb = next((cb for cb in callbacks if isinstance(cb, MetricsCallback)), None)
+    if metrics_cb is not None:
+        completed = metrics_cb.finalize_training(model)
+    else:
         from app.services.training_service import make_session
 
         try:
@@ -820,6 +835,10 @@ def _run(model_name: str, db: Session, job_id: str | None = None, resume: bool =
                 completed = finished_job is not None and finished_job.status == TrainingStatus.COMPLETED
         except Exception:  # noqa: BLE001 - cleanup must never fail a completed run
             logger.warning("Could not inspect job %s for checkpoint cleanup", job_id)
-        else:
-            if completed:
-                clear_checkpoints(job_id)
+            return
+
+    if completed:
+        try:
+            clear_checkpoints(job_id)
+        except Exception:  # noqa: BLE001 - cleanup must never fail a completed run
+            logger.warning("Could not clear checkpoints for completed job %s", job_id)

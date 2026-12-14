@@ -8,9 +8,13 @@ formatted strings to every client, it writes structured metrics to the
 import asyncio
 import contextlib
 import math
+import os
+import tempfile
 from datetime import UTC, datetime
+from pathlib import Path
 
 import tensorflow as tf
+from sqlalchemy import update
 
 from app.models.training_job import TrainingJob, TrainingStatus
 from app.models.training_metric import TrainingMetric
@@ -44,6 +48,43 @@ def schedule_room_emit(sio_instance, loop, job_id: str, data: dict) -> None:
         logger.warning("Failed to emit to room for job %s", job_id)
 
 
+def save_model_artifact(model, job_id: str, export_base: Path | None = None) -> Path:
+    """Atomically save ``model`` to ``exports/{job_id}/model.keras``.
+
+    Writes to a temporary ``.keras`` file inside the job's export directory and
+    promotes it via ``os.replace`` so concurrent readers never observe a
+    partially written archive. Cleans up the temporary file and re-raises on error.
+    """
+    from app.services.model_export import EXPORTS_BASE
+
+    export_dir = (export_base if export_base is not None else EXPORTS_BASE) / job_id
+    export_dir.mkdir(parents=True, exist_ok=True)
+    final_path = export_dir / "model.keras"
+    fd, tmp_name = tempfile.mkstemp(prefix=".model.", suffix=".tmp.keras", dir=export_dir)
+    os.close(fd)
+    tmp_path = Path(tmp_name)
+    try:
+        model.save(tmp_path)
+        os.replace(tmp_path, final_path)
+    except Exception:
+        with contextlib.suppress(OSError):
+            tmp_path.unlink()
+        raise
+    logger.info("Saved model.keras for job %s", job_id)
+    return final_path
+
+
+def _remove_partial_artifact(job_id: str, export_base: Path | None = None) -> None:
+    """Remove any leftover ``model.keras`` for a non-completed job."""
+    from app.services.model_export import EXPORTS_BASE
+
+    export_dir = (export_base if export_base is not None else EXPORTS_BASE) / job_id
+    partial_model_path = export_dir / "model.keras"
+    if partial_model_path.exists():
+        with contextlib.suppress(OSError):
+            partial_model_path.unlink()
+
+
 class MetricsCallback(tf.keras.callbacks.Callback):
     """Persist structured metrics to the DB per epoch and emit them to a room.
 
@@ -53,14 +94,26 @@ class MetricsCallback(tf.keras.callbacks.Callback):
             (callbacks run in a worker thread, so they own their sessions).
         sio_instance: The Socket.IO server used to emit progress.
         loop: The main event loop, for thread-safe coroutine scheduling.
+        defer_completion: When True, ``on_train_end`` skips saving ``model.keras``
+            and marking the job COMPLETED so the caller (``model_run``) can finish
+            post-fit evaluation and atomic artifact persistence first.
     """
 
-    def __init__(self, job_id, session_factory, sio_instance, loop) -> None:
+    def __init__(
+        self,
+        job_id,
+        session_factory,
+        sio_instance,
+        loop,
+        defer_completion: bool = False,
+    ) -> None:
         super().__init__()
         self.job_id = job_id
         self.session_factory = session_factory
         self.sio = sio_instance
         self.loop = loop
+        self.defer_completion = defer_completion
+        self.terminal_status_emitted = False
         self.start_time = None
         self.current_batch = 0
         self.current_steps = 0
@@ -77,6 +130,7 @@ class MetricsCallback(tf.keras.callbacks.Callback):
     def on_train_begin(self, logs: dict = None) -> None:
         """Mark the job RUNNING and record the start time."""
         self.start_time = _utcnow()
+        self.terminal_status_emitted = False
         with self.session_factory() as session:
             job = session.get(TrainingJob, self.job_id)
             if job is not None:
@@ -165,60 +219,87 @@ class MetricsCallback(tf.keras.callbacks.Callback):
             )
         )
 
-    def on_train_end(self, logs: dict = None) -> None:
-        """Mark the job COMPLETED unless it was cancelled/failed meanwhile.
+    def _emit_terminal_status(self, status_value: str) -> None:
+        """Emit a terminal status event once for this job."""
+        self._emit(
+            training_event(
+                self.job_id,
+                "status",
+                status=status_value,
+                phase=None,
+                epoch=None,
+                batch=self.current_batch,
+                steps=self.current_steps,
+            )
+        )
+        self.terminal_status_emitted = True
 
-        Cancellation sets ``model.stop_training`` and still calls ``on_train_end``;
-        the status guard prevents overwriting CANCELLED/FAILED. The trained model
-        is saved to ``exports/{job_id}/model.keras`` only for successfully completed runs.
+    def _handle_non_completed_exit(self) -> bool:
+        """Clean up artifacts and emit status if the job is already CANCELLED or FAILED.
+
+        Returns True when no further completion work should run (job missing,
+        cancelled, or failed).
         """
-        from app.services.model_export import EXPORTS_BASE
-
-        export_dir = EXPORTS_BASE / self.job_id
-        final_status = None
-        is_cancelled_or_failed = False
-
         with self.session_factory() as session:
             job = session.get(TrainingJob, self.job_id)
-            if job is not None:
-                if job.status in (TrainingStatus.CANCELLED, TrainingStatus.FAILED):
-                    is_cancelled_or_failed = True
-                    final_status = job.status.value
-                elif job.status == TrainingStatus.RUNNING:
-                    job.status = TrainingStatus.COMPLETED
-                    job.completed_at = _utcnow()
-                    session.add(job)
-                    session.commit()
-                    final_status = job.status.value
-
-        # Only save model artifact if the training completed successfully
-        if not is_cancelled_or_failed:
-            export_dir.mkdir(parents=True, exist_ok=True)
-            try:
-                self.model.save(export_dir / "model.keras")
-                logger.info(f"Saved model.keras for job {self.job_id}")
-            except Exception as e:
-                logger.error(f"Failed to save model.keras for job {self.job_id}: {e}")
-        else:
-            # If the job was cancelled or failed, ensure we do not leave an incomplete model.keras
-            partial_model_path = export_dir / "model.keras"
-            if partial_model_path.exists():
-                with contextlib.suppress(OSError):
-                    partial_model_path.unlink()
-            logger.info("Skipped saving model.keras for non-completed job %s (status=%s)", self.job_id, final_status)
-
-        if final_status is not None:
-            self._emit(
-                training_event(
+            if job is None:
+                return True
+            if job.status in (TrainingStatus.CANCELLED, TrainingStatus.FAILED):
+                _remove_partial_artifact(self.job_id)
+                logger.info(
+                    "Skipped saving model.keras for non-completed job %s (status=%s)",
                     self.job_id,
-                    "status",
-                    status=final_status,
-                    phase=None,
-                    epoch=None,
-                    batch=self.current_batch,
-                    steps=self.current_steps,
+                    job.status.value,
                 )
+                if not self.terminal_status_emitted:
+                    self._emit_terminal_status(job.status.value)
+                return True
+        return False
+
+    def finalize_training(self, model=None) -> bool:
+        """Save ``model.keras`` atomically, then mark the job COMPLETED and emit status.
+
+        Returns True if the job transitioned to COMPLETED, False otherwise.
+        """
+        if self.terminal_status_emitted or self._handle_non_completed_exit():
+            return False
+
+        target_model = model if model is not None else self.model
+        if target_model is not None:
+            save_model_artifact(target_model, self.job_id)
+
+        with self.session_factory() as session:
+            result = session.execute(
+                update(TrainingJob)
+                .where(TrainingJob.id == self.job_id, TrainingJob.status == TrainingStatus.RUNNING)
+                .values(status=TrainingStatus.COMPLETED, completed_at=_utcnow())
             )
+            session.commit()
+            if result.rowcount == 1:
+                self._emit_terminal_status(TrainingStatus.COMPLETED.value)
+                return True
+
+            # Concurrent cancellation or failure happened while saving model.keras.
+            job = session.get(TrainingJob, self.job_id)
+            if job is not None and job.status in (TrainingStatus.CANCELLED, TrainingStatus.FAILED):
+                _remove_partial_artifact(self.job_id)
+                if not self.terminal_status_emitted:
+                    self._emit_terminal_status(job.status.value)
+        return False
+
+    def on_train_end(self, logs: dict = None) -> None:
+        """Handle the end of ``model.fit()``.
+
+        Cancellation sets ``model.stop_training`` and still calls ``on_train_end``;
+        when ``defer_completion`` is False this also saves ``model.keras`` and
+        marks the job COMPLETED. When ``defer_completion`` is True (``model_run``),
+        only non-completed exits are finalized here so post-fit evaluation and
+        atomic artifact saving finish before COMPLETED is committed and emitted.
+        """
+        if self.defer_completion:
+            self._handle_non_completed_exit()
+            return
+        self.finalize_training(self.model)
 
     def _emit(self, data: dict) -> None:
         """Schedule a thread-safe emit to the job room on the main loop."""

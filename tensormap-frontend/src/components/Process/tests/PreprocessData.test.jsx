@@ -1,8 +1,10 @@
-import { render, screen, waitFor } from "@testing-library/react";
+import { render, screen, waitFor, act } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, it, expect, vi, beforeEach } from "vitest";
+import { RecoilRoot, useSetRecoilState } from "recoil";
 import PreprocessData from "../PreprocessData";
-import { getCovMatrix } from "../../../services/FileServices";
+import { getCovMatrix, transformData } from "../../../services/FileServices";
+import { projectFiles } from "../../../shared/atoms";
 
 vi.mock("../../../services/FileServices", () => ({
   getCovMatrix: vi.fn(),
@@ -10,75 +12,173 @@ vi.mock("../../../services/FileServices", () => ({
 }));
 
 vi.mock("../TransformationCreator", () => ({
-  default: ({ onAdd }) => (
-    <button
-      data-testid="mock-add-transformation"
-      onClick={() => onAdd({ feature: "colA", transformation: "One Hot Encoding" })}
-    >
-      Mock Add Transformation
-    </button>
+  default: ({ features, onAdd }) => (
+    <div>
+      <span data-testid="features-list">{features.join(",")}</span>
+      <button
+        data-testid="mock-add-transformation"
+        onClick={() =>
+          onAdd({ feature: features[0] || "colA", transformation: "One Hot Encoding" })
+        }
+      >
+        Mock Add Transformation
+      </button>
+    </div>
   ),
 }));
+
+const FILE_1 = {
+  file_id: "file-1",
+  file_name: "iris.csv",
+  file_type: "csv",
+  fields: ["age", "income"],
+  error: false,
+};
+
+const FILE_2 = {
+  file_id: "file-2",
+  file_name: "housing.csv",
+  file_type: "csv",
+  fields: ["colA", "colB"],
+  error: false,
+};
+
+const ERROR_FILE = {
+  file_id: "file-err",
+  file_name: "broken.csv",
+  file_type: "csv",
+  fields: [],
+  error: true,
+};
+
+function renderPreprocessData({ fileId, updateFileList = vi.fn(), initialFiles = [] }) {
+  return render(
+    <RecoilRoot
+      initializeState={({ set }) => {
+        set(projectFiles, initialFiles);
+      }}
+    >
+      <PreprocessData fileId={fileId} updateFileList={updateFileList} />
+    </RecoilRoot>,
+  );
+}
 
 describe("PreprocessData Component", () => {
   beforeEach(() => {
     vi.clearAllMocks();
   });
 
-  it("does not call getCovMatrix when fileId is null or empty", () => {
-    render(<PreprocessData fileId={null} updateFileList={vi.fn()} />);
+  it("passes empty features and never calls getCovMatrix when fileId is null or empty", () => {
+    renderPreprocessData({ fileId: null, initialFiles: [FILE_1] });
+
     expect(getCovMatrix).not.toHaveBeenCalled();
+    expect(screen.getByTestId("features-list")).toHaveTextContent("");
   });
 
-  it("fetches column metadata when fileId is provided", async () => {
-    getCovMatrix.mockResolvedValueOnce({
-      data_types: { age: "int64", income: "float64" },
-    });
+  it("reads column names from projectFiles without calling getCovMatrix", () => {
+    renderPreprocessData({ fileId: "file-1", initialFiles: [FILE_1, FILE_2] });
 
-    render(<PreprocessData fileId="file-1" updateFileList={vi.fn()} />);
-
-    expect(getCovMatrix).toHaveBeenCalledWith("file-1");
-    await waitFor(() => {
-      expect(screen.getByTestId("mock-add-transformation")).toBeTruthy();
-    });
+    expect(getCovMatrix).not.toHaveBeenCalled();
+    expect(screen.getByTestId("features-list")).toHaveTextContent("age,income");
   });
 
-  it("displays error message when getCovMatrix fails", async () => {
-    getCovMatrix.mockRejectedValueOnce(new Error("Network error"));
+  it("passes empty features when fileId is not present in projectFiles", () => {
+    renderPreprocessData({ fileId: "missing-id", initialFiles: [FILE_1] });
 
-    render(<PreprocessData fileId="file-1" updateFileList={vi.fn()} />);
-
-    await waitFor(() => {
-      expect(screen.getByText("Network error")).toBeTruthy();
-    });
+    expect(getCovMatrix).not.toHaveBeenCalled();
+    expect(screen.getByTestId("features-list")).toHaveTextContent("");
   });
 
-  it("resets transformations when fileId prop changes", async () => {
+  it("displays an error message when the selected file failed to parse columns", () => {
+    renderPreprocessData({ fileId: "file-err", initialFiles: [ERROR_FILE] });
+
+    expect(getCovMatrix).not.toHaveBeenCalled();
+    expect(screen.getByText("Unable to load columns for this dataset.")).toBeTruthy();
+    expect(screen.getByTestId("features-list")).toHaveTextContent("");
+  });
+
+  it("resets transformations and updates columns when fileId prop changes", async () => {
     const user = userEvent.setup();
-    getCovMatrix.mockResolvedValue({
-      data_types: { colA: "int64", colB: "float64" },
+    const updateFileList = vi.fn();
+
+    const { rerender } = renderPreprocessData({
+      fileId: "file-1",
+      updateFileList,
+      initialFiles: [FILE_1, FILE_2],
     });
 
-    const { rerender } = render(<PreprocessData fileId="file-1" updateFileList={vi.fn()} />);
-
-    await waitFor(() => {
-      expect(screen.getByTestId("mock-add-transformation")).toBeTruthy();
-    });
+    expect(screen.getByTestId("features-list")).toHaveTextContent("age,income");
 
     // Add a transformation
     await user.click(screen.getByTestId("mock-add-transformation"));
 
-    // Apply Transformations button should become enabled because a transformation was added
     const applyBtn = screen.getByRole("button", { name: /apply transformations/i });
     expect(applyBtn).toBeEnabled();
 
     // Change fileId to file-2
-    rerender(<PreprocessData fileId="file-2" updateFileList={vi.fn()} />);
+    rerender(
+      <RecoilRoot
+        initializeState={({ set }) => {
+          set(projectFiles, [FILE_1, FILE_2]);
+        }}
+      >
+        <PreprocessData fileId="file-2" updateFileList={updateFileList} />
+      </RecoilRoot>,
+    );
 
-    // Transformations should be cleared, so Apply Transformations button is disabled again
     await waitFor(() => {
       expect(applyBtn).toBeDisabled();
     });
-    expect(getCovMatrix).toHaveBeenCalledWith("file-2");
+    expect(screen.getByTestId("features-list")).toHaveTextContent("colA,colB");
+    expect(getCovMatrix).not.toHaveBeenCalled();
+  });
+
+  it("reactively updates columns when projectFiles atom is refreshed", () => {
+    let setFilesRef;
+    function Wrapper() {
+      setFilesRef = useSetRecoilState(projectFiles);
+      return <PreprocessData fileId="file-1" updateFileList={vi.fn()} />;
+    }
+
+    render(
+      <RecoilRoot
+        initializeState={({ set }) => {
+          set(projectFiles, [FILE_1]);
+        }}
+      >
+        <Wrapper />
+      </RecoilRoot>,
+    );
+
+    expect(screen.getByTestId("features-list")).toHaveTextContent("age,income");
+
+    act(() => {
+      setFilesRef([{ ...FILE_1, fields: ["income", "age_normalized"] }]);
+    });
+
+    expect(screen.getByTestId("features-list")).toHaveTextContent("income,age_normalized");
+    expect(getCovMatrix).not.toHaveBeenCalled();
+  });
+
+  it("submits transformations and calls updateFileList on success", async () => {
+    const user = userEvent.setup();
+    const updateFileList = vi.fn();
+    transformData.mockResolvedValueOnce({ message: "Dataset preprocessed successfully" });
+
+    renderPreprocessData({
+      fileId: "file-1",
+      updateFileList,
+      initialFiles: [FILE_1],
+    });
+
+    await user.click(screen.getByTestId("mock-add-transformation"));
+    await user.click(screen.getByRole("button", { name: /apply transformations/i }));
+
+    await waitFor(() => {
+      expect(transformData).toHaveBeenCalledWith("file-1", [
+        { feature: "age", transformation: "One Hot Encoding" },
+      ]);
+      expect(updateFileList).toHaveBeenCalledTimes(1);
+    });
   });
 });

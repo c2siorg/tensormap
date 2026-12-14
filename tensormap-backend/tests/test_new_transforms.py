@@ -171,7 +171,7 @@ class TestTransformationValidation:
 
     @pytest.mark.parametrize("transformation", list(_TRANSFORMATION_REGISTRY.keys()))
     def test_valid_transformation_accepted(self, transformation):
-        df = pd.DataFrame({"col": [1.0, 2.0, 3.0]})
+        df = pd.DataFrame({"col": [1.0, 2.0, 3.0], "other": [4.0, 5.0, 6.0]})
         _, status_code = _run(df, transformation, "col")
         assert status_code != 422, f"{transformation} was rejected as unknown"
 

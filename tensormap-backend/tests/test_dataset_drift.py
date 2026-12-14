@@ -363,3 +363,40 @@ def test_drift_rejects_invalid_alpha_and_split_strategy():
     body_strat, status_strat = compute_dataset_drift(db, file_id=uuid.uuid4(), split_strategy="invalid")
     assert status_strat == 400
     assert "split_strategy" in body_strat["message"]
+
+
+def test_compute_categorical_psi_mixed_types():
+    """Mixed category types across baseline and target normalize to str without TypeError."""
+    from app.services.dataset_drift import _compute_categorical_psi
+
+    base = pd.Series([1, 2, 1, 2])
+    target = pd.Series(["1", "a", "2", "a"])
+
+    psi, distribution, unseen = _compute_categorical_psi(base, target)
+
+    assert isinstance(psi, float)
+    assert [d["category"] for d in distribution] == ["1", "2", "a"]
+    assert unseen == ["a"]
+
+
+def test_drift_endpoint_unifies_numeric_and_text_category_labels(client: TestClient, tmp_path, db_session):
+    def add_csv(name, values):
+        (tmp_path / name).write_text("category\n" + "\n".join(values), encoding="utf-8")
+        record = DataFile(file_name=name, disk_name=name, file_type="csv", row_count=len(values), columns=["category"])
+        db_session.add(record)
+        db_session.flush()
+        return record.id
+
+    baseline_id = add_csv("baseline.csv", ["1", "2"] * 6)
+    target_id = add_csv("target.csv", ["1", "2", "a"] * 4)
+    db_session.commit()
+
+    with patch("app.services.dataset_drift.get_settings") as settings:
+        settings.return_value.upload_folder = str(tmp_path)
+        response = client.get(f"/api/v1/data/process/drift/{target_id}", params={"baseline_file_id": str(baseline_id)})
+
+    assert response.status_code == 200
+    feature = response.json()["data"]["features"][0]
+    counts = [(row["category"], row["baseline_count"], row["target_count"]) for row in feature["distribution"]]
+    assert sorted(counts) == [("1", 6, 4), ("2", 6, 4), ("a", 0, 4)]
+    assert feature["unseen_categories"] == ["a"]

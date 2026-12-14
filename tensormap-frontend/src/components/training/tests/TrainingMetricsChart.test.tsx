@@ -470,4 +470,26 @@ describe("TrainingMetricsChart Integration", () => {
     expect(screen.getAllByText("Loss:")).toHaveLength(2);
     expect(screen.getAllByText("0.4000")).toHaveLength(2);
   });
+
+  it("parses naive UTC startedAt timestamps without negative elapsed time", () => {
+    const tenSecondsAgoUtc = new Date(Date.now() - 10_000).toISOString().replace("Z", "");
+    vi.mocked(useTrainingMetrics).mockReturnValue({
+      metrics: [{ epoch: 1, loss: 0.8 }],
+      status: "running",
+      currentEpoch: 1,
+      totalEpochs: 10,
+      cancel: vi.fn(),
+      cancelRequested: false,
+      startedAt: tenSecondsAgoUtc,
+      error: null,
+      isCompleted: false,
+      isCancelled: false,
+      resumable: false,
+      checkpointEpoch: null,
+    });
+
+    render(<TrainingMetricsChart jobId="job-utc" totalEpochs={10} />);
+    const elapsedLabel = screen.getByText("Elapsed:").parentElement?.textContent ?? "";
+    expect(elapsedLabel).not.toContain("-");
+  });
 });

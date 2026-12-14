@@ -83,8 +83,38 @@ describe("socketService", () => {
       handler({ type: "metrics", phase: "validation", epoch: 2, loss: 0.25, accuracy: 0.8 });
       handler({ type: "catchup", status: "running", metrics: [{ epoch: 2, loss: 0 }] });
       handler({ type: "status", status: "cancelled" });
+      handler({
+        ...envelope,
+        type: "status",
+        status: "cancelled",
+        phase: null,
+        epoch: null,
+        batch: null,
+        steps: null,
+      });
+      handler({
+        ...envelope,
+        type: "checkpoint",
+        epoch: 2,
+        metric: "val_loss",
+        value: 0.25,
+      });
+      handler({
+        ...envelope,
+        type: "early_stopping",
+        stopped_epoch: 5,
+        best_epoch: 2,
+        monitor: "val_loss",
+      });
+      handler({
+        ...envelope,
+        type: "learning_rate_reduced",
+        epoch: 3,
+        old_lr: 0.01,
+        new_lr: 0.002,
+      });
       handler({ message: "legacy progress", test: 2 });
-      expect(onEvent).toHaveBeenCalledTimes(8);
+      expect(onEvent).toHaveBeenCalledTimes(12);
       expect(onEvent).toHaveBeenLastCalledWith({ message: "legacy progress", test: 2 });
 
       cleanup();

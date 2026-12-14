@@ -222,7 +222,15 @@ async def cancel_training_job(job: TrainingJob = Depends(get_job_or_404), db: Se
         try:
             await sio.emit(
                 SOCKETIO_LISTENER,
-                training_event(job.id, "status", status="cancelled"),
+                training_event(
+                    job.id,
+                    "status",
+                    status="cancelled",
+                    phase=None,
+                    epoch=None,
+                    batch=None,
+                    steps=None,
+                ),
                 room=job.id,
                 namespace=SOCKETIO_DL_NAMESPACE,
             )

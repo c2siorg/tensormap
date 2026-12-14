@@ -59,6 +59,22 @@ const FORMAT_INFO: FormatDisplay[] = [
   },
 ];
 
+const formatExportError = (payload: unknown): string | null => {
+  if (typeof payload === "string") return payload;
+  if (!payload || typeof payload !== "object") return null;
+
+  const detail = (payload as { detail?: unknown }).detail;
+  const errorPayload = detail && typeof detail === "object" ? detail : payload;
+  const exportErr = errorPayload as Partial<ExportError> & { message?: unknown };
+
+  if (exportErr.error === "onnx_unsupported" && Array.isArray(exportErr.issues)) {
+    return `ONNX export not supported: ${exportErr.issues.join("; ")}. ${exportErr.suggestion || ""}`.trim();
+  }
+  if (typeof detail === "string") return detail;
+  if (typeof exportErr.message === "string") return exportErr.message;
+  return null;
+};
+
 export default function ExportPanel({ jobId, modelName }: ExportPanelProps) {
   const [formats, setFormats] = useState<ExportFormatsResponse["formats"] | null>(null);
   const [loading, setLoading] = useState(true);
@@ -85,10 +101,7 @@ export default function ExportPanel({ jobId, modelName }: ExportPanelProps) {
     } catch (err: any) {
       logger.error("Failed to fetch export formats:", err);
       setError(
-        err.response?.data?.detail ||
-          err.response?.data?.message ||
-          err.message ||
-          "Failed to load export formats",
+        formatExportError(err.response?.data) || err.message || "Failed to load export formats",
       );
     } finally {
       setLoading(false);
@@ -156,23 +169,7 @@ export default function ExportPanel({ jobId, modelName }: ExportPanelProps) {
             }
           }
 
-          if (errorData && typeof errorData === "object") {
-            const exportErr = errorData as Partial<ExportError> & {
-              detail?: string;
-              message?: string;
-            };
-            if (exportErr.error === "onnx_unsupported" && Array.isArray(exportErr.issues)) {
-              setError(
-                `ONNX export not supported: ${exportErr.issues.join("; ")}. ${exportErr.suggestion || ""}`.trim(),
-              );
-              return;
-            }
-            if (exportErr.detail) {
-              parsedDetail = exportErr.detail;
-            } else if (exportErr.message) {
-              parsedDetail = exportErr.message;
-            }
-          }
+          parsedDetail = formatExportError(errorData);
         } catch {
           // Fall through to generic error extraction
         }
@@ -180,8 +177,7 @@ export default function ExportPanel({ jobId, modelName }: ExportPanelProps) {
 
       setError(
         parsedDetail ||
-          err.response?.data?.detail ||
-          err.response?.data?.message ||
+          formatExportError(err.response?.data) ||
           err.message ||
           `Failed to download ${format} export`,
       );

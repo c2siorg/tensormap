@@ -41,6 +41,11 @@ def _check_tf2onnx_available():
         return False
 
 
+def test_tf2onnx_toolchain_imports():
+    """tf2onnx is a required dependency, so an incompatible onnx/ml-dtypes set must fail loudly."""
+    import tf2onnx  # noqa: F401
+
+
 @pytest.fixture
 def mock_keras_model():
     """Create a mock Keras model."""

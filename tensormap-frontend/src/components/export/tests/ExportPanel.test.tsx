@@ -228,9 +228,11 @@ describe("ExportPanel", () => {
     const errorBlob = new Blob(
       [
         JSON.stringify({
-          error: "onnx_unsupported",
-          issues: ["Unsupported activation GELU"],
-          suggestion: "Use ReLU activation instead",
+          detail: {
+            error: "onnx_unsupported",
+            issues: ["Unsupported activation GELU"],
+            suggestion: "Use ReLU activation instead",
+          },
         }),
       ],
       { type: "application/json" },

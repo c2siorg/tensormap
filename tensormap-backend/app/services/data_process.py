@@ -3,8 +3,10 @@ import io
 import json
 import math
 import os
+import re
 import shutil
 import uuid as uuid_pkg
+from collections import Counter
 from collections.abc import Callable
 from typing import Any
 
@@ -1109,9 +1111,86 @@ def _fill_missing(df: pd.DataFrame, col: str, params: dict | None) -> pd.DataFra
     return df
 
 
+_MAX_TOKENIZATION_CELLS = 2_000_000
+
+
+def _parse_int_param(
+    params: dict,
+    key: str,
+    default: int,
+    operation: str,
+    min_val: int,
+    max_val: int | None = None,
+) -> int:
+    """Parse and validate an integer parameter within [min_val, max_val]."""
+    if key not in params:
+        val = default
+    else:
+        raw = params[key]
+        if raw is None or isinstance(raw, (bool, np.bool_, float)):
+            raise ValueError(f"{operation}: Parameter '{key}' must be an integer, got {raw!r}.")
+        try:
+            val = int(raw)
+        except (TypeError, ValueError) as err:
+            raise ValueError(f"{operation}: Parameter '{key}' must be an integer, got {raw!r}.") from err
+    if val < min_val:
+        raise ValueError(f"{operation}: Parameter '{key}' must be >= {min_val}, got {val}.")
+    if max_val is not None and val > max_val:
+        raise ValueError(f"{operation}: Parameter '{key}' must be <= {max_val}, got {val}.")
+    return val
+
+
+def _text_tokenization(df: pd.DataFrame, col: str, params: dict | None) -> pd.DataFrame:
+    """Tokenize a text column into fixed-length integer sequence columns.
+
+    Known limitation: the vocabulary is built in memory for the current CSV and
+    is not persisted alongside the dataset, so token IDs cannot be decoded or
+    reused consistently for out-of-sample inference.
+    """
+    params = params or {}
+    if not isinstance(params, dict):
+        raise ValueError("Text Tokenization: params must be an object.")
+
+    max_vocab_size = _parse_int_param(params, "max_vocab_size", 1000, "Text Tokenization", min_val=10)
+    max_length = _parse_int_param(params, "max_length", 32, "Text Tokenization", min_val=1, max_val=512)
+
+    total_cells = len(df) * max_length
+    if total_cells > _MAX_TOKENIZATION_CELLS:
+        allowed_len = max(1, _MAX_TOKENIZATION_CELLS // max(1, len(df)))
+        raise ValueError(
+            f"Text Tokenization: {len(df)} rows x max_length={max_length} "
+            f"({total_cells:,} cells) exceeds the {_MAX_TOKENIZATION_CELLS:,}-cell limit. "
+            f"Reduce max_length to <= {allowed_len}."
+        )
+
+    tok_cols = [f"{col}_tok_{i}" for i in range(max_length)]
+    remaining_cols = set(df.columns) - {col}
+    collisions = [c for c in tok_cols if c in remaining_cols]
+    if collisions:
+        raise ValueError(f"Text Tokenization: output column(s) {collisions[:3]} already exist in the dataset.")
+
+    texts = df[col].fillna("").astype(str).tolist()
+    tokenized = [re.findall(r"\b\w+\b", t.lower()) for t in texts]
+
+    # Reserve 0 for <PAD> and 1 for <OOV>
+    counts = Counter(tok for seq in tokenized for tok in seq)
+    vocab = {word: idx + 2 for idx, (word, _) in enumerate(counts.most_common(max_vocab_size - 2))}
+
+    sequences = []
+    for seq in tokenized:
+        ids = [vocab.get(tok, 1) for tok in seq[:max_length]]
+        if len(ids) < max_length:
+            ids.extend([0] * (max_length - len(ids)))
+        sequences.append(ids)
+
+    tok_df = pd.DataFrame(sequences, columns=tok_cols, index=df.index)
+    df = df.drop(columns=[col])
+    return pd.concat([df, tok_df], axis=1)
+
+
 # Transformations that permanently remove or rename the target column would
 # corrupt any model already configured for this dataset — block them upfront.
-_TARGET_DESTRUCTIVE = frozenset({"Drop Column", "One Hot Encoding"})
+_TARGET_DESTRUCTIVE = frozenset({"Drop Column", "One Hot Encoding", "Text Tokenization"})
 
 # Single source of truth: maps transformation name → handler function.
 # Adding a new transformation only requires adding one entry here.
@@ -1127,6 +1206,7 @@ _TRANSFORMATION_REGISTRY: dict[str, Callable[..., pd.DataFrame]] = {
     "Clip Outliers": _clip_outliers,
     "Drop Missing Rows": _drop_missing_rows,
     "Fill Missing Values": _fill_missing,
+    "Text Tokenization": _text_tokenization,
 }
 
 

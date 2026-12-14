@@ -454,3 +454,115 @@ class TestFillMissingAllMissingColumn:
         df = pd.DataFrame({"val": [1.0, np.nan, 3.0]})
         out = _run_df(df, "Fill Missing Values", "val", params={"strategy": "mean"})
         assert out["val"].tolist() == [1.0, 2.0, 3.0]
+
+
+class TestTextTokenization:
+    def test_registered_in_registry(self):
+        assert "Text Tokenization" in _TRANSFORMATION_REGISTRY
+
+    def test_padding_truncation_and_source_column_dropped(self):
+        df = pd.DataFrame(
+            {
+                "review": ["great movie", "one two three four five six"],
+                "label": [1, 0],
+            }
+        )
+        result_df = _run_df(df, "Text Tokenization", "review", params={"max_vocab_size": 50, "max_length": 4})
+        assert "review" not in result_df.columns
+        assert list(result_df.columns) == ["label", "review_tok_0", "review_tok_1", "review_tok_2", "review_tok_3"]
+        # First row has 2 words, so last 2 positions must be 0 (<PAD>)
+        assert result_df.loc[0, "review_tok_0"] >= 2
+        assert result_df.loc[0, "review_tok_1"] >= 2
+        assert result_df.loc[0, "review_tok_2"] == 0
+        assert result_df.loc[0, "review_tok_3"] == 0
+        # Second row has 6 words, truncated to 4 non-zero IDs
+        assert all(result_df.loc[1, f"review_tok_{i}"] >= 2 for i in range(4))
+
+    def test_oov_and_vocab_cap(self):
+        # max_vocab_size=10 reserves 0 (<PAD>) and 1 (<OOV>), leaving 8 in-vocab tokens (IDs 2..9)
+        common = " ".join(["keep"] * 5)
+        rare_words = [f"rare{i}" for i in range(12)]
+        df = pd.DataFrame({"text": [common] + rare_words})
+        result_df = _run_df(df, "Text Tokenization", "text", params={"max_vocab_size": 10, "max_length": 5})
+        # "keep" is the most frequent token so it gets ID 2
+        assert list(result_df.loc[0, [f"text_tok_{i}" for i in range(5)]]) == [2, 2, 2, 2, 2]
+        # Only 8 distinct rare words fit in vocab (IDs 2..9); at least 5 rare words map to OOV (1)
+        first_col_ids = result_df["text_tok_0"].tolist()[1:]
+        assert first_col_ids.count(1) >= 5
+        assert max(first_col_ids) <= 9
+
+    def test_nan_text_handled_as_padded_sequence(self):
+        df = pd.DataFrame({"text": ["hello world", None, np.nan]})
+        result_df = _run_df(df, "Text Tokenization", "text", params={"max_length": 3})
+        assert list(result_df.loc[1, ["text_tok_0", "text_tok_1", "text_tok_2"]]) == [0, 0, 0]
+        assert list(result_df.loc[2, ["text_tok_0", "text_tok_1", "text_tok_2"]]) == [0, 0, 0]
+
+    @pytest.mark.parametrize(
+        "params",
+        [
+            {"max_vocab_size": 2},
+            {"max_vocab_size": 9},
+            {"max_length": 0},
+            {"max_length": -5},
+            {"max_length": 513},
+            {"max_length": 9999},
+        ],
+    )
+    def test_out_of_range_params_return_422(self, params):
+        df = pd.DataFrame({"text": ["hello world"]})
+        result, status_code = _run(df, "Text Tokenization", "text", params=params)
+        assert status_code == 422
+        assert result["success"] is False
+
+    def test_output_cell_limit_returns_422(self):
+        df = pd.DataFrame({"text": ["hello world"] * 5000})
+        result, status_code = _run(df, "Text Tokenization", "text", params={"max_length": 500})
+        assert status_code == 422
+        assert result["success"] is False
+        assert "exceeds" in result["message"]
+
+    @pytest.mark.parametrize(
+        "params",
+        [
+            {"max_vocab_size": None},
+            {"max_length": None},
+            {"max_vocab_size": [100]},
+            {"max_length": {"value": 10}},
+            {"max_vocab_size": "abc"},
+            {"max_length": "xyz"},
+            {"max_vocab_size": True},
+            {"max_length": False},
+            {"max_length": 12.5},
+        ],
+    )
+    def test_invalid_params_return_422(self, params):
+        df = pd.DataFrame({"text": ["hello world"]})
+        result, status_code = _run(df, "Text Tokenization", "text", params=params)
+        assert status_code == 422
+        assert result["success"] is False
+
+    def test_column_name_collision_returns_422(self):
+        df = pd.DataFrame({"text": ["hello world"], "text_tok_0": [99]})
+        result, status_code = _run(df, "Text Tokenization", "text", params={"max_length": 2})
+        assert status_code == 422
+        assert result["success"] is False
+        assert "already exist" in result["message"]
+
+    def test_active_target_guard_returns_422(self):
+        df = pd.DataFrame({"review": ["good", "bad"], "score": [1, 0]})
+        db = _make_db()
+        target_record = MagicMock()
+        target_record.target = "review"
+        # First db.exec(...).first() returns DataFile, second returns DataProcess target_record
+        db.exec.return_value.first.side_effect = [db.exec.return_value.first.return_value, target_record]
+        items = [TransformationItem(transformation="Text Tokenization", feature="review")]
+        with (
+            patch("app.services.data_process.select"),
+            patch("app.services.data_process.pd.read_csv", return_value=df.copy()),
+            patch("app.services.data_process.get_settings") as mock_settings,
+        ):
+            mock_settings.return_value.upload_folder = "/tmp"
+            result, status_code = preprocess_data(db, uuid.uuid4(), items)
+        assert status_code == 422
+        assert result["success"] is False
+        assert "active target column" in result["message"]

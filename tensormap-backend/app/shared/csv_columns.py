@@ -13,5 +13,5 @@ def read_csv_columns(file_path: str) -> list[str] | None:
     """Read a CSV's header without loading its rows, or None on failure."""
     try:
         return list(pd.read_csv(file_path, nrows=0).columns)
-    except (pd.errors.ParserError, OSError, UnicodeDecodeError, MemoryError):
+    except (pd.errors.EmptyDataError, pd.errors.ParserError, OSError, UnicodeDecodeError, MemoryError, ValueError):
         return None

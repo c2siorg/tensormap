@@ -60,6 +60,38 @@ describe("DatasetQualityReport", () => {
     expect(screen.getByText("Missing values: 1 (33.33% of rows)")).toBeInTheDocument();
   });
 
+  it("shows a single banner without zeroed tabular counters or duplicate disclaimer when not applicable", () => {
+    render(
+      <DatasetQualityReport
+        report={{
+          status: "not_applicable",
+          can_train: true,
+          summary: { rows: 0, columns: 0, missing_values: 0 },
+          issues: [
+            {
+              code: "tabular_analysis_not_applicable",
+              severity: "info",
+              columns: [],
+              blocking: false,
+              message:
+                "Tabular quality checks do not apply to image archive datasets. The image loader will validate this dataset when training starts.",
+            },
+          ],
+          limitations: [],
+        }}
+      />,
+    );
+    expect(screen.getByText("Tabular quality checks do not apply")).toBeInTheDocument();
+    expect(
+      screen.getByText("Training will use the existing image dataset validation."),
+    ).toBeInTheDocument();
+    expect(screen.queryByText(/0 rows/i)).not.toBeInTheDocument();
+    expect(screen.queryByText(/0 columns/i)).not.toBeInTheDocument();
+    expect(
+      screen.queryByText(/Tabular quality checks do not apply to image archive datasets/i),
+    ).not.toBeInTheDocument();
+  });
+
   it("shows analysis failures without hiding existing training validation", () => {
     render(<DatasetQualityReport error="Please try again." />);
     expect(screen.getByText("Dataset quality could not be analyzed")).toBeInTheDocument();

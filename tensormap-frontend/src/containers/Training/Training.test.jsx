@@ -460,10 +460,20 @@ describe("Training page dataset quality gating", () => {
     };
     getAllFiles.mockResolvedValue([CSV_FILE, ZIP_FILE]);
     getDatasetQualityReport.mockResolvedValue({
-      status: "clean",
+      status: "not_applicable",
       can_train: true,
       summary: { rows: 0, columns: 0, missing_values: 0 },
-      issues: [],
+      issues: [
+        {
+          code: "tabular_analysis_not_applicable",
+          severity: "info",
+          columns: [],
+          blocking: false,
+          message:
+            "Tabular quality checks do not apply to image archive datasets. The image loader will validate this dataset when training starts.",
+        },
+      ],
+      limitations: [],
     });
 
     renderTraining();
@@ -499,6 +509,11 @@ describe("Training page dataset quality gating", () => {
         expect.any(AbortSignal),
       ),
     );
+    expect(await screen.findByText("Tabular quality checks do not apply")).toBeInTheDocument();
+    expect(screen.queryByText(/0 rows/i)).not.toBeInTheDocument();
+    expect(
+      screen.queryByText(/Tabular quality checks do not apply to image archive datasets/i),
+    ).not.toBeInTheDocument();
   });
 
   it("flags incompatible CSV dataset when Image Classification problem type is selected", async () => {

@@ -145,7 +145,7 @@ export function useTrainingMetrics(
 
   const cleanupRef = useRef<(() => void) | null>(null);
   const jobMetaRequestRef = useRef(0);
-  const pollingIntervalRef = useRef<NodeJS.Timeout | null>(null);
+  const pollingIntervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
 
   // Reset state when jobId changes
   useEffect(() => {

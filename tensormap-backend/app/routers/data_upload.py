@@ -1,3 +1,4 @@
+import shutil
 import uuid as uuid_pkg
 from pathlib import Path
 
@@ -34,9 +35,8 @@ class _UploadFileWrapper:
 
     def save(self, path: str) -> None:
         self.file.seek(0)
-        content = self.file.read()
         with open(path, "wb") as f:
-            f.write(content)
+            shutil.copyfileobj(self.file, f, length=1024 * 1024)
 
 
 @router.post("/data/upload/file")

@@ -12,6 +12,7 @@ from app.config import get_settings
 from app.models import DataFile
 from app.shared.enums import ProblemType
 from app.shared.logging_config import get_logger
+from app.utils.df_cache import read_csv_cached
 
 logger = get_logger(__name__)
 
@@ -67,7 +68,7 @@ def analyze_dataset_quality(
         if path.stat().st_size > settings.max_content_length:
             return _response(413, False, "Dataset exceeds the configured upload size limit and cannot be analyzed.")
         try:
-            frame = pd.read_csv(path)
+            frame = read_csv_cached(path)
         except pd.errors.EmptyDataError:
             frame = pd.DataFrame()
     except (pd.errors.ParserError, OSError, UnicodeDecodeError, MemoryError, ValueError):

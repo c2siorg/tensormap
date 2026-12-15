@@ -307,7 +307,7 @@ def test_drift_baseline_non_csv_rejected():
 
     with (
         patch("app.services.dataset_drift.get_settings") as settings,
-        patch("app.services.dataset_drift.pd.read_csv", return_value=pd.DataFrame({"x": [1, 2, 3]})),
+        patch("app.services.dataset_drift.read_csv_cached", return_value=pd.DataFrame({"x": [1, 2, 3]})),
     ):
         settings.return_value.upload_folder = "dummy_folder"
         body, status = compute_dataset_drift(db, file_id=uuid.uuid4(), baseline_file_id=uuid.uuid4())

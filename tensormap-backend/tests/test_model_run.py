@@ -81,7 +81,7 @@ class TestModelRunEmitsErrorOnFailure:
                 return_value="/fake/path",
             ),
             patch(
-                "app.services.model_run.pd.read_csv",
+                "app.services.model_run.read_csv_cached",
                 side_effect=FileNotFoundError("data file missing"),
             ),
             pytest.raises(FileNotFoundError),
@@ -100,7 +100,7 @@ class TestModelRunEmitsErrorOnFailure:
                 return_value="/fake/path",
             ),
             patch(
-                "app.services.model_run.pd.read_csv",
+                "app.services.model_run.read_csv_cached",
                 side_effect=ValueError("shape mismatch"),
             ),
             pytest.raises(ValueError),
@@ -118,7 +118,7 @@ class TestModelRunEmitsErrorOnFailure:
                 "app.services.model_run._helper_generate_file_location",
                 return_value="/fake/path",
             ),
-            patch("app.services.model_run.pd.read_csv", side_effect=RuntimeError("OOM")),
+            patch("app.services.model_run.read_csv_cached", side_effect=RuntimeError("OOM")),
             pytest.raises(RuntimeError, match="OOM"),
         ):
             model_run("my_model", db)
@@ -313,7 +313,7 @@ class TestRunHyperparameterOverrides:
         with (
             patch("app.services.model_run._build_training_callbacks", return_value=[]),
             patch("app.services.model_run._helper_generate_file_location", return_value="/fake/data.csv"),
-            patch("app.services.model_run.pd.read_csv", return_value=MagicMock()),
+            patch("app.services.model_run.read_csv_cached", return_value=MagicMock()),
             patch(
                 "app.services.model_run._prepare_training_data",
                 return_value=(MagicMock(), MagicMock(), MagicMock(), MagicMock()),
@@ -360,7 +360,7 @@ class TestTabularValidationData:
         with (
             patch("app.services.model_run._build_training_callbacks", return_value=[]),
             patch("app.services.model_run._helper_generate_file_location", return_value="/fake/data.csv"),
-            patch("app.services.model_run.pd.read_csv", return_value=MagicMock()),
+            patch("app.services.model_run.read_csv_cached", return_value=MagicMock()),
             patch(
                 "app.services.model_run._prepare_training_data",
                 return_value=(mock_x_train, mock_y_train, mock_x_test, mock_y_test),
@@ -396,7 +396,7 @@ class TestTabularValidationData:
         with (
             patch("app.services.model_run._build_training_callbacks", return_value=[]),
             patch("app.services.model_run._helper_generate_file_location", return_value="/fake/data.csv"),
-            patch("app.services.model_run.pd.read_csv", return_value=MagicMock()),
+            patch("app.services.model_run.read_csv_cached", return_value=MagicMock()),
             patch(
                 "app.services.model_run._prepare_training_data",
                 return_value=(mock_x_train, mock_y_train, mock_x_test, mock_y_test),

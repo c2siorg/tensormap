@@ -266,7 +266,7 @@ def test_run_tabular_model_passes_balanced_class_weights_to_fit():
     with (
         patch("app.services.model_run._build_training_callbacks", return_value=[]),
         patch("app.services.model_run._helper_generate_file_location", return_value="/fake/data.csv"),
-        patch("app.services.model_run.pd.read_csv", return_value=MagicMock()),
+        patch("app.services.model_run.read_csv_cached", return_value=MagicMock()),
         patch(
             "app.services.model_run._prepare_training_data",
             return_value=(mock_x_train, mock_y_train, mock_x_test, mock_y_test),

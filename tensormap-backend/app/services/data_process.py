@@ -17,6 +17,7 @@ from app.config import get_settings
 from app.models import DataFile, DataProcess, ModelBasic
 from app.shared.csv_columns import read_csv_columns
 from app.shared.logging_config import get_logger
+from app.utils.df_cache import invalidate_csv_cache, read_csv_cached
 
 logger = get_logger(__name__)
 
@@ -212,7 +213,7 @@ def get_data_metrics(db: Session, file_id: uuid_pkg.UUID) -> tuple:
 
     file_path = _get_file_path(file)
     try:
-        df = pd.read_csv(file_path)
+        df = read_csv_cached(file_path)
     except FileNotFoundError:
         return _resp(500, False, f"File not found: {file_path}")
     except pd.errors.ParserError as e:
@@ -252,7 +253,7 @@ def get_column_stats_service(db: Session, file_id: uuid_pkg.UUID) -> tuple:
 
     file_path = _get_file_path(file)
     try:
-        df = pd.read_csv(file_path)
+        df = read_csv_cached(file_path)
     except FileNotFoundError:
         return _resp(500, False, f"File not found: {file_path}")
     except pd.errors.ParserError as e:
@@ -297,7 +298,7 @@ def get_feature_distribution_service(db: Session, file_id: uuid_pkg.UUID) -> tup
 
     file_path = _get_file_path(file)
     try:
-        df = pd.read_csv(file_path)
+        df = read_csv_cached(file_path)
     except FileNotFoundError:
         return _resp(500, False, f"File not found: {file_path}")
     except pd.errors.ParserError as e:
@@ -487,7 +488,7 @@ def get_correlation_matrix(db: Session, file_id: uuid_pkg.UUID) -> tuple:
 
     file_path = _get_file_path(file)
     try:
-        df = pd.read_csv(file_path)
+        df = read_csv_cached(file_path)
     except FileNotFoundError:
         return _resp(500, False, f"File not found: {file_path}")
     except pd.errors.ParserError as e:
@@ -557,7 +558,7 @@ def get_vif_metrics(db: Session, file_id: uuid_pkg.UUID) -> tuple:
 
     file_path = _get_file_path(file)
     try:
-        df = pd.read_csv(file_path)
+        df = read_csv_cached(file_path)
     except FileNotFoundError:
         return _resp(500, False, f"File not found: {file_path}")
     except Exception as e:
@@ -1205,6 +1206,7 @@ def preprocess_data(db: Session, file_id: uuid_pkg.UUID, transformations: list) 
         try:
             df.to_csv(tmp_path, index=False)
             os.replace(tmp_path, file_path)
+            invalidate_csv_cache(file_path)
         finally:
             with contextlib.suppress(OSError):
                 os.remove(tmp_path)
@@ -1262,6 +1264,7 @@ def revert_data_process_service(db: Session, file_id: uuid_pkg.UUID) -> tuple:
     # Atomically replace current transformed file with the backup
     try:
         os.replace(bak_path, file_path)
+        invalidate_csv_cache(file_path)
     except OSError as e:
         logger.exception("Failed to restore backup from %s to %s", bak_path, file_path)
         return _resp(500, False, f"Failed to restore dataset from backup: {e}")
@@ -1515,7 +1518,7 @@ def get_class_imbalance_service(
 
     file_path = _get_file_path(file)
     try:
-        df = pd.read_csv(file_path)
+        df = read_csv_cached(file_path)
     except FileNotFoundError:
         return _resp(500, False, f"File not found: {file_path}")
     except pd.errors.EmptyDataError:

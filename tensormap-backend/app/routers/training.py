@@ -138,6 +138,7 @@ async def start_training(request: TrainingStartRequest, db: Session = Depends(ge
         project_id=model.project_id,
         hyperparams=hyperparams,
         session=db,
+        enforce_limit=True,
     )
 
     logger.info("Training job %s created for model '%s'", job.id, request.model_name)

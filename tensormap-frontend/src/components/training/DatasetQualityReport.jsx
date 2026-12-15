@@ -73,6 +73,25 @@ export default function DatasetQualityReport({ loading, error, report }) {
   }
 
   const blocking = report.issues?.some((issue) => issue.blocking);
+
+  if (report.status === "not_applicable" && !blocking) {
+    return (
+      <div className="space-y-2" aria-live="polite">
+        <Alert className="border-sky-300 bg-sky-50 text-sky-950">
+          <AlertTitle>Tabular quality checks do not apply</AlertTitle>
+          <AlertDescription>
+            Training will use the existing image dataset validation.
+          </AlertDescription>
+        </Alert>
+        {report.limitations?.map((limitation) => (
+          <p className="text-xs text-muted-foreground" key={limitation}>
+            {limitation}
+          </p>
+        ))}
+      </div>
+    );
+  }
+
   const nonInfoIssues = report.issues?.filter((issue) => issue.severity !== "info") || [];
   const infoIssues = report.issues?.filter((issue) => issue.severity === "info") || [];
 
@@ -83,13 +102,6 @@ export default function DatasetQualityReport({ loading, error, report }) {
           <AlertTitle>Resolve blocking dataset issues before training</AlertTitle>
           <AlertDescription>
             Warnings are informational; the errors below must be addressed to continue.
-          </AlertDescription>
-        </Alert>
-      ) : report.status === "not_applicable" ? (
-        <Alert className="border-sky-300 bg-sky-50 text-sky-950">
-          <AlertTitle>Tabular quality checks do not apply</AlertTitle>
-          <AlertDescription>
-            Training will use the existing image dataset validation.
           </AlertDescription>
         </Alert>
       ) : (

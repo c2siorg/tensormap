@@ -4,6 +4,7 @@ import uuid as uuid_pkg
 from fastapi import APIRouter, Depends, Query
 from fastapi.responses import JSONResponse, StreamingResponse
 from sqlmodel import Session
+from werkzeug.utils import secure_filename
 
 from app.database import get_db
 from app.layers.registry import serialize_registry
@@ -76,11 +77,12 @@ def get_code(request: ModelNameRequest, db: Session = Depends(get_db)):
     logger.debug("Generating code for model_name=%s", request.model_name)
     result, status_code = get_code_service(db, model_name=request.model_name, project_id=request.project_id)
     if status_code == 200:
+        safe_name = secure_filename(str(result.get("file_name") or "")) or "model.py"
         temp_file = io.BytesIO(result["content"].encode())
         return StreamingResponse(
             temp_file,
             media_type="application/octet-stream",
-            headers={"Content-Disposition": f"attachment; filename={result['file_name']}"},
+            headers={"Content-Disposition": f'attachment; filename="{safe_name}"'},
         )
     return JSONResponse(status_code=status_code, content=result)
 

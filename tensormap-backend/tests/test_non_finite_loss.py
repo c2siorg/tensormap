@@ -52,7 +52,7 @@ def test_run_adds_the_guard_for_job_runs():
     with (
         patch("app.services.model_run._build_training_callbacks", return_value=[]),
         patch("app.services.model_run._helper_generate_file_location", return_value="/fake/data.csv"),
-        patch("app.services.model_run.pd.read_csv", return_value=MagicMock()),
+        patch("app.services.model_run.read_csv_cached", return_value=MagicMock()),
         patch(
             "app.services.model_run._prepare_training_data",
             return_value=(MagicMock(), MagicMock(), MagicMock(), MagicMock()),

@@ -369,7 +369,7 @@ def test_run_resume_loads_checkpoint_and_starts_at_next_epoch(training_session_f
         patch("app.services.model_run.latest_checkpoint", return_value=(checkpoint, 2)),
         patch("app.services.model_run.tf.keras.models.load_model", return_value=fake_model) as load_model,
         patch("app.services.model_run._helper_generate_file_location", return_value="/fake/data.csv"),
-        patch("app.services.model_run.pd.read_csv", return_value=MagicMock()),
+        patch("app.services.model_run.read_csv_cached", return_value=MagicMock()),
         patch(
             "app.services.model_run._prepare_training_data",
             return_value=(MagicMock(), MagicMock(), MagicMock(), MagicMock()),

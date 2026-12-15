@@ -20,6 +20,7 @@ dist/
 coverage.xml
 htmlcov/
 data/test_*.csv
+data/*.bak
 
 # Type checking / linting
 .mypy_cache/
@@ -33,6 +34,8 @@ data/test_*.csv
 
 # Generated model files
 templates/json-model/*.json
+exports/
+*.keras
 *.db
 *.sqlite
 *.sqlite3

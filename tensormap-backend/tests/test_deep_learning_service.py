@@ -9,6 +9,7 @@ import sys
 from unittest.mock import MagicMock, patch
 
 import pytest
+from sqlalchemy.exc import IntegrityError
 
 # Stub heavy third-party modules that deep_learning.py imports at module level
 # so the tests can run without TensorFlow / flatten_json installed.
@@ -18,6 +19,7 @@ sys.modules.setdefault("flatten_json", MagicMock())
 
 from app.models.ml import ModelBasic  # noqa: E402
 from app.services.deep_learning import (  # noqa: E402
+    _persist_model_record_and_json,
     check_model_name_service,
     delete_model_service,
     get_model_count_service,
@@ -304,3 +306,44 @@ class TestGetTrainingHistoryService:
             pytest.raises(ValueError, match="Invalid model path"),
         ):
             _validate_model_path("../escape")
+
+
+class TestPersistModelRecordAndJson:
+    def test_integrity_error_on_flush_preserves_existing_model_json(self, mock_db, tmp_path):
+        """A concurrent IntegrityError must not delete an already-committed model JSON."""
+        existing_file = tmp_path / "dup_model.json"
+        existing_file.write_text('{"owner": "request_A"}\n', encoding="utf-8")
+
+        model = MagicMock(spec=ModelBasic)
+        model.id = 1
+        mock_db.flush.side_effect = IntegrityError("INSERT", {}, Exception("UNIQUE constraint failed"))
+
+        with (
+            patch("app.services.deep_learning.MODEL_GENERATION_LOCATION", str(tmp_path)),
+            patch("app.services.deep_learning.MODEL_GENERATION_TYPE", ".json"),
+        ):
+            err = _persist_model_record_and_json(mock_db, model, [], "dup_model", {"owner": "request_B"})
+
+        assert err is not None
+        assert err[1] == 400
+        assert err[0]["success"] is False
+        mock_db.rollback.assert_called_once()
+        assert existing_file.read_text(encoding="utf-8") == '{"owner": "request_A"}\n'
+        assert list(tmp_path.glob("*.json.tmp")) == []
+
+    def test_success_writes_model_json_atomically(self, mock_db, tmp_path):
+        """Successful persist writes the target JSON and leaves no temp files behind."""
+        model = MagicMock(spec=ModelBasic)
+        model.id = 42
+
+        with (
+            patch("app.services.deep_learning.MODEL_GENERATION_LOCATION", str(tmp_path)),
+            patch("app.services.deep_learning.MODEL_GENERATION_TYPE", ".json"),
+        ):
+            err = _persist_model_record_and_json(mock_db, model, [], "clean_model", {"layers": [1]})
+
+        assert err is None
+        mock_db.commit.assert_called_once()
+        target_file = tmp_path / "clean_model.json"
+        assert target_file.read_text(encoding="utf-8") == '{"layers": [1]}\n'
+        assert list(tmp_path.glob("*.json.tmp")) == []

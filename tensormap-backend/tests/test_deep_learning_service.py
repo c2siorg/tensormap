@@ -281,6 +281,16 @@ class TestGetTrainingHistoryService:
         assert len(body["data"]) == 1
         assert body["data"][0]["batch_size"] == 64
 
+    def test_get_code_sanitizes_content_disposition_filename(self, client):
+        malicious = {"content": "print('ok')", "file_name": '../../evil"\r\nX-Injected: 1.py'}
+        with patch("app.routers.deep_learning.get_code_service", return_value=(malicious, 200)):
+            resp = client.post("/api/v1/model/code", json={"model_name": "test_model"})
+        assert resp.status_code == 200
+        disp = resp.headers["content-disposition"]
+        assert "\r" not in disp and "\n" not in disp
+        assert ".." not in disp and "/" not in disp
+        assert disp.startswith('attachment; filename="')
+
     def test_pagination_bounds_rejected(self, mock_db):
         from app.services.deep_learning import get_available_model_list, get_training_history_service
 

@@ -14,7 +14,12 @@ def _build_engine():
     url = settings.database_url
     kwargs: dict = {"pool_pre_ping": True}
 
-    if not url.startswith("sqlite://"):
+    if url.startswith(("sqlite://", "sqlite+")):
+        # FastAPI runs sync dependencies (get_db) in a threadpool worker while
+        # async routes offload DB work via run_in_threadpool / asyncio.to_thread,
+        # which can execute on a different worker thread.
+        kwargs["connect_args"] = {"check_same_thread": False}
+    else:
         # Apply explicit pool sizing only for non-SQLite engines;
         # SQLite typically uses different pooling semantics,
         # so we rely on SQLAlchemy's defaults for SQLite URLs.

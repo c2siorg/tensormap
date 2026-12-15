@@ -336,6 +336,17 @@ def test_list_jobs_for_model(client, db_session):
     assert all(row["hyperparams"] == {} for row in data)
 
 
+def test_list_jobs_serializes_started_at_with_utc_offset(client, db_session):
+    """Naive ISO strings parse as local time in browsers; the API must emit the offset."""
+    model = _seed_model(db_session, "m1")
+    _seed_job(db_session, model.id, TrainingStatus.COMPLETED, started_at=datetime(2026, 12, 15, 9, 13, 19))
+
+    resp = client.get(f"{BASE}/training-jobs", params={"model_name": "m1"})
+    assert resp.status_code == 200
+    started = resp.json()["data"][0]["started_at"]
+    assert started.endswith("+00:00")
+
+
 def test_list_jobs_reports_resume_state(client, db_session, monkeypatch):
     model = _seed_model(db_session, "m1")
     job = _seed_job(db_session, model.id, TrainingStatus.CANCELLED)

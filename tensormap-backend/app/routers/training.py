@@ -33,6 +33,7 @@ from app.services.training_service import (
     launch_training_job,
     update_job_status,
 )
+from app.shared.datetimes import isoformat_utc
 from app.shared.logging_config import get_logger
 
 logger = get_logger(__name__)
@@ -170,8 +171,8 @@ def list_training_jobs(
             "job_id": j.id,
             "model_id": j.model_id,
             "status": j.status.value,
-            "started_at": j.started_at.isoformat() if j.started_at else None,
-            "completed_at": j.completed_at.isoformat() if j.completed_at else None,
+            "started_at": isoformat_utc(j.started_at),
+            "completed_at": isoformat_utc(j.completed_at),
             "hyperparams": j.hyperparams or {},
             **resume_state(j),
         }
@@ -188,8 +189,8 @@ def get_training_job(job: TrainingJob = Depends(get_job_or_404), db: Session = D
         "model_id": job.model_id,
         "status": job.status.value,
         "hyperparams": job.hyperparams,
-        "started_at": job.started_at.isoformat() if job.started_at else None,
-        "completed_at": job.completed_at.isoformat() if job.completed_at else None,
+        "started_at": isoformat_utc(job.started_at),
+        "completed_at": isoformat_utc(job.completed_at),
         "error_message": job.error_message,
         "latest_metrics": get_latest_metrics(job.id, db),
         "reproducibility": job.reproducibility,
@@ -353,8 +354,8 @@ def compare_jobs(
                 "job_id": job.id,
                 "hyperparams": job.hyperparams,
                 "status": job.status.value,
-                "started_at": job.started_at.isoformat() if job.started_at else None,
-                "completed_at": (job.completed_at.isoformat() if job.completed_at else None),
+                "started_at": isoformat_utc(job.started_at),
+                "completed_at": isoformat_utc(job.completed_at),
                 "metrics": metrics_list,
             }
         )

@@ -534,6 +534,15 @@ class TestGetTuningSession:
         assert len(data["trials"]) == 1
         assert data["trials"][0]["job_id"] == job.id
 
+    def test_get_tuning_session_serializes_timestamps_with_utc_offset(self, client, db_session):
+        """Naive ISO strings parse as local time in browsers; the API must emit the offset."""
+        model = _seed_model(db_session)
+        ts = _seed_tuning_session(db_session, model.id)
+
+        resp = client.get(f"{BASE}/tuning/{ts.id}")
+        assert resp.status_code == 200
+        assert resp.json()["data"]["created_at"].endswith("+00:00")
+
     def test_get_tuning_session_404(self, client, db_session):
         """GET for non-existent session returns 404."""
         resp = client.get(f"{BASE}/tuning/nonexistent-id")

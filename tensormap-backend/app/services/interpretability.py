@@ -33,6 +33,7 @@ from sqlmodel import Session
 from app.models.ml import ModelBasic
 from app.models.training_job import TrainingJob
 from app.shared.logging_config import get_logger
+from app.utils.df_cache import read_csv_cached
 
 logger = get_logger(__name__)
 
@@ -428,7 +429,7 @@ class InterpretabilityService:
         upload_folder = get_settings().upload_folder
         file_path = f"{upload_folder}/{data_file.disk_name}"
 
-        features = pd.read_csv(file_path)
+        features = read_csv_cached(file_path)
 
         target_field = model.target_field
         if target_field not in features.columns:

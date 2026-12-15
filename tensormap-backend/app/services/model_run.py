@@ -26,6 +26,7 @@ from app.shared.enums import LossFunction, ProblemType
 from app.shared.logging_config import get_logger
 from app.shared.training_events import training_event
 from app.socketio_instance import sio
+from app.utils.df_cache import read_csv_cached
 
 logger = get_logger(__name__)
 
@@ -667,7 +668,7 @@ def _run(model_name: str, db: Session, job_id: str | None = None, resume: bool =
         )
     else:
         file_location = _helper_generate_file_location(db, file_id=model_configs.file_id)
-        features = pd.read_csv(file_location)
+        features = read_csv_cached(file_location)
 
         # Issue #5: use _prepare_training_data for transparent missing-value handling
         x_training, y_training, x_testing, y_testing = _prepare_training_data(

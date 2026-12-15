@@ -4,6 +4,7 @@ import json
 import math
 import os
 import re
+import tempfile
 import uuid as uuid_pkg
 from collections import defaultdict, deque
 from datetime import UTC
@@ -154,6 +155,77 @@ def _get_tensorflow():
         ) from exc
 
 
+def _persist_model_record_and_json(
+    db: Session,
+    model: ModelBasic,
+    configs: list[ModelConfigs],
+    model_name: str,
+    model_generated: dict,
+):
+    """Write model JSON to a unique temp file, flush DB records, then atomically replace.
+
+    Staging to a per-request temp file and flushing before ``os.replace`` ensures
+    a concurrent duplicate insert hitting ``IntegrityError`` cleans up only its
+    own temp file and never deletes the winning request's committed model JSON.
+    """
+    model_path = _validate_model_path(model_name)
+    model_dir = os.path.dirname(model_path)
+    tmp_path: str | None = None
+    try:
+        os.makedirs(model_dir, exist_ok=True)
+        with tempfile.NamedTemporaryFile(
+            mode="w",
+            dir=model_dir,
+            prefix=f".{model_name}.",
+            suffix=".json.tmp",
+            delete=False,
+            encoding="utf-8",
+        ) as f:
+            tmp_path = f.name
+            f.write(json.dumps(model_generated) + "\n")
+        logger.info("Model JSON staged to %s", tmp_path)
+    except OSError:
+        if tmp_path is not None:
+            with contextlib.suppress(OSError):
+                os.remove(tmp_path)
+        logger.exception("Error writing model file")
+        return _resp(400, False, "Model validated but failed to save")
+
+    replaced = False
+    try:
+        db.add(model)
+        db.flush()
+        db.refresh(model)
+        for cfg in configs:
+            cfg.model_id = model.id
+        db.add_all(configs)
+        db.flush()
+        os.replace(tmp_path, model_path)
+        replaced = True
+        db.commit()
+    except IntegrityError as e:
+        db.rollback()
+        cleanup_target = model_path if replaced else tmp_path
+        if cleanup_target is not None:
+            with contextlib.suppress(OSError):
+                os.remove(cleanup_target)
+        logger.exception("IntegrityError saving model: %s", str(e))
+        for error in errors.err_msgs:
+            if error in str(e):
+                return _resp(400, False, errors.err_msgs[error])
+        return _resp(400, False, "Model saving failed. Please recheck the model configs")
+    except Exception as e:
+        db.rollback()
+        cleanup_target = model_path if replaced else tmp_path
+        if cleanup_target is not None:
+            with contextlib.suppress(OSError):
+                os.remove(cleanup_target)
+        logger.exception("Unexpected error saving model: %s", str(e))
+        return _resp(500, False, "Model saving failed. Please try again.")
+
+    return None
+
+
 def model_validate_service(db: Session, incoming: dict, project_id: uuid_pkg.UUID | None = None) -> tuple:
     """Validate a model graph with Keras, persist the configuration, and save the JSON file."""
     # NEW: Try to convert to IRGraph and use new generator
@@ -254,42 +326,9 @@ def model_validate_service(db: Session, incoming: dict, project_id: uuid_pkg.UUI
         if params[param] is not None:
             configs.append(ModelConfigs(parameter=param, value=str(params[param])))
 
-    # Issue #6: write file BEFORE DB commit so DB and filesystem stay in sync.
-    # If file write fails, DB is never touched. If DB fails, file is cleaned up.
-    model_path = _validate_model_path(code[DL_MODEL][MODEL_NAME])  # Issue #1
-    try:
-        # Ensure the directory exists before writing
-        os.makedirs(os.path.dirname(model_path), exist_ok=True)
-        with open(model_path, "w+") as f:
-            f.write(json.dumps(model_generated) + "\n")
-        logger.info("Model JSON written to %s", model_path)
-    except OSError:
-        logger.exception("Error writing model file")
-        return _resp(400, False, "Model validated but failed to save")
-
-    try:
-        db.add(model)
-        db.flush()
-        db.refresh(model)
-        for cfg in configs:
-            cfg.model_id = model.id
-        db.add_all(configs)
-        db.commit()
-    except IntegrityError as e:
-        db.rollback()
-        with contextlib.suppress(OSError):
-            os.remove(model_path)
-        logger.exception("IntegrityError saving model: %s", str(e))
-        for error in errors.err_msgs:
-            if error in str(e):
-                return _resp(400, False, errors.err_msgs[error])
-        return _resp(400, False, "Model saving failed. Please recheck the model configs")
-    except Exception as e:
-        db.rollback()
-        with contextlib.suppress(OSError):
-            os.remove(model_path)
-        logger.exception("Unexpected error saving model: %s", str(e))
-        return _resp(500, False, "Model saving failed. Please try again.")
+    err_resp = _persist_model_record_and_json(db, model, configs, code[DL_MODEL][MODEL_NAME], model_generated)
+    if err_resp is not None:
+        return err_resp
 
     logger.info("Model '%s' validated and saved successfully", code[DL_MODEL][MODEL_NAME])
     return _resp(200, True, "Model Validation and saving successful", {"summary": _build_model_summary(keras_model)})
@@ -386,42 +425,9 @@ def model_save_service(db: Session, incoming: dict, model_name: str, project_id:
         if params[param] is not None:
             configs.append(ModelConfigs(parameter=param, value=str(params[param])))
 
-    # Issue #6: write file BEFORE DB commit so DB and filesystem stay in sync.
-    # If file write fails, DB is never touched. If DB fails, file is cleaned up.
-    model_path = _validate_model_path(model_name)  # Issue #1
-    try:
-        # Ensure the directory exists before writing
-        os.makedirs(os.path.dirname(model_path), exist_ok=True)
-        with open(model_path, "w+") as f:
-            f.write(json.dumps(model_generated) + "\n")
-        logger.info("Model JSON written to %s", model_path)
-    except OSError:
-        logger.exception("Error writing model file")
-        return _resp(400, False, "Model validated but failed to save")
-
-    try:
-        db.add(model)
-        db.flush()
-        db.refresh(model)
-        for cfg in configs:
-            cfg.model_id = model.id
-        db.add_all(configs)
-        db.commit()
-    except IntegrityError as e:
-        db.rollback()
-        with contextlib.suppress(OSError):
-            os.remove(model_path)
-        logger.exception("IntegrityError saving model: %s", str(e))
-        for error in errors.err_msgs:
-            if error in str(e):
-                return _resp(400, False, errors.err_msgs[error])
-        return _resp(400, False, "Model saving failed. Please recheck the model configs")
-    except Exception as e:
-        db.rollback()
-        with contextlib.suppress(OSError):
-            os.remove(model_path)
-        logger.exception("Unexpected error saving model: %s", str(e))
-        return _resp(500, False, "Model saving failed. Please try again.")
+    err_resp = _persist_model_record_and_json(db, model, configs, model_name, model_generated)
+    if err_resp is not None:
+        return err_resp
 
     logger.info("Model '%s' validated and saved successfully", model_name)
     return _resp(200, True, "Model validated and saved successfully", {"summary": _build_model_summary(keras_model)})

@@ -4,6 +4,7 @@ Background tuning is patched out in HTTP tests so we deterministically test
 the request/persistence behaviour without spinning up real Keras runs.
 """
 
+import uuid
 from datetime import UTC, datetime, timedelta
 from unittest.mock import AsyncMock, patch
 
@@ -691,6 +692,92 @@ class TestStartTuning:
             },
         )
         assert resp.status_code == 400
+
+
+class TestListTuningSessions:
+    """Tests for GET /model/tuning?model_name=..."""
+
+    def test_lists_sessions_newest_first(self, client, db_session):
+        """GET returns summary fields for every session of the model."""
+        model = _seed_model(db_session, "tuning_model")
+        older = _seed_tuning_session(db_session, model.id, status=TuningSessionStatus.COMPLETED)
+        newer = _seed_tuning_session(db_session, model.id, status=TuningSessionStatus.RUNNING)
+        # created_at ties are broken by insertion order; force distinct timestamps.
+        older.created_at = datetime.now(UTC) - timedelta(hours=1)
+        db_session.commit()
+
+        resp = client.get(f"{BASE}/tuning", params={"model_name": "tuning_model"})
+        assert resp.status_code == 200
+        data = resp.json()["data"]
+        assert [s["tuning_id"] for s in data] == [newer.id, older.id]
+        summary = data[0]
+        assert summary["status"] == "running"
+        assert summary["strategy"] == "random"
+        assert summary["metric"] == "val_accuracy"
+        assert summary["direction"] == "maximize"
+        assert summary["total_trials"] == 10
+        assert "trials" not in summary
+
+    def test_resolves_best_hyperparams_and_metric(self, client, db_session):
+        """Completed sessions expose best hyperparams and the resolved metric value."""
+        model = _seed_model(db_session, "tuning_model")
+        job = _seed_job(
+            db_session,
+            model.id,
+            TrainingStatus.COMPLETED,
+            hyperparams={"optimizer": "adam", "lr": 0.001},
+        )
+        db_session.add(
+            TrainingMetric(job_id=job.id, epoch=1, metric_name="val_accuracy", metric_value=0.9, phase="validation")
+        )
+        db_session.commit()
+        ts = _seed_tuning_session(db_session, model.id, status=TuningSessionStatus.COMPLETED, best_job_id=job.id)
+
+        resp = client.get(f"{BASE}/tuning", params={"model_name": "tuning_model"})
+        assert resp.status_code == 200
+        (summary,) = resp.json()["data"]
+        assert summary["tuning_id"] == ts.id
+        assert summary["best_job_id"] == job.id
+        assert summary["best_hyperparams"] == {"optimizer": "adam", "lr": 0.001}
+        assert summary["best_metric_value"] == pytest.approx(0.9)
+
+    def test_scoped_to_model(self, client, db_session):
+        """Sessions of other models are not returned."""
+        model = _seed_model(db_session, "tuning_model")
+        other = _seed_model(db_session, "other_model")
+        _seed_tuning_session(db_session, model.id)
+        _seed_tuning_session(db_session, other.id)
+
+        resp = client.get(f"{BASE}/tuning", params={"model_name": "tuning_model"})
+        assert resp.status_code == 200
+        assert len(resp.json()["data"]) == 1
+
+    def test_empty_list_without_sessions(self, client, db_session):
+        """A model with no sessions returns an empty list."""
+        _seed_model(db_session, "tuning_model")
+        resp = client.get(f"{BASE}/tuning", params={"model_name": "tuning_model"})
+        assert resp.status_code == 200
+        assert resp.json()["data"] == []
+
+    def test_unknown_model_404(self, client, db_session):
+        """GET for a non-existent model returns 404."""
+        resp = client.get(f"{BASE}/tuning", params={"model_name": "nope"})
+        assert resp.status_code == 404
+
+    def test_project_id_scoped_lookup(self, client, db_session):
+        """A correct project_id returns the model's sessions just like the unscoped lookup."""
+        model = _seed_model(db_session, "tuning_model")
+        ts = _seed_tuning_session(db_session, model.id, status=TuningSessionStatus.COMPLETED)
+
+        resp = client.get(f"{BASE}/tuning", params={"model_name": "tuning_model", "project_id": str(model.project_id)})
+        assert resp.status_code == 200
+        assert [s["tuning_id"] for s in resp.json()["data"]] == [ts.id]
+
+    def test_unknown_project_id_404(self, client, db_session):
+        """GET scoped to a project without the model returns 404."""
+        _seed_model(db_session, "tuning_model")
+        resp = client.get(f"{BASE}/tuning", params={"model_name": "tuning_model", "project_id": str(uuid.uuid4())})
+        assert resp.status_code == 404
 
 
 class TestGetTuningSession:

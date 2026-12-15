@@ -126,6 +126,58 @@ async def start_tuning(
     )
 
 
+@router.get("/tuning")
+def list_tuning_sessions(
+    model_name: str = Query(...),
+    project_id: uuid_pkg.UUID | None = Query(None, description="Optional project ID to scope model lookup."),
+    db: Session = Depends(get_db),
+) -> JSONResponse:
+    """List all tuning sessions for a model, most recently created first."""
+    model_stmt = select(ModelBasic).where(ModelBasic.model_name == model_name)
+    if project_id is not None:
+        model_stmt = model_stmt.where(ModelBasic.project_id == project_id)
+    model = db.exec(model_stmt).first()
+    if model is None:
+        raise AppException(404, "Model not found")
+
+    sessions = db.exec(
+        select(TuningSession)
+        .where(TuningSession.model_id == model.id)
+        .order_by(TuningSession.created_at.desc(), TuningSession.id.desc())
+    ).all()
+
+    data = []
+    for ts in sessions:
+        best_hyperparams = None
+        best_metric_value = None
+        if ts.best_job_id:
+            best_job = db.get(TrainingJob, ts.best_job_id)
+            if best_job:
+                best_hyperparams = best_job.hyperparams
+                if best_job.status == TrainingStatus.COMPLETED:
+                    best_metric_value = resolve_trial_metric(db, ts.best_job_id, ts.metric)
+
+        data.append(
+            {
+                "tuning_id": ts.id,
+                "model_id": ts.model_id,
+                "strategy": ts.strategy.value,
+                "metric": ts.metric,
+                "direction": ts.direction,
+                "best_job_id": ts.best_job_id,
+                "best_hyperparams": best_hyperparams,
+                "best_metric_value": best_metric_value,
+                "status": ts.status.value,
+                "total_trials": ts.total_trials,
+                "completed_trials": ts.completed_trials,
+                "early_stopped": ts.early_stopped,
+                "created_at": isoformat_utc(ts.created_at),
+                "completed_at": isoformat_utc(ts.completed_at),
+            }
+        )
+    return JSONResponse(status_code=200, content=_envelope("Tuning sessions retrieved", data))
+
+
 @router.get("/tuning/{tuning_id}")
 def get_tuning_session(tuning_id: str, db: Session = Depends(get_db)) -> JSONResponse:
     """Return session status, all trial results, and best params."""

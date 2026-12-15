@@ -16,7 +16,7 @@ from app.exceptions import AppException
 from app.models.ml import ModelBasic
 from app.models.training_job import TrainingJob, TrainingStatus
 from app.services.reproducibility import resolve_dataset_snapshot
-from app.services.training_service import check_concurrency_limit, is_training_active
+from app.services.training_service import check_concurrency_limit, is_training_active, training_admission_lock
 from app.shared.logging_config import get_logger
 
 logger = get_logger(__name__)
@@ -136,17 +136,18 @@ def prepare_resume(db: Session, job_id: str) -> dict[str, Any]:
             "The previous training worker is still stopping. Wait a moment and resume again.",
         )
 
-    check_concurrency_limit(db)
+    with training_admission_lock:
+        check_concurrency_limit(db)
 
-    result = db.execute(
-        update(TrainingJob)
-        .where(TrainingJob.id == job.id, TrainingJob.status.in_(RESUMABLE_STATUSES))
-        .values(status=TrainingStatus.PENDING, completed_at=None, error_message=None)
-    )
-    if result.rowcount != 1:
-        db.rollback()
-        raise AppException(409, "The job changed state while resuming; try again.")
-    db.commit()
+        result = db.execute(
+            update(TrainingJob)
+            .where(TrainingJob.id == job.id, TrainingJob.status.in_(RESUMABLE_STATUSES))
+            .values(status=TrainingStatus.PENDING, completed_at=None, error_message=None)
+        )
+        if result.rowcount != 1:
+            db.rollback()
+            raise AppException(409, "The job changed state while resuming; try again.")
+        db.commit()
     db.refresh(job)
 
     logger.info(

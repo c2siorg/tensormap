@@ -76,8 +76,9 @@ async def start_tuning(
     else:
         n_trials = body.max_trials
 
-    # Create the tuning session.
-    session_obj = TuningSession(
+    # Atomically re-check concurrency limit and create the tuning session.
+    session_obj = tuning_service.admit_tuning_session(
+        db,
         model_id=model.id,
         strategy=strategy,
         search_space=body.search_space,
@@ -87,9 +88,6 @@ async def start_tuning(
         early_stop_threshold=body.early_stop_threshold,
         total_trials=n_trials,
     )
-    db.add(session_obj)
-    db.commit()
-    db.refresh(session_obj)
 
     # Estimate duration.
     estimated_seconds = tuning_service.estimate_session_duration(model.id, n_trials)

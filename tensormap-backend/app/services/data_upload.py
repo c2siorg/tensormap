@@ -21,6 +21,9 @@ from app.shared.logging_config import get_logger
 
 logger = get_logger(__name__)
 
+MAX_EXTRACTED_ZIP_BYTES = 2 * 1024 * 1024 * 1024  # 2 GB decompression-bomb limit
+_ZIP_EXTRACT_CHUNK_SIZE = 64 * 1024
+
 
 def _resp(status_code: int, success: bool, message: str, data: Any = None) -> tuple:
     """Build a standard API response tuple of (body_dict, status_code)."""
@@ -106,7 +109,8 @@ def add_file_service(db: Session, file_wrapper: Any, project_id: uuid_pkg.UUID |
                 os.remove(file_path)
             shutil.rmtree(extract_path, ignore_errors=True)
 
-        max_extracted = 2 * 1024 * 1024 * 1024  # 2 GB decompression-bomb limit
+        max_extracted = MAX_EXTRACTED_ZIP_BYTES
+        total_declared = 0
         total_extracted = 0
 
         success = False
@@ -114,6 +118,7 @@ def add_file_service(db: Session, file_wrapper: Any, project_id: uuid_pkg.UUID |
             os.makedirs(extract_path, exist_ok=True)
             real_extract = os.path.realpath(extract_path)
             with zipfile.ZipFile(file_path, "r") as zf:
+                members: list[tuple[zipfile.ZipInfo, str]] = []
                 for member in zf.namelist():
                     info = zf.getinfo(member)
                     ext_attr = getattr(info, "external_attr", 0)
@@ -123,11 +128,26 @@ def add_file_service(db: Session, file_wrapper: Any, project_id: uuid_pkg.UUID |
                     if member_path != real_extract and not member_path.startswith(real_extract + os.sep):
                         return _resp(400, False, "Invalid ZIP: path traversal detected")
 
-                    total_extracted += info.file_size
-                    if total_extracted > max_extracted:
+                    total_declared += info.file_size
+                    if total_declared > max_extracted:
                         return _resp(413, False, "ZIP too large after extraction. Maximum extracted size is 2 GB.")
+                    members.append((info, member_path))
 
-                zf.extractall(extract_path)
+                # Stream each entry and count actual decompressed bytes rather than
+                # trusting ZipInfo.file_size, which can be spoofed in the header.
+                for info, member_path in members:
+                    if member_path == real_extract or info.is_dir():
+                        os.makedirs(member_path, exist_ok=True)
+                        continue
+                    os.makedirs(os.path.dirname(member_path), exist_ok=True)
+                    with zf.open(info, "r") as src, open(member_path, "wb") as dst:
+                        while chunk := src.read(_ZIP_EXTRACT_CHUNK_SIZE):
+                            total_extracted += len(chunk)
+                            if total_extracted > max_extracted:
+                                return _resp(
+                                    413, False, "ZIP too large after extraction. Maximum extracted size is 2 GB."
+                                )
+                            dst.write(chunk)
             success = True
         except RuntimeError as exc:
             msg = str(exc).lower()

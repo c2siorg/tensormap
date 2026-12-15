@@ -823,7 +823,8 @@ def _min_max_normalize(df: pd.DataFrame, col: str, _params: dict | None) -> pd.D
     col_max = df[col].max()
     if pd.isna(col_min) or pd.isna(col_max):
         raise ValueError(f"Cannot normalize column '{col}' because it contains only missing values.")
-    df[col] = 0.0 if np.isclose(col_min, col_max) else (df[col] - col_min) / (col_max - col_min)
+    # atol=0: the default absolute tolerance (1e-8) would flatten small-scale columns to 0.
+    df[col] = 0.0 if np.isclose(col_min, col_max, rtol=1e-12, atol=0.0) else (df[col] - col_min) / (col_max - col_min)
     return df
 
 
@@ -833,7 +834,7 @@ def _zscore_standardize(df: pd.DataFrame, col: str, _params: dict | None) -> pd.
     std = df[col].std()
     if pd.isna(mean) or pd.isna(std):
         raise ValueError(f"Cannot standardize column '{col}' because it contains only missing values.")
-    df[col] = 0.0 if np.isclose(std, 0) else (df[col] - mean) / std
+    df[col] = 0.0 if std <= 1e-12 * abs(mean) else (df[col] - mean) / std
     return df
 
 
@@ -885,7 +886,7 @@ def _clip_outliers(df: pd.DataFrame, col: str, params: dict | None) -> pd.DataFr
             raise ValueError("Clip Outliers: Parameter 'threshold' must be > 0.")
         mean = df[col].mean()
         std = df[col].std()
-        if np.isclose(std, 0):
+        if std <= 1e-12 * abs(mean):
             return df
         lower = mean - threshold * std
         upper = mean + threshold * std

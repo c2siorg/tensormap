@@ -198,6 +198,22 @@ class TestTransformationCorrectness:
         assert result_df["col"].min() == pytest.approx(0.0)
         assert result_df["col"].max() == pytest.approx(1.0)
 
+    def test_min_max_normalize_small_scale_column(self):
+        # Values below np.isclose's default atol (1e-8) must not be treated as constant.
+        df = pd.DataFrame({"col": [1e-9, 2e-9, 3e-9]})
+        result_df = _run_df(df, "Min-Max Normalization", "col")
+        assert result_df["col"].tolist() == pytest.approx([0.0, 0.5, 1.0])
+
+    def test_zscore_small_scale_column(self):
+        df = pd.DataFrame({"col": [1e-9, 2e-9, 3e-9]})
+        result_df = _run_df(df, "Z-score Standardization", "col")
+        assert result_df["col"].tolist() == pytest.approx([-1.0, 0.0, 1.0])
+
+    def test_zscore_constant_column_still_zero(self):
+        df = pd.DataFrame({"col": [0.1, 0.1, 0.1]})
+        result_df = _run_df(df, "Z-score Standardization", "col")
+        assert result_df["col"].tolist() == [0.0, 0.0, 0.0]
+
     def test_fill_missing_unknown_strategy_rejected(self):
         df = pd.DataFrame({"col": [1.0, None, 3.0]})
         result, status_code = _run(df, "Fill Missing Values", "col", params={"strategy": "interpolate"})

@@ -24,7 +24,7 @@ from sqlmodel import Session
 
 from app.database import get_db
 from app.models.training_job import TrainingJob, TrainingStatus
-from app.services.interpretability import InterpretabilityService
+from app.services.interpretability import InterpretabilityService, sanitize_regression_payload
 from app.shared.logging_config import get_logger
 
 logger = get_logger(__name__)
@@ -568,7 +568,7 @@ async def get_residuals(
     # Check if result was already cached
     cached = _service.cache.get_cached(job_id, "regression_analysis", db)
     if cached:
-        return JSONResponse(status_code=200, content={**cached, "cached": True})
+        return JSONResponse(status_code=200, content={**sanitize_regression_payload(cached), "cached": True})
 
     # Compute and cache
     try:

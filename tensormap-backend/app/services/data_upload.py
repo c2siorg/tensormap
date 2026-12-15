@@ -231,6 +231,9 @@ def get_all_files_service(
     db: Session, project_id: uuid_pkg.UUID | None = None, offset: int = 0, limit: int = 50
 ) -> tuple:
     """Return a paginated list of uploaded files with their CSV column names."""
+    if offset < 0 or not (1 <= limit <= 100):
+        return _resp(400, False, "Invalid pagination parameters: offset must be >= 0 and limit between 1 and 100")
+
     if project_id is not None:
         project = db.get(Project, project_id)
         if not project:
@@ -256,7 +259,10 @@ def get_all_files_service(
             elif file.file_type == "csv":
                 # Backfill: read header + count rows, then persist the cache
                 try:
-                    file_path = f"{upload_folder}/{file.disk_name}"
+                    real_upload = os.path.realpath(upload_folder)
+                    file_path = os.path.realpath(os.path.join(real_upload, file.disk_name))
+                    if os.path.commonpath([real_upload, file_path]) != real_upload or file_path == real_upload:
+                        raise ValueError("Unsafe disk_name outside upload folder")
                     df_header = pd.read_csv(file_path, nrows=0)
                     fields = list(df_header.columns)
                     row_count = sum(chunk.shape[0] for chunk in pd.read_csv(file_path, chunksize=10_000))
@@ -264,7 +270,7 @@ def get_all_files_service(
                     file.row_count = row_count
                     db.add(file)
                     db.commit()
-                except (pd.errors.ParserError, pd.errors.EmptyDataError, OSError, UnicodeDecodeError, MemoryError):
+                except (ValueError, OSError, MemoryError):
                     logger.warning("Failed to read CSV for file %s (id=%s)", file.file_name, file.id)
                     fields = []
                     row_count = 0

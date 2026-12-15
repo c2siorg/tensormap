@@ -65,6 +65,23 @@ export interface TuningSessionDetail {
   trials: TuningTrialSummary[];
 }
 
+export interface TuningSessionSummary {
+  tuning_id: string;
+  model_id: number;
+  strategy: string;
+  metric: string;
+  direction: "maximize" | "minimize";
+  best_job_id: string | null;
+  best_hyperparams: Record<string, unknown> | null;
+  best_metric_value: number | null;
+  status: string;
+  total_trials: number;
+  completed_trials: number;
+  early_stopped: boolean;
+  created_at: string | null;
+  completed_at: string | null;
+}
+
 export interface TuningProgress {
   type: "tuning_progress" | "tuning_complete" | "tuning_catchup";
   trial?: number;
@@ -96,6 +113,13 @@ export function startTuning(modelName: string, config: TuningStartConfig) {
       ...config,
     },
   );
+}
+
+/** List all tuning sessions for a model, most recently created first. */
+export function listTuningSessions(modelName: string) {
+  return axios.get<{ success: boolean; data: TuningSessionSummary[] }>(urls.BACKEND_MODEL_TUNING, {
+    params: { model_name: modelName },
+  });
 }
 
 /** Get the full status of a tuning session. */

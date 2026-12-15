@@ -1326,3 +1326,33 @@ class TestTensorFlowGeneratorAddAndDanglingInput:
             match=r"Model contains layers that are not connected to any input layer: c1, c2",
         ):
             TensorFlowGenerator().build_model(graph)
+
+
+def test_build_layer_rejects_non_positive_dimensions():
+    """Dense units, MaxPool pool_size/stride, and Conv2D filter/kernel/stride must be >= 1."""
+    input_1d = tf.keras.Input(shape=(4,), name="inp1d")
+    with pytest.raises(ValueError, match="units.*>= 1"):
+        _build_layer(_dense_node("d_bad", units=0), input_1d)
+
+    input_3d = tf.keras.Input(shape=(8, 8, 3), name="inp3d")
+    pool_node = {"id": "p_bad", "type": "custommaxpool", "data": {"params": {"pool_size": 0, "stride": 2}}}
+    with pytest.raises(ValueError, match="pool_size.*>= 1"):
+        _build_layer(pool_node, input_3d)
+
+    conv_node = {
+        "id": "c_bad",
+        "type": "customconv",
+        "data": {
+            "params": {
+                "filter": -4,
+                "kernelX": 3,
+                "kernelY": 3,
+                "strideX": 1,
+                "strideY": 1,
+                "padding": "same",
+                "activation": "relu",
+            }
+        },
+    }
+    with pytest.raises(ValueError, match="filter.*>= 1"):
+        _build_layer(conv_node, input_3d)

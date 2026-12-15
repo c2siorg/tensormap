@@ -992,3 +992,65 @@ class TestDataUploadSecurityAndZipEdges:
         assert status == 400
         assert body["success"] is False
         assert "escapes upload directory" in body["message"]
+
+    def test_get_all_files_rejects_invalid_pagination(self):
+        db = MagicMock()
+        for offset, limit in [(-1, 10), (0, 0), (0, 101)]:
+            body, status = get_all_files_service(db, offset=offset, limit=limit)
+            assert status == 400
+            assert body["success"] is False
+
+    def test_add_file_service_empty_csv_does_not_crash(self, tmp_path):
+        import io
+        from pathlib import Path
+
+        fw = MagicMock()
+        fw.filename = "empty.csv"
+        fw.file = io.BytesIO(b"")
+        fw.save = lambda p: Path(p).write_bytes(b"")
+
+        db = MagicMock()
+        with patch("app.services.data_upload.get_settings") as ms:
+            ms.return_value.upload_folder = str(tmp_path)
+            ms.return_value.max_content_length = 10 * 1024 * 1024
+            body, status = add_file_service(db, fw)
+
+        assert status == 400
+        assert body["success"] is False
+        assert list(tmp_path.iterdir()) == []
+
+    def test_get_all_files_backfill_blocks_traversal_and_handles_empty_csv(self, tmp_path):
+        upload_dir = tmp_path / "uploads"
+        upload_dir.mkdir()
+        (tmp_path / "secret.csv").write_text("secret\n1\n")
+        (upload_dir / "empty.csv").write_text("")
+
+        trav_file = MagicMock()
+        trav_file.id = uuid.uuid4()
+        trav_file.file_name = "secret.csv"
+        trav_file.file_type = "csv"
+        trav_file.disk_name = "../secret.csv"
+        trav_file.columns = None
+        trav_file.row_count = None
+
+        empty_file = MagicMock()
+        empty_file.id = uuid.uuid4()
+        empty_file.file_name = "empty.csv"
+        empty_file.file_type = "csv"
+        empty_file.disk_name = "empty.csv"
+        empty_file.columns = None
+        empty_file.row_count = None
+
+        db = MagicMock()
+        db.exec.side_effect = [
+            MagicMock(one=MagicMock(return_value=2)),
+            MagicMock(all=MagicMock(return_value=[trav_file, empty_file])),
+        ]
+
+        with patch("app.services.data_upload.get_settings") as ms:
+            ms.return_value.upload_folder = str(upload_dir)
+            body, status = get_all_files_service(db)
+
+        assert status == 200
+        assert body["data"][0]["fields"] == []
+        assert body["data"][1]["fields"] == []

@@ -120,3 +120,24 @@ def test_outliers_endpoint_200_and_422(client: TestClient, db_session: Session, 
 
     bad_resp = client.get(f"/api/v1/data/process/{rec.id}/outliers?iqr_multiplier=0")
     assert bad_resp.status_code == 422
+
+
+def test_profile_dataset_outliers_rejects_non_finite_thresholds(db_session: Session):
+    for bad_val in (float("nan"), float("inf"), float("-inf")):
+        b1, s1 = profile_dataset_outliers(db_session, uuid.uuid4(), iqr_multiplier=bad_val)
+        assert s1 == 400 and b1["success"] is False
+        b2, s2 = profile_dataset_outliers(db_session, uuid.uuid4(), z_threshold=bad_val)
+        assert s2 == 400 and b2["success"] is False
+
+
+def test_profile_dataset_outliers_blocks_symlinks(db_session: Session, tmp_path, monkeypatch):
+    from pathlib import Path
+
+    rec = _seed_csv(db_session, tmp_path, pd.DataFrame({"x": [1.0, 2.0, 3.0]}))
+    orig_is_symlink = Path.is_symlink
+    monkeypatch.setattr(Path, "is_symlink", lambda self: self.name == rec.disk_name or orig_is_symlink(self))
+
+    with patch("app.services.outlier_profiler.get_settings", return_value=SimpleNamespace(upload_folder=str(tmp_path))):
+        body, status = profile_dataset_outliers(db_session, rec.id)
+    assert status == 400
+    assert body["success"] is False

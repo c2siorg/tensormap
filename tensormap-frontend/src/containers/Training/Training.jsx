@@ -54,6 +54,7 @@ import {
   trainingHistory as trainingHistoryAtom,
   modelListSelector,
 } from "../../shared/atoms";
+import { formatLossLabel, lossOptions } from "../../constants/lossOptions";
 
 const optimizerOptions = [
   { key: "opt_1", label: "Adam", value: "adam" },
@@ -66,20 +67,6 @@ const optimizerOptions = [
 const metricOptions = [
   { key: "acc_1", label: "Accuracy", value: "accuracy", group: "Classification" },
   { key: "acc_2", label: "MSE", value: "mse", group: "Regression" },
-];
-
-// Values must match the LossFunction enum on the backend.
-const lossOptions = [
-  {
-    group: "Classification",
-    label: "Sparse Categorical Crossentropy",
-    value: "sparse_categorical_crossentropy",
-  },
-  { group: "Classification", label: "Categorical Crossentropy", value: "categorical_crossentropy" },
-  { group: "Classification", label: "Binary Crossentropy", value: "binary_crossentropy" },
-  { group: "Regression", label: "Mean Squared Error", value: "mean_squared_error" },
-  { group: "Regression", label: "Mean Absolute Error", value: "mean_absolute_error" },
-  { group: "Regression", label: "Huber", value: "huber" },
 ];
 
 const lossOptionGroups = ["Classification", "Regression"].map((group) => ({
@@ -1356,7 +1343,7 @@ export default function Training() {
                       <td className="px-4 py-3">{model.epochs ?? "-"}</td>
                       <td className="px-4 py-3 capitalize">{model.optimizer || "-"}</td>
                       <td className="px-4 py-3 capitalize">{model.metric || "-"}</td>
-                      <td className="px-4 py-3 capitalize">{model.loss || "-"}</td>
+                      <td className="px-4 py-3">{formatLossLabel(model.loss)}</td>
                       <td className="px-4 py-3">{model.batch_size ?? "-"}</td>
                       <td className="px-4 py-3">
                         {model.training_split != null

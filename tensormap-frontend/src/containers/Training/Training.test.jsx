@@ -4,6 +4,7 @@ import { describe, it, expect, vi, beforeEach } from "vitest";
 import { RecoilRoot } from "recoil";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 import Training from "./Training";
+import { formatLossLabel } from "../../constants/lossOptions";
 
 vi.mock("../../services/ModelServices", () => ({
   download_code: vi.fn(),
@@ -512,5 +513,94 @@ describe("Training page dataset quality gating", () => {
     expect(
       screen.getByText(/Image classification requires a ZIP image archive/i),
     ).toBeInTheDocument();
+  });
+});
+
+describe("Training History loss label formatting", () => {
+  const SUPPORTED_LOSS_CASES = [
+    ["sparse_categorical_crossentropy", "Sparse Categorical Crossentropy"],
+    ["categorical_crossentropy", "Categorical Crossentropy"],
+    ["binary_crossentropy", "Binary Crossentropy"],
+    ["mean_squared_error", "Mean Squared Error"],
+    ["mean_absolute_error", "Mean Absolute Error"],
+    ["huber", "Huber"],
+  ];
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    getAllFiles.mockResolvedValue([CSV_FILE]);
+    getTrainingJobs.mockResolvedValue({ data: { data: [] } });
+  });
+
+  it("formats all supported classification and regression losses in the Training History table", async () => {
+    const historyRows = [
+      ...SUPPORTED_LOSS_CASES.map(([loss], idx) => ({
+        id: idx + 1,
+        model_name: `model_${idx + 1}`,
+        created_on: "2026-01-01T00:00:00Z",
+        epochs: 10,
+        optimizer: "adam",
+        metric: "accuracy",
+        loss,
+        batch_size: 32,
+        training_split: 0.8,
+      })),
+      {
+        id: 99,
+        model_name: "model_custom_loss",
+        created_on: "2026-01-01T00:00:00Z",
+        epochs: 5,
+        optimizer: "adam",
+        metric: "accuracy",
+        loss: "cosine_similarity",
+        batch_size: 16,
+        training_split: 0.8,
+      },
+      {
+        id: 100,
+        model_name: "model_unset_loss",
+        created_on: "2026-01-01T00:00:00Z",
+        epochs: null,
+        optimizer: null,
+        metric: null,
+        loss: null,
+        batch_size: null,
+        training_split: null,
+      },
+    ];
+    getTrainingHistory.mockResolvedValue(historyRows);
+
+    renderTraining();
+
+    const table = await screen.findByRole("table", { name: "Training history" });
+    for (const [idx, [rawLoss, expectedLabel]] of SUPPORTED_LOSS_CASES.entries()) {
+      const row = within(table)
+        .getByText(`model_${idx + 1}`)
+        .closest("tr");
+      const cells = within(row).getAllByRole("cell");
+      expect(cells[5]).toHaveTextContent(expectedLabel);
+      expect(cells[5].textContent).not.toContain("_");
+      expect(cells[5].textContent).not.toBe(rawLoss);
+    }
+
+    const customRow = within(table).getByText("model_custom_loss").closest("tr");
+    expect(within(customRow).getAllByRole("cell")[5]).toHaveTextContent("Cosine Similarity");
+
+    const unsetRow = within(table).getByText("model_unset_loss").closest("tr");
+    expect(within(unsetRow).getAllByRole("cell")[5]).toHaveTextContent("-");
+  });
+
+  it("falls back cleanly for unmapped snake_case and empty values in formatLossLabel", () => {
+    for (const [rawLoss, expectedLabel] of SUPPORTED_LOSS_CASES) {
+      expect(formatLossLabel(rawLoss)).toBe(expectedLabel);
+    }
+    expect(formatLossLabel("SPARSE_CATEGORICAL_CROSSENTROPY")).toBe(
+      "Sparse Categorical Crossentropy",
+    );
+    expect(formatLossLabel("log_cosh_loss")).toBe("Log Cosh Loss");
+    expect(formatLossLabel("")).toBe("-");
+    expect(formatLossLabel("   ")).toBe("-");
+    expect(formatLossLabel(null)).toBe("-");
+    expect(formatLossLabel(undefined)).toBe("-");
   });
 });

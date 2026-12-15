@@ -108,6 +108,64 @@ def _clean_metric(val: float | None) -> float | None:
     return round(float(val), 5)
 
 
+def _clean_float(val: float | None) -> float | None:
+    """Sanitize an arbitrary float for JSON compliance without rounding finite values."""
+    if val is None:
+        return None
+    f = float(val)
+    return f if np.isfinite(f) else None
+
+
+def sanitize_regression_payload(payload: dict) -> dict:
+    """Return a JSON-safe copy of a regression_analysis payload (handles NaN/Inf)."""
+    return {
+        **payload,
+        "residuals": [_clean_float(v) for v in payload.get("residuals", [])],
+        "y_pred": [_clean_float(v) for v in payload.get("y_pred", [])],
+        "y_true": [_clean_float(v) for v in payload.get("y_true", [])],
+        "mae": _clean_metric(payload.get("mae")),
+        "mse": _clean_metric(payload.get("mse")),
+        "rmse": _clean_metric(payload.get("rmse")),
+        "r2": _clean_metric(payload.get("r2")),
+    }
+
+
+def _build_regression_analysis_payload(y_true: np.ndarray, y_pred: np.ndarray) -> dict:
+    """Compute and JSON-sanitize regression residuals and summary metrics."""
+    y_true_f = np.asarray(y_true, dtype=float)
+    y_pred_f = np.asarray(y_pred, dtype=float)[: len(y_true_f)]
+    residuals_arr = y_pred_f - y_true_f
+
+    finite_mask = np.isfinite(y_true_f) & np.isfinite(y_pred_f)
+    if finite_mask.any():
+        yt = y_true_f[finite_mask]
+        yp = y_pred_f[finite_mask]
+        raw_mae = float(mean_absolute_error(yt, yp))
+        raw_mse = float(mean_squared_error(yt, yp))
+        raw_rmse = float(np.sqrt(raw_mse))
+        raw_r2 = float(r2_score(yt, yp)) if len(yt) > 1 and float(np.var(yt)) > 0.0 else None
+        mae = _clean_metric(raw_mae)
+        mse = _clean_metric(raw_mse)
+        rmse = _clean_metric(raw_rmse)
+        r2 = _clean_metric(raw_r2)
+    else:
+        mae = None
+        mse = None
+        rmse = None
+        r2 = None
+
+    return {
+        "residuals": [_clean_float(v) for v in residuals_arr],
+        "y_pred": [_clean_float(v) for v in y_pred_f],
+        "y_true": [_clean_float(v) for v in y_true_f],
+        "mae": mae,
+        "mse": mse,
+        "rmse": rmse,
+        "r2": r2,
+        "analysis_type": "regression",
+    }
+
+
 def _downsample_curve(
     x: np.ndarray, y: np.ndarray, thresholds: np.ndarray, max_points: int = 100
 ) -> tuple[list[float], list[float], list[float]]:
@@ -904,26 +962,7 @@ class InterpretabilityService:
         else:
             y_pred = raw_pred.flatten()
 
-        y_true = y_test.astype(float)
-        # Ensure shapes match
-        y_pred = y_pred[: len(y_true)]
-
-        residuals = (y_pred - y_true).tolist()
-        mae = float(mean_absolute_error(y_true, y_pred))
-        mse = float(mean_squared_error(y_true, y_pred))
-        rmse = float(np.sqrt(mse))
-        r2 = float(r2_score(y_true, y_pred)) if len(y_true) > 1 and float(np.var(y_true)) > 0.0 else None
-
-        return {
-            "residuals": residuals,
-            "y_pred": y_pred.tolist(),
-            "y_true": y_true.tolist(),
-            "mae": mae,
-            "mse": mse,
-            "rmse": rmse,
-            "r2": r2,
-            "analysis_type": "regression",
-        }
+        return _build_regression_analysis_payload(y_test, y_pred)
 
     # ------------------------------------------------------------------
     # Permutation feature importance (202 polling pattern)

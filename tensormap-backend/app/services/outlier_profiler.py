@@ -5,6 +5,7 @@ Computes per-column outlier diagnostics using Tukey IQR fences and Modified Z-sc
 bounds, skewness, and severity levels.
 """
 
+import math
 import uuid as uuid_pkg
 from pathlib import Path
 from typing import Any, Literal
@@ -133,10 +134,10 @@ def profile_dataset_outliers(
     """Profile numeric outliers across all numeric columns of an uploaded CSV dataset."""
     if method not in ("iqr", "mad", "both"):
         return _response(400, False, "method must be one of 'iqr', 'mad', or 'both'.")
-    if iqr_multiplier <= 0.0:
-        return _response(400, False, "iqr_multiplier must be greater than 0.")
-    if z_threshold <= 0.0:
-        return _response(400, False, "z_threshold must be greater than 0.")
+    if not math.isfinite(iqr_multiplier) or iqr_multiplier <= 0.0:
+        return _response(400, False, "iqr_multiplier must be a finite number greater than 0.")
+    if not math.isfinite(z_threshold) or z_threshold <= 0.0:
+        return _response(400, False, "z_threshold must be a finite number greater than 0.")
 
     data_file = db.exec(select(DataFile).where(DataFile.id == file_id)).first()
     if data_file is None:
@@ -147,10 +148,11 @@ def profile_dataset_outliers(
 
     settings = get_settings()
     upload_folder = Path(settings.upload_folder).resolve()
-    csv_path = (upload_folder / data_file.disk_name).resolve()
-    if csv_path == upload_folder or not csv_path.is_relative_to(upload_folder):
+    raw_csv_path = upload_folder / data_file.disk_name
+    csv_path = raw_csv_path.resolve()
+    if csv_path == upload_folder or not csv_path.is_relative_to(upload_folder) or raw_csv_path.is_symlink():
         return _response(400, False, "Invalid dataset file path.")
-    if not csv_path.exists():
+    if not csv_path.is_file():
         return _response(404, False, "Dataset file not found on disk.")
 
     try:

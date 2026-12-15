@@ -16,6 +16,7 @@ from sqlmodel import Session, select
 from app.config import get_settings
 from app.models import DataFile
 from app.shared.logging_config import get_logger
+from app.utils.df_cache import read_csv_cached
 
 logger = get_logger(__name__)
 
@@ -154,7 +155,7 @@ def profile_dataset_outliers(
         return _response(404, False, "Dataset file not found on disk.")
 
     try:
-        frame = pd.read_csv(csv_path)
+        frame = read_csv_cached(csv_path)
     except pd.errors.EmptyDataError:
         return _response(400, False, "Dataset contains no rows.")
     except (pd.errors.ParserError, OSError, UnicodeDecodeError, MemoryError, ValueError):

@@ -18,6 +18,7 @@ from app.models import DataFile, DataProcess, ImageProperties, ModelBasic
 from app.models.project import Project
 from app.shared.csv_columns import read_csv_columns
 from app.shared.logging_config import get_logger
+from app.utils.df_cache import invalidate_csv_cache
 
 logger = get_logger(__name__)
 
@@ -326,6 +327,7 @@ def delete_one_file_by_id_service(db: Session, file_id: uuid_pkg.UUID) -> tuple:
     # Disk failures after a successful commit are logged but do not revert the
     # deletion — the record is already gone from the application's perspective.
     try:
+        invalidate_csv_cache(file_path)
         with contextlib.suppress(FileNotFoundError):
             os.remove(file_path)
 

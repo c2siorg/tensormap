@@ -40,6 +40,7 @@ from app.schemas.evaluation import (
 from app.services.model_export import EXPORTS_BASE
 from app.shared.enums import ProblemType
 from app.shared.logging_config import get_logger
+from app.utils.df_cache import read_csv_cached
 
 logger = get_logger(__name__)
 
@@ -185,7 +186,7 @@ class EvaluationService:
         file_path = self._resolve_csv_path(training_data_file, "Training dataset file")
 
         try:
-            df = pd.read_csv(file_path).dropna()
+            df = read_csv_cached(file_path).dropna()
         except pd.errors.EmptyDataError as err:
             raise AppException(400, "Training dataset is empty") from err
         except Exception as err:
@@ -221,7 +222,7 @@ class EvaluationService:
         file_path = self._resolve_csv_path(data_file, "Dataset file")
 
         try:
-            df = pd.read_csv(file_path)
+            df = read_csv_cached(file_path)
         except pd.errors.EmptyDataError as err:
             raise AppException(400, "Dataset file is empty") from err
         except Exception as err:

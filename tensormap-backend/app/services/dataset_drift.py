@@ -18,6 +18,7 @@ from sqlmodel import Session, select
 from app.config import get_settings
 from app.models import DataFile
 from app.shared.logging_config import get_logger
+from app.utils.df_cache import read_csv_cached
 
 logger = get_logger(__name__)
 
@@ -177,7 +178,7 @@ def compute_dataset_drift(
         return _response(400, False, "Could not access target CSV file.")
 
     try:
-        frame_target = pd.read_csv(target_path)
+        frame_target = read_csv_cached(target_path)
     except pd.errors.EmptyDataError:
         return _response(400, False, "Target dataset contains no rows.")
     except (pd.errors.ParserError, OSError, UnicodeDecodeError, MemoryError, ValueError):
@@ -206,7 +207,7 @@ def compute_dataset_drift(
             return _response(400, False, "Could not access baseline CSV file.")
 
         try:
-            frame_baseline = pd.read_csv(baseline_path)
+            frame_baseline = read_csv_cached(baseline_path)
         except pd.errors.EmptyDataError:
             return _response(400, False, "Baseline dataset contains no rows.")
         except (pd.errors.ParserError, OSError, UnicodeDecodeError, MemoryError, ValueError):

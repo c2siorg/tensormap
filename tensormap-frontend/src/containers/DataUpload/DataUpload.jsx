@@ -81,8 +81,8 @@ function DataUpload() {
     if (!file || !dataset) return;
     setUploading(true);
     try {
-      await deleteFile(dataset.id);
       await uploadFile(file, projectId);
+      await deleteFile(dataset.id);
       setFeedbackSuccess(true);
       setFeedbackMessage("Dataset replaced successfully");
       fetchDataset();

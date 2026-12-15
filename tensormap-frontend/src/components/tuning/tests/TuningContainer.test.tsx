@@ -11,6 +11,7 @@ vi.mock("@/services/tuningService", () => ({
   cancelTuning: vi.fn(),
   applyBestParams: vi.fn(),
   getTuningSession: vi.fn(),
+  listTuningSessions: vi.fn(),
   subscribeToTuning: vi.fn((_id, handler) => {
     progressHandler = handler;
     return vi.fn();
@@ -18,12 +19,20 @@ vi.mock("@/services/tuningService", () => ({
   unsubscribeFromTuning: vi.fn(),
 }));
 
-import { startTuning, getTuningSession, subscribeToTuning } from "@/services/tuningService";
+import {
+  startTuning,
+  getTuningSession,
+  listTuningSessions,
+  subscribeToTuning,
+} from "@/services/tuningService";
 
 describe("TuningContainer", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     progressHandler = null;
+    vi.mocked(listTuningSessions).mockResolvedValue({
+      data: { success: true, data: [] },
+    } as any);
   });
 
   it("keeps single TuningProgressPanel mounted through completion and allows resetting for new sweep", async () => {
@@ -116,5 +125,138 @@ describe("TuningContainer", () => {
     expect(
       screen.getByRole("button", { name: /Start Hyperparameter Tuning/i }),
     ).toBeInTheDocument();
+  });
+
+  it("reattaches a running session from the sessions panel", async () => {
+    const user = userEvent.setup();
+    vi.mocked(listTuningSessions).mockResolvedValue({
+      data: {
+        success: true,
+        data: [
+          {
+            tuning_id: "tune-live123",
+            model_id: 1,
+            strategy: "random",
+            metric: "val_accuracy",
+            direction: "maximize",
+            best_job_id: null,
+            best_hyperparams: null,
+            best_metric_value: null,
+            status: "running",
+            total_trials: 5,
+            completed_trials: 2,
+            early_stopped: false,
+            created_at: "2026-12-01T10:00:00Z",
+            completed_at: null,
+          },
+        ],
+      },
+    } as any);
+
+    render(<TuningContainer modelName="iris_net" />);
+
+    await user.click(await screen.findByRole("button", { name: "Watch live" }));
+
+    // Attaching mounts the progress panel subscribed to that session
+    await waitFor(() => {
+      expect(screen.getByText("Tuning Progress")).toBeInTheDocument();
+    });
+    expect(subscribeToTuning).toHaveBeenCalledWith("tune-live123", expect.any(Function));
+  });
+
+  it("fires completion flow from a terminal catch-up when attaching a completed session", async () => {
+    const user = userEvent.setup();
+    vi.mocked(listTuningSessions).mockResolvedValue({
+      data: {
+        success: true,
+        data: [
+          {
+            tuning_id: "tune-done456",
+            model_id: 1,
+            strategy: "grid",
+            metric: "val_accuracy",
+            direction: "maximize",
+            best_job_id: "job-9",
+            best_hyperparams: { optimizer: "adam" },
+            best_metric_value: 0.95,
+            status: "completed",
+            total_trials: 2,
+            completed_trials: 2,
+            early_stopped: false,
+            created_at: "2026-12-01T10:00:00Z",
+            completed_at: "2026-12-01T11:00:00Z",
+          },
+        ],
+      },
+    } as any);
+    vi.mocked(getTuningSession).mockResolvedValue({
+      data: {
+        success: true,
+        data: {
+          tuning_id: "tune-done456",
+          model_id: 1,
+          strategy: "grid",
+          search_space: {},
+          max_trials: 2,
+          metric: "val_accuracy",
+          direction: "maximize",
+          early_stop_threshold: null,
+          best_job_id: "job-9",
+          best_hyperparams: { optimizer: "adam" },
+          status: "completed",
+          total_trials: 2,
+          completed_trials: 2,
+          early_stopped: false,
+          created_at: null,
+          completed_at: null,
+          trials: [
+            {
+              job_id: "job-9",
+              status: "completed",
+              hyperparams: { optimizer: "adam" },
+              metric_value: 0.95,
+              started_at: null,
+              completed_at: null,
+            },
+          ],
+        },
+      },
+    } as any);
+
+    render(<TuningContainer modelName="iris_net" />);
+
+    await user.click(await screen.findByRole("button", { name: "View results" }));
+
+    await waitFor(() => {
+      expect(subscribeToTuning).toHaveBeenCalledWith("tune-done456", expect.any(Function));
+    });
+
+    // Backend replays a terminal catch-up for a session that already ended
+    await act(async () => {
+      progressHandler?.({
+        type: "tuning_catchup",
+        status: "completed",
+        total_trials: 2,
+        completed_trials: 2,
+        best_job_id: "job-9",
+        early_stopped: false,
+        trials: [
+          {
+            job_id: "job-9",
+            status: "completed",
+            hyperparams: { optimizer: "adam" },
+            metric_value: 0.95,
+            started_at: null,
+            completed_at: null,
+          },
+        ],
+      });
+    });
+
+    // The completion flow fires even though no tuning_complete event will ever arrive
+    await waitFor(() => {
+      expect(screen.getByText("Best Parameters Found")).toBeInTheDocument();
+    });
+    expect(getTuningSession).toHaveBeenCalledWith("tune-done456");
   });
 });

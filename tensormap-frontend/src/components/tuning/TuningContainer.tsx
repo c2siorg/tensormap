@@ -4,17 +4,20 @@
  * @module
  */
 
-import { useState, useCallback } from "react";
+import { useState, useCallback, useEffect } from "react";
 import TuningConfigForm from "./TuningConfigForm";
 import TuningProgressPanel from "./TuningProgressPanel";
+import TuningSessionsPanel from "./TuningSessionsPanel";
 import ApplyBestBanner from "./ApplyBestBanner";
 import {
   startTuning,
   cancelTuning,
   applyBestParams,
   getTuningSession,
+  listTuningSessions,
   TuningSearchSpace,
   TuningSessionDetail,
+  TuningSessionSummary,
 } from "@/services/tuningService";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
@@ -32,6 +35,41 @@ export default function TuningContainer({ modelName }: TuningContainerProps) {
   const [sessionDetail, setSessionDetail] = useState<TuningSessionDetail | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [isCompleted, setIsCompleted] = useState(false);
+  const [sessions, setSessions] = useState<TuningSessionSummary[]>([]);
+  const [sessionsLoading, setSessionsLoading] = useState(true);
+  const [sessionsError, setSessionsError] = useState<string | null>(null);
+  const [busyTuningId, setBusyTuningId] = useState<string | null>(null);
+  const [refreshKey, setRefreshKey] = useState(0);
+
+  useEffect(() => {
+    let cancelled = false;
+    setSessionsLoading(true);
+    listTuningSessions(modelName)
+      .then((response) => {
+        if (!cancelled) {
+          setSessions(response.data.data);
+          setSessionsError(null);
+        }
+      })
+      .catch((err) => {
+        if (!cancelled) {
+          setSessionsError(
+            err.response?.data?.detail ||
+              err.response?.data?.message ||
+              err.message ||
+              "Failed to load tuning sessions",
+          );
+        }
+      })
+      .finally(() => {
+        if (!cancelled) setSessionsLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [modelName, refreshKey]);
+
+  const refreshSessions = useCallback(() => setRefreshKey((key) => key + 1), []);
 
   const handleStart = useCallback(
     async (config: {
@@ -53,6 +91,7 @@ export default function TuningContainer({ modelName }: TuningContainerProps) {
         setTotalTrials(data.n_trials);
         setMetric(config.metric);
         setDirection(config.direction);
+        refreshSessions();
       } catch (err: any) {
         setError(
           err.response?.data?.detail ||
@@ -62,8 +101,38 @@ export default function TuningContainer({ modelName }: TuningContainerProps) {
         );
       }
     },
-    [modelName],
+    [modelName, refreshSessions],
   );
+
+  const handleCancelSession = useCallback(
+    async (session: TuningSessionSummary) => {
+      setBusyTuningId(session.tuning_id);
+      try {
+        await cancelTuning(session.tuning_id);
+      } catch (err: any) {
+        setError(
+          err.response?.data?.detail ||
+            err.response?.data?.message ||
+            err.message ||
+            "Failed to cancel tuning",
+        );
+      } finally {
+        setBusyTuningId(null);
+        refreshSessions();
+      }
+    },
+    [refreshSessions],
+  );
+
+  const handleAttach = useCallback((session: TuningSessionSummary) => {
+    setError(null);
+    setSessionDetail(null);
+    setIsCompleted(false);
+    setTuningId(session.tuning_id);
+    setTotalTrials(session.total_trials);
+    setMetric(session.metric);
+    setDirection(session.direction);
+  }, []);
 
   const handleCancel = useCallback(async () => {
     if (!tuningId) return;
@@ -82,6 +151,7 @@ export default function TuningContainer({ modelName }: TuningContainerProps) {
   const handleComplete = useCallback(async () => {
     if (!tuningId) return;
     setIsCompleted(true);
+    refreshSessions();
 
     // Fetch full session details to get best params
     try {
@@ -95,7 +165,7 @@ export default function TuningContainer({ modelName }: TuningContainerProps) {
           "Failed to fetch session details",
       );
     }
-  }, [tuningId]);
+  }, [tuningId, refreshSessions]);
 
   const handleApplyBest = useCallback(async () => {
     if (!tuningId) return;
@@ -129,6 +199,16 @@ export default function TuningContainer({ modelName }: TuningContainerProps) {
 
   return (
     <div className="space-y-6">
+      <TuningSessionsPanel
+        sessions={sessions}
+        loading={sessionsLoading}
+        error={sessionsError}
+        busyTuningId={busyTuningId}
+        activeTuningId={tuningId}
+        onAttach={handleAttach}
+        onCancel={handleCancelSession}
+      />
+
       {/* Error Display */}
       {error && (
         <Alert variant="destructive">
@@ -170,7 +250,7 @@ export default function TuningContainer({ modelName }: TuningContainerProps) {
         />
       )}
 
-      {isCompleted && tuningId && (
+      {tuningId && (
         <div className="flex justify-end">
           <Button variant="outline" onClick={handleReset}>
             <RotateCcw className="w-4 h-4 mr-2" />

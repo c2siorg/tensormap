@@ -27,6 +27,7 @@ from app.services.tuning_service import (
     tuning_service,
 )
 from app.shared.constants import SOCKETIO_DL_NAMESPACE, SOCKETIO_LISTENER
+from app.shared.datetimes import isoformat_utc
 from app.shared.logging_config import get_logger
 from app.shared.training_events import training_event
 from app.socketio_instance import sio
@@ -143,8 +144,8 @@ def get_tuning_session(tuning_id: str, db: Session = Depends(get_db)) -> JSONRes
                 "status": job.status.value,
                 "hyperparams": job.hyperparams,
                 "metric_value": metric_val,
-                "started_at": job.started_at.isoformat() if job.started_at else None,
-                "completed_at": job.completed_at.isoformat() if job.completed_at else None,
+                "started_at": isoformat_utc(job.started_at),
+                "completed_at": isoformat_utc(job.completed_at),
             }
         )
 
@@ -170,8 +171,8 @@ def get_tuning_session(tuning_id: str, db: Session = Depends(get_db)) -> JSONRes
         "total_trials": ts.total_trials,
         "completed_trials": ts.completed_trials,
         "early_stopped": ts.early_stopped,
-        "created_at": ts.created_at.isoformat() if ts.created_at else None,
-        "completed_at": ts.completed_at.isoformat() if ts.completed_at else None,
+        "created_at": isoformat_utc(ts.created_at),
+        "completed_at": isoformat_utc(ts.completed_at),
         "trials": trial_data,
     }
     return JSONResponse(status_code=200, content=_envelope("Tuning session retrieved", data))

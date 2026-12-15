@@ -11,6 +11,7 @@ import socketio
 
 from app.config import get_settings
 from app.shared.constants import SOCKETIO_DL_NAMESPACE, SOCKETIO_LISTENER
+from app.shared.datetimes import isoformat_utc
 from app.shared.logging_config import get_logger
 from app.shared.training_events import training_event
 
@@ -46,7 +47,7 @@ def _load_catchup(job_id: str) -> dict | None:
             job_id,
             "catchup",
             status=job.status.value,
-            started_at=job.started_at.isoformat() if job.started_at else None,
+            started_at=isoformat_utc(job.started_at),
             metrics=get_job_metrics_grouped(job_id, session),
             best_checkpoint=(job.analysis_cache or {}).get("best_checkpoint"),
         )

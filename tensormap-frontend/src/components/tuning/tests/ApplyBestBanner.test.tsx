@@ -63,11 +63,12 @@ describe("ApplyBestBanner", () => {
 
   it("shows loading state while applying", async () => {
     const user = userEvent.setup();
+    let resolveApply!: () => void;
 
     mockOnApply.mockImplementation(
       () =>
-        new Promise((resolve) => {
-          setTimeout(resolve, 100);
+        new Promise<void>((resolve) => {
+          resolveApply = resolve;
         }),
     );
 
@@ -87,8 +88,10 @@ describe("ApplyBestBanner", () => {
     expect(screen.getByText(/Applying/i)).toBeTruthy();
     expect(applyButton).toBeDisabled();
 
+    // Resolve inside the test so setApplying(false) does not fire after jsdom teardown
+    resolveApply();
     await waitFor(() => {
-      expect(mockOnApply).toHaveBeenCalled();
+      expect(screen.getByText(/✓ Best parameters applied/i)).toBeTruthy();
     });
   });
 

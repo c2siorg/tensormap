@@ -3,7 +3,7 @@
  */
 
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import { render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import PredictionExplorer from "../PredictionExplorer";
 import axios from "@/shared/Axios";
 
@@ -104,5 +104,47 @@ describe("PredictionExplorer", () => {
     await waitFor(() => {
       expect(screen.getByText(/Test error/)).toBeInTheDocument();
     });
+  });
+
+  it("renders non-numeric, null, undefined, and non-finite feature values safely when expanded", async () => {
+    (axios.get as any).mockResolvedValue({
+      data: {
+        total: 1,
+        offset: 0,
+        limit: 25,
+        predictions: [
+          {
+            index: 0,
+            actual_class: 0,
+            actual_class_name: "Class A",
+            predicted_class: 0,
+            predicted_class_name: "Class A",
+            confidence: 0.9,
+            probabilities: [0.9, 0.1],
+            features: {
+              numeric: 1.23456,
+              category: "setosa",
+              missing_null: null,
+              missing_undef: undefined,
+              non_finite: Number.NaN,
+            },
+            is_correct: true,
+          },
+        ],
+      },
+    });
+
+    render(<PredictionExplorer jobId="test-job-123" />);
+
+    await waitFor(() => {
+      expect(screen.getByText("Correct")).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByText("Correct").closest("tr")!);
+
+    expect(screen.getByText("1.235")).toBeInTheDocument();
+    expect(screen.getByText("setosa")).toBeInTheDocument();
+    expect(screen.getAllByText("—")).toHaveLength(2);
+    expect(screen.getByText("NaN")).toBeInTheDocument();
   });
 });

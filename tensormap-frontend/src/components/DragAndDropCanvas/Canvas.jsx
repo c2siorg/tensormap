@@ -153,6 +153,7 @@ function Canvas() {
 
   const draftKey = `tensormap_draft_${projectId || "default"}`;
   const isLoaded = useRef(false);
+  const loadedDraftKeyRef = useRef(null);
   const [hasDraft, setHasDraft] = useState(() => {
     try {
       return !!localStorage.getItem(draftKey);
@@ -245,9 +246,20 @@ function Canvas() {
     return () => document.removeEventListener("keydown", handleKeyDown, true);
   }, []);
 
-  // Auto-load the project's first saved model or draft on mount
+  // Auto-load the project's first saved model or draft on mount or project switch
   useEffect(() => {
     let cancelled = false;
+    isLoaded.current = false;
+    loadedDraftKeyRef.current = null;
+    setNodes([]);
+    setEdges([]);
+    setModelName("");
+    try {
+      setHasDraft(!!localStorage.getItem(draftKey));
+    } catch {
+      setHasDraft(false);
+    }
+
     async function loadModel() {
       // 1. Try loading from draft first
       try {
@@ -260,6 +272,7 @@ function Canvas() {
               setEdges(draft.edges || []);
               setModelName(draft.modelName || "");
               setHasDraft(true);
+              loadedDraftKeyRef.current = draftKey;
               isLoaded.current = true;
             }
             return;
@@ -273,14 +286,20 @@ function Canvas() {
       try {
         const modelObjects = await getAllModels(projectId);
         if (cancelled || !modelObjects || modelObjects.length === 0) {
-          if (!cancelled) isLoaded.current = true;
+          if (!cancelled) {
+            loadedDraftKeyRef.current = draftKey;
+            isLoaded.current = true;
+          }
           return;
         }
 
         const result = await getModelGraph(modelObjects[0].model_name, projectId);
 
         if (cancelled || !result.success) {
-          if (!cancelled) isLoaded.current = true;
+          if (!cancelled) {
+            loadedDraftKeyRef.current = draftKey;
+            isLoaded.current = true;
+          }
           return;
         }
 
@@ -310,13 +329,17 @@ function Canvas() {
           setNodes(loadedNodes);
           setEdges(loadedEdges);
           setModelName(model_name);
+          loadedDraftKeyRef.current = draftKey;
           isLoaded.current = true;
 
           setTrainingHistory(modelObjects);
         }
       } catch (err) {
         logger.error("Failed to auto-load model:", err);
-        if (!cancelled) isLoaded.current = true;
+        if (!cancelled) {
+          loadedDraftKeyRef.current = draftKey;
+          isLoaded.current = true;
+        }
       }
     }
     loadModel();
@@ -327,7 +350,7 @@ function Canvas() {
 
   // Handle debounced saving of draft
   useEffect(() => {
-    if (!isLoaded.current) return;
+    if (!isLoaded.current || loadedDraftKeyRef.current !== draftKey) return;
 
     const timer = setTimeout(() => {
       if (nodes.length === 0 && edges.length === 0 && !modelName) {

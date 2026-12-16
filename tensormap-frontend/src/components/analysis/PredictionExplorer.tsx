@@ -25,6 +25,16 @@ interface PredictionExplorerProps {
   jobId: string;
 }
 
+function formatFeatureValue(value: unknown): string {
+  if (typeof value === "number") {
+    return Number.isFinite(value) ? value.toFixed(3) : String(value);
+  }
+  if (value === null || value === undefined) {
+    return "—";
+  }
+  return String(value);
+}
+
 export default function PredictionExplorer({ jobId }: PredictionExplorerProps) {
   const [data, setData] = useState<PredictionsData | null>(null);
   const [isLoading, setIsLoading] = useState(true);
@@ -223,7 +233,7 @@ export default function PredictionExplorer({ jobId }: PredictionExplorerProps) {
                                     {Object.entries(pred.features).map(([key, value]) => (
                                       <div key={key} className="flex justify-between">
                                         <span className="text-gray-600">{key}:</span>
-                                        <span className="font-mono">{value.toFixed(3)}</span>
+                                        <span className="font-mono">{formatFeatureValue(value)}</span>
                                       </div>
                                     ))}
                                   </div>

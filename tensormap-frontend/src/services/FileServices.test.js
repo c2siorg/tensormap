@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import axios from "../shared/Axios";
 import * as urls from "../constants/Urls";
-import { downloadCsvFile } from "./FileServices";
+import { downloadCsvFile, uploadFile } from "./FileServices";
 
 vi.mock("../shared/Axios");
 
@@ -21,5 +21,25 @@ describe("downloadCsvFile", () => {
       responseType: "blob",
     });
     expect(result).toEqual({ blob, filename: "iris data.csv" });
+  });
+});
+
+describe("uploadFile", () => {
+  beforeEach(() => vi.clearAllMocks());
+
+  it("returns true when resp.data.success is true", async () => {
+    axios.post.mockResolvedValue({ data: { success: true, message: "Uploaded" } });
+    const file = new File(["a,b\n1,2\n"], "test.csv", { type: "text/csv" });
+
+    await expect(uploadFile(file, "proj-1")).resolves.toBe(true);
+  });
+
+  it("rejects with backend message when resp.data.success is false", async () => {
+    axios.post.mockResolvedValue({
+      data: { success: false, message: "CSV contains duplicate column names" },
+    });
+    const file = new File(["a,a\n1,2\n"], "dup.csv", { type: "text/csv" });
+
+    await expect(uploadFile(file, "proj-1")).rejects.toThrow("CSV contains duplicate column names");
   });
 });

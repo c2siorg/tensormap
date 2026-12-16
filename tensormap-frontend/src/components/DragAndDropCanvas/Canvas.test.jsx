@@ -1,8 +1,11 @@
-import { render, screen, fireEvent, act } from "@testing-library/react";
+import { render, screen, fireEvent, act, waitFor } from "@testing-library/react";
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
-import { RecoilRoot } from "recoil";
+import { RecoilRoot, useRecoilValue } from "recoil";
 import { MemoryRouter } from "react-router-dom";
 import Canvas from "./Canvas";
+import { getAllModels, saveModel } from "../../services/ModelServices";
+import { trainingHistory as trainingHistoryAtom, modelListSelector } from "../../shared/atoms";
+import * as strings from "../../constants/strings";
 import {
   getMiniMapNodeColor,
   MINIMAP_NODE_COLORS,
@@ -364,5 +367,72 @@ describe("Canvas connection guard", () => {
       reactFlowProps.current.onConnect(connection("n2", "n3"));
     });
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  });
+});
+
+describe("Canvas — trainingHistory atom shape after saveModel", () => {
+  afterEach(() => {
+    vi.clearAllMocks();
+    localStorage.clear();
+  });
+
+  it("stores raw model objects with model_name so modelListSelector derives valid options", async () => {
+    saveModel.mockResolvedValue({ success: true, message: "Saved", data: {} });
+    getAllModels
+      .mockResolvedValueOnce([])
+      .mockResolvedValueOnce([{ id: 7, model_name: "my_saved_model" }]);
+
+    let latestHistory = [];
+    let latestOptions = [];
+    function HistoryProbe() {
+      latestHistory = useRecoilValue(trainingHistoryAtom);
+      latestOptions = useRecoilValue(modelListSelector);
+      return null;
+    }
+
+    const savedGraph = {
+      nodes: [
+        { id: "n1", type: "inputNode", position: { x: 0, y: 0 }, data: { layerType: "input" } },
+        { id: "n2", type: "denseNode", position: { x: 100, y: 0 }, data: { layerType: "dense" } },
+      ],
+      edges: [{ id: "e1", source: "n1", target: "n2" }],
+      modelName: "my_saved_model",
+    };
+    localStorage.setItem("tensormap_draft_global", JSON.stringify(savedGraph));
+
+    render(
+      <RecoilRoot>
+        <MemoryRouter>
+          <HistoryProbe />
+          <Canvas />
+        </MemoryRouter>
+      </RecoilRoot>,
+    );
+
+    act(() => {
+      reactFlowProps.current.onInit({
+        toObject: () => ({ nodes: savedGraph.nodes, edges: savedGraph.edges }),
+      });
+    });
+
+    fireEvent.change(screen.getByPlaceholderText("Enter model name"), {
+      target: { value: "my_saved_model" },
+    });
+
+    const saveButton = screen.getByRole("button", { name: /save/i });
+    expect(saveButton).toBeEnabled();
+    fireEvent.click(saveButton);
+
+    await waitFor(() => {
+      expect(latestHistory).toEqual([{ id: 7, model_name: "my_saved_model" }]);
+    });
+
+    expect(latestOptions).toEqual([
+      {
+        label: `my_saved_model${strings.MODEL_EXTENSION}`,
+        value: "my_saved_model",
+        id: 7,
+      },
+    ]);
   });
 });

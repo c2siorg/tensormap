@@ -641,14 +641,7 @@ function Canvas() {
           // Re-fetch the model list so the new entry has its DB id
           getAllModels(projectId)
             .then((modelObjects) => {
-              setTrainingHistory(
-                modelObjects.map((m, i) => ({
-                  label: m.model_name + strings.MODEL_EXTENSION,
-                  value: m.model_name,
-                  id: m.id,
-                  key: i,
-                })),
-              );
+              setTrainingHistory(modelObjects);
             })
             .catch(() => {});
         }

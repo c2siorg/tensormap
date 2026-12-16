@@ -43,13 +43,17 @@ export const uploadFile = async (file, projectId) => {
       headers: { "Content-Type": "multipart/form-data" },
     })
     .then((resp) => {
-      if (resp.data.success === true) {
+      if (resp.data?.success === true) {
         return true;
       }
-      return false;
+      throw new Error(resp.data?.message || "Failed to upload file");
     })
     .catch((err) => {
       logger.error(err);
+      const backendMessage = err.response?.data?.message;
+      if (backendMessage) {
+        throw new Error(backendMessage);
+      }
       throw err;
     });
 };

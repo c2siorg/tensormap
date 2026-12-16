@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import axios from "../shared/Axios";
 import * as urls from "../constants/Urls";
-import { downloadCsvFile, transformData } from "./FileServices";
+import { downloadCsvFile, transformData, uploadFile } from "./FileServices";
 
 vi.mock("../shared/Axios");
 
@@ -42,5 +42,34 @@ describe("transformData", () => {
     await expect(transformData("file-1", [{ feature: "a" }])).rejects.toThrow(
       "Cannot drop the last column",
     );
+  });
+});
+
+describe("uploadFile", () => {
+  beforeEach(() => vi.clearAllMocks());
+
+  it("returns true when resp.data.success is true", async () => {
+    axios.post.mockResolvedValue({ data: { success: true, message: "Uploaded" } });
+    const file = new File(["a,b\n1,2\n"], "test.csv", { type: "text/csv" });
+
+    await expect(uploadFile(file, "proj-1")).resolves.toBe(true);
+  });
+
+  it("rejects with backend message when resp.data.success is false", async () => {
+    axios.post.mockResolvedValue({
+      data: { success: false, message: "CSV contains duplicate column names" },
+    });
+    const file = new File(["a,a\n1,2\n"], "dup.csv", { type: "text/csv" });
+
+    await expect(uploadFile(file, "proj-1")).rejects.toThrow("CSV contains duplicate column names");
+  });
+
+  it("rejects with backend message when axios.post rejects with 4xx/5xx response", async () => {
+    axios.post.mockRejectedValue({
+      response: { data: { message: "Unsupported file format" } },
+    });
+    const file = new File(["bad"], "bad.txt", { type: "text/plain" });
+
+    await expect(uploadFile(file, "proj-1")).rejects.toThrow("Unsupported file format");
   });
 });

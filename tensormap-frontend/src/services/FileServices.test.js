@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import axios from "../shared/Axios";
 import * as urls from "../constants/Urls";
-import { downloadCsvFile } from "./FileServices";
+import { downloadCsvFile, transformData } from "./FileServices";
 
 vi.mock("../shared/Axios");
 
@@ -21,5 +21,26 @@ describe("downloadCsvFile", () => {
       responseType: "blob",
     });
     expect(result).toEqual({ blob, filename: "iris data.csv" });
+  });
+});
+
+describe("transformData", () => {
+  beforeEach(() => vi.clearAllMocks());
+
+  it("returns resp.data when resp.data.success is true", async () => {
+    const payload = { success: true, message: "Dataset transformed" };
+    axios.post.mockResolvedValue({ data: payload });
+
+    await expect(transformData("file-1", [{ feature: "a" }])).resolves.toEqual(payload);
+  });
+
+  it("rejects with backend message when resp.data.success is false", async () => {
+    axios.post.mockResolvedValue({
+      data: { success: false, message: "Cannot drop the last column" },
+    });
+
+    await expect(transformData("file-1", [{ feature: "a" }])).rejects.toThrow(
+      "Cannot drop the last column",
+    );
   });
 });

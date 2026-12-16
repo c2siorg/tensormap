@@ -80,9 +80,10 @@ function DataUpload() {
   const handleReplace = async (file) => {
     if (!file || !dataset) return;
     setUploading(true);
+    const previousId = dataset.id;
     try {
-      await deleteFile(dataset.id);
       await uploadFile(file, projectId);
+      await deleteFile(previousId);
       setFeedbackSuccess(true);
       setFeedbackMessage("Dataset replaced successfully");
       fetchDataset();

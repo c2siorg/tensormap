@@ -163,7 +163,10 @@ describe("PreprocessData Component", () => {
   it("submits transformations and calls updateFileList on success", async () => {
     const user = userEvent.setup();
     const updateFileList = vi.fn();
-    transformData.mockResolvedValueOnce({ message: "Dataset preprocessed successfully" });
+    transformData.mockResolvedValueOnce({
+      success: true,
+      message: "Dataset preprocessed successfully",
+    });
 
     renderPreprocessData({
       fileId: "file-1",
@@ -180,5 +183,60 @@ describe("PreprocessData Component", () => {
       ]);
       expect(updateFileList).toHaveBeenCalledTimes(1);
     });
+  });
+
+  it("shows error feedback and skips updateFileList when transformData returns success: false", async () => {
+    const user = userEvent.setup();
+    const updateFileList = vi.fn();
+    getCovMatrix.mockResolvedValue({ data_types: { colA: "int64" } });
+    transformData.mockResolvedValueOnce({
+      success: false,
+      message: "One-hot column already exists",
+    });
+
+    renderPreprocessData({
+      fileId: "file-1",
+      updateFileList,
+      initialFiles: [FILE_1],
+    });
+    await waitFor(() => {
+      expect(screen.getByTestId("mock-add-transformation")).toBeTruthy();
+    });
+
+    await user.click(screen.getByTestId("mock-add-transformation"));
+    await user.click(screen.getByRole("button", { name: /apply transformations/i }));
+
+    await waitFor(() => {
+      expect(screen.getByText("One-hot column already exists")).toBeInTheDocument();
+    });
+    expect(screen.queryByText("Success")).not.toBeInTheDocument();
+    expect(updateFileList).not.toHaveBeenCalled();
+  });
+
+  it("shows success feedback and calls updateFileList when transformData succeeds", async () => {
+    const user = userEvent.setup();
+    const updateFileList = vi.fn();
+    getCovMatrix.mockResolvedValue({ data_types: { colA: "int64" } });
+    transformData.mockResolvedValueOnce({
+      success: true,
+      message: "Dataset transformed successfully",
+    });
+
+    renderPreprocessData({
+      fileId: "file-1",
+      updateFileList,
+      initialFiles: [FILE_1],
+    });
+    await waitFor(() => {
+      expect(screen.getByTestId("mock-add-transformation")).toBeTruthy();
+    });
+
+    await user.click(screen.getByTestId("mock-add-transformation"));
+    await user.click(screen.getByRole("button", { name: /apply transformations/i }));
+
+    await waitFor(() => {
+      expect(screen.getByText("Dataset transformed successfully")).toBeInTheDocument();
+    });
+    expect(updateFileList).toHaveBeenCalledTimes(1);
   });
 });

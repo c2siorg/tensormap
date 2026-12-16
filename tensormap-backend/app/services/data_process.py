@@ -921,6 +921,12 @@ def _fill_missing(df: pd.DataFrame, col: str, params: dict | None) -> pd.DataFra
 
     if strategy in {"mean", "median"}:
         _require_numeric_column(df[col], col, f"Fill Missing Values (strategy='{strategy}')")
+        # The mean/median of an all-missing column is NaN, so fillna would
+        # silently leave every value missing while reporting success.
+        if df[col].isnull().all():
+            raise ValueError(
+                f"Fill Missing Values: Column '{col}' contains only missing values and has no {strategy} to impute."
+            )
     if strategy == "median":
         df[col] = df[col].fillna(df[col].median())
     elif strategy == "mode":

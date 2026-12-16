@@ -331,3 +331,29 @@ class TestNumericAndClipGuards:
         result, status_code = _run(df, "Clip Outliers", "val", params=params)
         assert status_code == 422
         assert result["success"] is False
+
+
+class TestFillMissingAllMissingColumn:
+    """Mean/median imputation on an all-missing column must not fake success.
+
+    The mean/median of an all-NaN column is NaN, so fillna leaves every
+    value missing while preprocess_data reports success and rewrites the
+    CSV unchanged. Mode imputation already rejects this case.
+    """
+
+    @pytest.mark.parametrize("strategy", ["auto", "mean", "median"])
+    def test_all_missing_column_rejected(self, strategy):
+        df = pd.DataFrame({"val": [np.nan, np.nan, np.nan]})
+        result, status_code = _run(df, "Fill Missing Values", "val", params={"strategy": strategy})
+        assert status_code == 422
+        assert "only missing values" in result["message"]
+
+    def test_constant_strategy_still_fills_all_missing_column(self):
+        df = pd.DataFrame({"val": [np.nan, np.nan]})
+        out = _run_df(df, "Fill Missing Values", "val", params={"strategy": "constant", "fill_value": 7})
+        assert out["val"].tolist() == [7, 7]
+
+    def test_partially_missing_column_still_fills_with_mean(self):
+        df = pd.DataFrame({"val": [1.0, np.nan, 3.0]})
+        out = _run_df(df, "Fill Missing Values", "val", params={"strategy": "mean"})
+        assert out["val"].tolist() == [1.0, 2.0, 3.0]

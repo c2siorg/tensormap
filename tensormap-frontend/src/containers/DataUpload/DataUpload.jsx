@@ -62,14 +62,17 @@ function DataUpload() {
     if (!file) return;
     setUploading(true);
     try {
-      await uploadFile(file, projectId);
+      const uploaded = await uploadFile(file, projectId);
+      if (!uploaded) {
+        throw new Error("Failed to upload file");
+      }
       setFeedbackSuccess(true);
       setFeedbackMessage(strings.UPLOAD_SUCCESS_MODEL_MESSAGE);
       fetchDataset();
     } catch (error) {
       logger.error("Upload error:", error);
       setFeedbackSuccess(false);
-      setFeedbackMessage(error.message || "Failed to upload file");
+      setFeedbackMessage(error.response?.data?.message || error.message || "Failed to upload file");
     } finally {
       setUploading(false);
       setFeedbackOpen(true);
@@ -79,17 +82,22 @@ function DataUpload() {
 
   const handleReplace = async (file) => {
     if (!file || !dataset) return;
+    const previousDatasetId = dataset.id;
     setUploading(true);
     try {
-      await deleteFile(dataset.id);
-      await uploadFile(file, projectId);
+      // Upload replacement first so a failed upload never deletes the existing dataset.
+      const uploaded = await uploadFile(file, projectId);
+      if (!uploaded) {
+        throw new Error("Failed to upload replacement file");
+      }
+      await deleteFile(previousDatasetId);
       setFeedbackSuccess(true);
       setFeedbackMessage("Dataset replaced successfully");
       fetchDataset();
     } catch (error) {
       logger.error("Replace error:", error);
       setFeedbackSuccess(false);
-      setFeedbackMessage(error.message || "Failed to replace dataset");
+      setFeedbackMessage(error.response?.data?.message || error.message || "Failed to replace dataset");
       fetchDataset();
     } finally {
       setUploading(false);

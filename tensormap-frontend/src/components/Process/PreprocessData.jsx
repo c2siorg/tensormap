@@ -63,14 +63,14 @@ function PreprocessData({ fileId, updateFileList }) {
   const handleSubmit = async () => {
     try {
       const dataTransformed = await transformData(fileId, transformations);
-      if (dataTransformed) {
+      if (dataTransformed?.success === true) {
         setDatasetCreatedSuccesfully(true);
         setMessage(dataTransformed.message);
         setModalOpen(true);
         updateFileList();
       } else {
         setDatasetCreatedSuccesfully(false);
-        setMessage("Transformation failed");
+        setMessage(dataTransformed?.message || "Transformation failed");
         setModalOpen(true);
       }
     } catch (e) {

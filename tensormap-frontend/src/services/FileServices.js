@@ -174,10 +174,10 @@ export const transformData = async (file_id, transformations) => {
   return axios
     .post(urls.BACKEND_TRANSFORM_DATA + file_id, data)
     .then((resp) => {
-      if (resp.data.success === true) {
+      if (resp.data?.success === true) {
         return resp.data;
       }
-      return resp.data;
+      throw new Error(resp.data?.message || "Transformation failed");
     })
     .catch((err) => {
       logger.error(err);

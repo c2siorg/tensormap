@@ -13,6 +13,7 @@ from app.models.ml import ModelBasic
 from app.models.training_job import TrainingJob, TrainingStatus
 from app.services.model_export import (
     ONNXUnsupportedError,
+    _sanitize_filename,
     export_keras,
     export_onnx,
     export_savedmodel,
@@ -116,27 +117,28 @@ async def download_export(
         raise HTTPException(status_code=404, detail="Model not found")
 
     model_name = model.model_name
+    safe_model_name = _sanitize_filename(model_name)
 
     # Generate export based on format (run in threadpool to avoid blocking)
     try:
         if format == "savedmodel":
             file_path = await run_in_threadpool(export_savedmodel, job_id, model_name)
-            filename = f"{model_name}.savedmodel.zip"
+            filename = f"{safe_model_name}.savedmodel.zip"
             media_type = "application/zip"
 
         elif format == "tflite":
             file_path = await run_in_threadpool(export_tflite, job_id, model_name)
-            filename = f"{model_name}.tflite"
+            filename = f"{safe_model_name}.tflite"
             media_type = "application/octet-stream"
 
         elif format == "onnx":
             file_path = await run_in_threadpool(export_onnx, job_id, model_name, model.graph_ir)
-            filename = f"{model_name}.onnx"
+            filename = f"{safe_model_name}.onnx"
             media_type = "application/octet-stream"
 
         elif format == "keras":
             file_path = await run_in_threadpool(export_keras, job_id, model_name)
-            filename = f"{model_name}.keras"
+            filename = f"{safe_model_name}.keras"
             media_type = "application/octet-stream"
 
         else:

@@ -68,11 +68,18 @@ class RateLimitExceeded(Exception):
 class RateLimitMiddleware(BaseHTTPMiddleware):
     """Middleware that applies rate limiting to all incoming requests."""
 
-    def __init__(self, app, requests_per_minute: int = 60, window_seconds: int = 60):
+    def __init__(
+        self,
+        app,
+        requests_per_minute: int = 60,
+        window_seconds: int = 60,
+        trusted_proxies: set | None = None,
+    ):
         super().__init__(app)
         self.limiter = RateLimiter(
             requests_per_minute=requests_per_minute,
             window_seconds=window_seconds,
+            trusted_proxies=trusted_proxies,
         )
 
     async def dispatch(self, request: Request, call_next):

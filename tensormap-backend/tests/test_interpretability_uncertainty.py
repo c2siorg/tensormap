@@ -335,3 +335,13 @@ class TestPredictionUncertainty:
         ):
             resp_500 = client.get(f"/api/v1/model/analysis/{job_id}/uncertainty")
         assert resp_500.status_code == 500
+
+    def test_compute_prediction_uncertainty_sync_missing_model_raises_file_not_found(
+        self, db_session: Session, tmp_path
+    ):
+        service = InterpretabilityService()
+        with (
+            patch("app.services.interpretability.EXPORTS_BASE", tmp_path),
+            pytest.raises(FileNotFoundError, match="model.keras not found for job: missing-job"),
+        ):
+            service._compute_prediction_uncertainty_sync("missing-job", db_session)

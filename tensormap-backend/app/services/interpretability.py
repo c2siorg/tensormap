@@ -364,6 +364,8 @@ class InterpretabilityService:
         import tensorflow as tf
 
         model_path = EXPORTS_BASE / job_id / "model.keras"
+        if not model_path.exists():
+            raise FileNotFoundError(f"model.keras not found for job: {job_id}")
         model = tf.keras.models.load_model(model_path)
         analysis_type = self.get_analysis_type(job_id, session)
 
@@ -889,6 +891,8 @@ class InterpretabilityService:
         import tensorflow as tf
 
         model_path = EXPORTS_BASE / job_id / "model.keras"
+        if not model_path.exists():
+            raise FileNotFoundError(f"model.keras not found for job: {job_id}")
         model = tf.keras.models.load_model(model_path)
 
         X_test, y_test, _ = self._load_test_data(job_id, session)
@@ -1214,6 +1218,8 @@ class InterpretabilityService:
         import tensorflow as tf
 
         model_path = EXPORTS_BASE / job_id / "model.keras"
+        if not model_path.exists():
+            raise FileNotFoundError(f"model.keras not found for job: {job_id}")
         model = tf.keras.models.load_model(model_path)
 
         # Load test data with both class names and feature names in a single pass
@@ -1588,6 +1594,8 @@ class InterpretabilityService:
         import tensorflow as tf
 
         model_path = EXPORTS_BASE / job_id / "model.keras"
+        if not model_path.exists():
+            raise FileNotFoundError(f"model.keras not found for job: {job_id}")
         model = tf.keras.models.load_model(model_path)
 
         X_test, y_test, class_names = self._load_test_data(job_id, session)

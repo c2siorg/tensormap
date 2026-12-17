@@ -18,6 +18,7 @@ from app.models.training_job import TrainingJob, TrainingStatus
 from app.models.training_metric import TrainingMetric
 from app.models.tuning_session import TuningSession, TuningStrategy
 from app.models.tuning_session import TuningStatus as TuningSessionStatus
+from app.services import tuning_service as tuning_service_module
 from app.services.tuning_service import (
     TuningService,
     check_tuning_concurrency_limit,
@@ -163,6 +164,54 @@ class TestGridCombinations:
             svc.generate_grid_combinations(space)
         assert exc_info.value.status_code == 400
         assert "1000" in str(exc_info.value.detail)
+
+    def test_grid_at_max_is_accepted(self, monkeypatch):
+        monkeypatch.setattr(tuning_service_module, "MAX_GRID_COMBINATIONS", 6)
+        space = {"a": [1, 2], "b": ["x", "y", "z"]}
+
+        combos = TuningService().generate_grid_combinations(space)
+
+        assert len(combos) == 6
+        assert combos == [
+            {"a": 1, "b": "x"},
+            {"a": 1, "b": "y"},
+            {"a": 1, "b": "z"},
+            {"a": 2, "b": "x"},
+            {"a": 2, "b": "y"},
+            {"a": 2, "b": "z"},
+        ]
+
+    def test_grid_one_above_max_rejected_before_product(self, monkeypatch):
+        from app.exceptions import AppException
+
+        monkeypatch.setattr(tuning_service_module, "MAX_GRID_COMBINATIONS", 6)
+
+        def fail_if_product_called(*_args, **_kwargs):
+            pytest.fail("itertools.product must not be called for an oversized grid")
+
+        monkeypatch.setattr(tuning_service_module.itertools, "product", fail_if_product_called)
+
+        with pytest.raises(AppException) as exc_info:
+            TuningService().generate_grid_combinations({"a": list(range(7))})
+
+        assert exc_info.value.status_code == 400
+        assert exc_info.value.detail == "Grid search would produce 7 combinations (max 6). Reduce your search space."
+
+    def test_grid_multiple_small_dimensions_over_max_rejected_before_product(self, monkeypatch):
+        from app.exceptions import AppException
+
+        monkeypatch.setattr(tuning_service_module, "MAX_GRID_COMBINATIONS", 7)
+
+        def fail_if_product_called(*_args, **_kwargs):
+            pytest.fail("itertools.product must not be called for an oversized grid")
+
+        monkeypatch.setattr(tuning_service_module.itertools, "product", fail_if_product_called)
+
+        with pytest.raises(AppException) as exc_info:
+            TuningService().generate_grid_combinations({"a": [1, 2], "b": [3, 4], "c": [5, 6]})
+
+        assert exc_info.value.status_code == 400
+        assert "8 combinations (max 7)" in exc_info.value.detail
 
     def test_grid_empty_discrete_returns_single_empty(self):
         """No discrete params → single empty dict."""

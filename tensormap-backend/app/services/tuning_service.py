@@ -112,13 +112,16 @@ class TuningService:
             return [{}]
         keys = list(discrete_params.keys())
         values = [discrete_params[k] for k in keys]
-        combinations = list(itertools.product(*values))
-        if len(combinations) > MAX_GRID_COMBINATIONS:
+        combination_count = 1
+        for parameter_values in values:
+            combination_count *= len(parameter_values)
+        if combination_count > MAX_GRID_COMBINATIONS:
             raise AppException(
                 400,
-                f"Grid search would produce {len(combinations)} combinations "
+                f"Grid search would produce {combination_count} combinations "
                 f"(max {MAX_GRID_COMBINATIONS}). Reduce your search space.",
             )
+        combinations = list(itertools.product(*values))
         return [dict(zip(keys, combo, strict=True)) for combo in combinations]
 
     def sample_random_combination(self, search_space: dict, rng: np.random.Generator) -> dict:

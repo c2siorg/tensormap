@@ -774,6 +774,14 @@ def get_file_data(db: Session, file_id: uuid_pkg.UUID, page: int = 1, page_size:
 
 
 def _one_hot_encode(df: pd.DataFrame, col: str, _params: dict | None) -> pd.DataFrame:
+    # get_dummies produces no dummy columns for an all-missing column, so the
+    # column would silently disappear from the saved dataset. Reject it so the
+    # user fills or drops the column first.
+    if df[col].isnull().all():
+        raise ValueError(
+            f"One Hot Encoding: Column '{col}' contains only missing values and has no categories to encode. "
+            "Fill or drop the column before one-hot encoding it."
+        )
     return pd.get_dummies(df, columns=[col], dtype=int)
 
 

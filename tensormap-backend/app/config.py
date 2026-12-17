@@ -17,6 +17,10 @@ class Settings(BaseSettings):
     max_content_length: int = 200 * 1024 * 1024
     api_base: str = "/api/v1"
     debug: bool = False
+    rate_limit_enabled: bool = True
+    rate_limit_requests_per_minute: int = 60
+    rate_limit_window_seconds: int = 60
+    rate_limit_trusted_proxies: str = ""
 
     # Ignore unrelated environment variables injected by CI/container runtimes.
     model_config = {"env_file": ".env", "extra": "ignore"}
@@ -46,10 +50,23 @@ class Settings(BaseSettings):
                 )
         return v
 
+    @field_validator("rate_limit_requests_per_minute", "rate_limit_window_seconds")
+    @classmethod
+    def validate_positive_rate_limit(cls, v: int) -> int:
+        """Ensure rate limit configuration values are positive integers."""
+        if v < 1:
+            raise ValueError(f"Rate limit configuration values must be >= 1. Got: {v!r}")
+        return v
+
     @property
     def cors_allowed_origins_list(self) -> list[str]:
         """Parse the comma-separated CORS origins string into a list."""
         return [o.strip() for o in self.cors_allowed_origins.split(",") if o.strip()]
+
+    @property
+    def rate_limit_trusted_proxies_set(self) -> set[str]:
+        """Parse the comma-separated trusted proxy IPs string into a set."""
+        return {p.strip() for p in self.rate_limit_trusted_proxies.split(",") if p.strip()}
 
 
 @lru_cache

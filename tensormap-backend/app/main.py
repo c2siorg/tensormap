@@ -22,6 +22,7 @@ from app.exceptions import (
     validation_exception_handler,
 )
 from app.middleware import RequestIDMiddleware, RequestLoggingMiddleware
+from app.rate_limiter import RateLimitMiddleware
 from app.routers import (
     analysis,
     data_process,
@@ -141,6 +142,16 @@ async def lifespan(app: FastAPI):
 
 app = FastAPI(title="TensorMap API", lifespan=lifespan)
 settings = get_settings()
+
+# Register RateLimitMiddleware inside CORSMiddleware/RequestLoggingMiddleware/RequestIDMiddleware
+# so 429 responses still receive CORS headers, request IDs, and access logs.
+if settings.rate_limit_enabled and not os.environ.get("TESTING"):
+    app.add_middleware(
+        RateLimitMiddleware,
+        requests_per_minute=settings.rate_limit_requests_per_minute,
+        window_seconds=settings.rate_limit_window_seconds,
+        trusted_proxies=settings.rate_limit_trusted_proxies_set,
+    )
 
 app.add_middleware(
     CORSMiddleware,

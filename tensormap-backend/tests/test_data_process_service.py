@@ -857,6 +857,26 @@ class TestPreprocessData:
         assert "species" not in df.columns
         assert any("species" in col for col in df.columns)
 
+    @patch("app.services.data_process.get_settings")
+    def test_one_hot_encoding_rejects_all_missing_column(self, mock_settings, mock_db, file_id, sample_file, tmp_path):
+        """An all-missing column has no categories, so encoding must not silently delete it."""
+        mock_settings.return_value.upload_folder = str(tmp_path)
+        mock_db.exec.return_value.first.return_value = sample_file
+        original = "city,age\n,10\n,20\n"
+        (tmp_path / "iris.csv").write_text(original)
+
+        t = MagicMock()
+        t.transformation = "One Hot Encoding"
+        t.feature = "city"
+        t.params = None
+
+        body, status = preprocess_data(mock_db, file_id, [t])
+
+        assert status == 422
+        assert body["success"] is False
+        assert "only missing values" in body["message"]
+        assert (tmp_path / "iris.csv").read_text() == original
+
     def test_file_not_in_db(self, mock_db, file_id):
         mock_db.exec.return_value.first.return_value = None
 

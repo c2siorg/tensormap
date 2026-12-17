@@ -106,6 +106,30 @@ def _resolve_ground_truth_classes(y_true: np.ndarray) -> np.ndarray:
     return np.argmax(y_true, axis=1).astype(int)
 
 
+def _extract_finite_feature_matrix(
+    clean_df: pd.DataFrame,
+    feature_names: list[str],
+    empty_message: str,
+) -> tuple[pd.DataFrame, np.ndarray]:
+    """Convert feature columns to a finite float32 matrix, dropping NaN/Inf rows."""
+    try:
+        X_numeric = clean_df[feature_names].apply(pd.to_numeric, errors="coerce")
+        X_float32 = X_numeric.to_numpy(dtype=np.float32)
+        finite_mask = np.isfinite(X_float32).all(axis=1)
+        if not np.all(finite_mask):
+            clean_df = clean_df.loc[finite_mask]
+            X_mat = X_float32[finite_mask]
+        else:
+            X_mat = X_float32
+    except Exception as err:
+        raise AppException(400, f"Failed to convert feature matrix to numeric values: {err}") from err
+
+    if clean_df.empty or len(X_mat) == 0:
+        raise AppException(400, empty_message)
+
+    return clean_df, X_mat
+
+
 class EvaluationService:
     """Service providing dataset evaluation, error analysis, and batch predictions."""
 
@@ -278,18 +302,30 @@ class EvaluationService:
                 "No valid rows remaining in evaluation dataset after removing missing values.",
             )
 
-        # Vectorize features
-        try:
-            X_numeric = clean_df[feature_names].apply(pd.to_numeric, errors="coerce")
-            if X_numeric.isna().any().any():
-                clean_df = clean_df.loc[~X_numeric.isna().any(axis=1)]
-                X_numeric = X_numeric.dropna()
-            X_mat = X_numeric.values.astype(np.float32)
-        except Exception as err:
-            raise AppException(400, f"Failed to convert feature matrix to numeric values: {err}") from err
+        # Vectorize features (drop NaN, Inf, -Inf, and float32-overflowing rows)
+        clean_df, X_mat = _extract_finite_feature_matrix(
+            clean_df,
+            feature_names,
+            "Evaluation dataset contains no valid finite numeric rows for features.",
+        )
 
-        if len(X_mat) == 0:
-            raise AppException(400, "Evaluation dataset contains no valid numeric rows for features.")
+        if problem_type == "regression":
+            try:
+                y_numeric = pd.to_numeric(clean_df[effective_target], errors="raise").to_numpy(dtype=float)
+            except (ValueError, TypeError) as err:
+                raise AppException(
+                    400,
+                    f"Target column '{effective_target}' contains non-numeric values for regression model: {err}",
+                ) from err
+            target_finite = np.isfinite(y_numeric)
+            if not np.all(target_finite):
+                clean_df = clean_df.loc[target_finite]
+                X_mat = X_mat[target_finite]
+            if len(X_mat) == 0:
+                raise AppException(
+                    400,
+                    f"Evaluation dataset contains no valid finite target values in '{effective_target}'.",
+                )
 
         keras_model = self._load_model(job_id)
         raw_preds = keras_model.predict(X_mat, batch_size=batch_size, verbose=0)
@@ -504,21 +540,13 @@ class EvaluationService:
                 f"Prediction dataset is missing required feature columns: {', '.join(sorted(missing_features))}",
             )
 
-        # Drop rows with NaNs in required feature columns to match evaluation preprocessing
+        # Drop rows with NaNs or Inf/-Inf in required feature columns to match evaluation preprocessing
         clean_df = df.dropna(subset=feature_names).copy()
-        try:
-            X_numeric = clean_df[feature_names].apply(pd.to_numeric, errors="coerce")
-            if X_numeric.isna().any().any():
-                clean_df = clean_df.loc[~X_numeric.isna().any(axis=1)]
-                X_numeric = X_numeric.dropna()
-            X_mat = X_numeric.values.astype(np.float32)
-        except Exception as err:
-            raise AppException(400, f"Failed to convert feature matrix to numeric values: {err}") from err
-
-        if clean_df.empty or len(X_mat) == 0:
-            raise AppException(
-                400, "Prediction dataset contains no valid numeric rows for the required feature columns."
-            )
+        clean_df, X_mat = _extract_finite_feature_matrix(
+            clean_df,
+            feature_names,
+            "Prediction dataset contains no valid finite numeric rows for the required feature columns.",
+        )
 
         scored_df = clean_df.copy()
 

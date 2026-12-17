@@ -1159,3 +1159,60 @@ def test_evaluate_holdout_dataset_rejects_non_positive_batch_size(db_session):
     with pytest.raises(AppException) as exc_info:
         svc.evaluate_holdout_dataset("some-job", uuid4(), None, 0, db_session)
     assert exc_info.value.status_code == 400
+
+
+def test_extract_finite_feature_matrix_filters_non_finite_and_rejects_empty():
+    """_extract_finite_feature_matrix drops NaN, inf, -inf, and float32-overflow rows."""
+    import numpy as np
+    import pandas as pd
+
+    from app.exceptions import AppException
+    from app.services.evaluation_service import _extract_finite_feature_matrix
+
+    df = pd.DataFrame(
+        {
+            "f1": [1.0, float("inf"), float("-inf"), 2.0, 1e300],
+            "f2": [3.0, 4.0, 5.0, float("nan"), 6.0],
+        }
+    )
+    filtered_df, mat = _extract_finite_feature_matrix(df, ["f1", "f2"], "empty")
+    assert len(filtered_df) == 1
+    assert filtered_df.index.tolist() == [0]
+    assert mat.dtype == np.float32
+    assert np.all(np.isfinite(mat))
+
+    all_bad = pd.DataFrame({"f1": [float("inf"), float("-inf")], "f2": [1.0, 2.0]})
+    with pytest.raises(AppException) as exc_info:
+        _extract_finite_feature_matrix(all_bad, ["f1", "f2"], "No finite rows")
+    assert exc_info.value.status_code == 400
+    assert "No finite rows" in exc_info.value.message
+
+
+def test_evaluate_regression_holdout_filters_inf_targets_and_features(
+    eval_regression_setup, client: TestClient, tmp_path: Path
+):
+    """Holdout regression evaluation drops rows with inf/-inf in features or target."""
+    setup = eval_regression_setup
+    holdout_csv = setup["upload_dir"] / "inf_holdout.csv"
+    holdout_csv.write_text(
+        "f1,f2,target\n1.0,2.0,3.0\ninf,2.0,3.0\n1.0,-inf,3.0\n1.0,2.0,inf\n2.0,3.0,5.0\n",
+        encoding="utf-8",
+    )
+    df_rec = DataFile(
+        file_name="inf_holdout",
+        file_type="csv",
+        disk_name="inf_holdout.csv",
+        project_id=setup["project_id"],
+        columns=["f1", "f2", "target"],
+        row_count=5,
+    )
+    setup["db"].add(df_rec)
+    setup["db"].commit()
+    setup["db"].refresh(df_rec)
+
+    resp = client.post(
+        f"/api/v1/model/analysis/{setup['job_id']}/evaluate",
+        json={"file_id": str(df_rec.id), "batch_size": 32},
+    )
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["sample_count"] == 2

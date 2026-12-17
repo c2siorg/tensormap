@@ -24,7 +24,7 @@ class TransformationItem(BaseModel):
 class PreprocessRequest(BaseModel):
     """Request body for applying preprocessing transformations to a dataset."""
 
-    transformations: list[TransformationItem]
+    transformations: list[TransformationItem] = Field(min_length=1)
 
 
 class ClassDetail(BaseModel):

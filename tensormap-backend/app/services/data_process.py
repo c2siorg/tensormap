@@ -986,6 +986,9 @@ def preprocess_data(db: Session, file_id: uuid_pkg.UUID, transformations: list) 
     if csv_err:
         return csv_err
 
+    if not transformations:
+        return _resp(422, False, "At least one transformation is required")
+
     try:
         file_path = _get_file_path(file)
     except ValueError as e:

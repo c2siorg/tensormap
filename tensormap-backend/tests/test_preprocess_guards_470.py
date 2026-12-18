@@ -347,6 +347,22 @@ class TestNumericColumnTypeChecks:
         with pytest.raises(ValueError, match="not valid for numeric column"):
             _fill_missing(pd.DataFrame({"val": [1.0, None]}), "val", {"strategy": "constant", "fill_value": "abc"})
 
+    @pytest.mark.parametrize(
+        "fill_value",
+        ["inf", "-inf", "nan", "1e400", float("inf"), 10**400],
+        ids=["inf_str", "neg_inf_str", "nan_str", "overflow_str", "inf_float", "huge_int"],
+    )
+    def test_fill_missing_constant_rejects_non_finite_numeric_value(self, fill_value):
+        df = pd.DataFrame({"val": [1.0, None, 3.0]})
+        with pytest.raises(ValueError, match="must be a finite number"):
+            _fill_missing(df, "val", {"strategy": "constant", "fill_value": fill_value})
+
+    @pytest.mark.parametrize("fill_value", ["", "NA", "N/A", "None", "null", "nan"])
+    def test_fill_missing_constant_rejects_value_read_back_as_missing(self, fill_value):
+        df = pd.DataFrame({"tag": ["a", None, "b"]})
+        with pytest.raises(ValueError, match="read back as a missing value"):
+            _fill_missing(df, "tag", {"strategy": "constant", "fill_value": fill_value})
+
     def test_fill_missing_median_works_on_numeric_column(self):
         df = pd.DataFrame({"val": [1.0, None, 10.0, 20.0]})
         result = _fill_missing(df, "val", {"strategy": "median"})

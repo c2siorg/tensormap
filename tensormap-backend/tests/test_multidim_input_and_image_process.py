@@ -99,6 +99,23 @@ class TestMultiDimInputShape:
         assert spec.min == 1
         assert spec.required is True
 
+    def test_integer_input_dtype_is_passed_to_keras(self):
+        graph = reactflow_to_ir(
+            {
+                "nodes": [
+                    {
+                        "id": "in",
+                        "type": "input",
+                        "data": {"params": {"shape": 30, "dtype": "int64"}},
+                    }
+                ],
+                "edges": [],
+            }
+        )
+
+        assert graph.nodes[0].node_params.dtype == "int64"
+        assert ir_to_keras_build_args(graph.nodes[0]) == {"shape": (30,), "dtype": "int64"}
+
     def test_ir_round_trip_multidim_input(self):
         graph = IRGraph(
             nodes=[

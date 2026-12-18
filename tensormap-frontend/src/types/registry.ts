@@ -82,6 +82,7 @@ export const TYPE_ABBREVIATIONS: Record<string, string> = {
   maxpool2d: "MP",
   avgpool2d: "AP",
   globalavgpool2d: "GA",
+  globalavgpool1d: "G1",
   lstm: "LS",
   gru: "GR",
   simplernn: "RN",

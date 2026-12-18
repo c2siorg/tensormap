@@ -62,6 +62,7 @@ function TransformationCreator({ features, onAdd }) {
     "Clip Outliers",
     "Drop Missing Rows",
     "Fill Missing Values",
+    "Text to Sequences",
   ];
   const [selectedFeature, setSelectedFeature] = useState(features[0] || "");
   const [selectedTransformation, setSelectedTransformation] = useState(transformations[0]);
@@ -72,6 +73,10 @@ function TransformationCreator({ features, onAdd }) {
   const [clipThreshold, setClipThreshold] = useState("3.0");
   const [lowerPercentile, setLowerPercentile] = useState("1.0");
   const [upperPercentile, setUpperPercentile] = useState("99.0");
+  const [maxVocabSize, setMaxVocabSize] = useState(20000);
+  const [sequenceLength, setSequenceLength] = useState(100);
+  const [sequencePadding, setSequencePadding] = useState("pre");
+  const [sequenceTruncation, setSequenceTruncation] = useState("post");
   const [disabledButton, setDisabledButton] = useState(true);
 
   const resetParams = () => {
@@ -82,6 +87,10 @@ function TransformationCreator({ features, onAdd }) {
     setClipThreshold("3.0");
     setLowerPercentile("1.0");
     setUpperPercentile("99.0");
+    setMaxVocabSize(20000);
+    setSequenceLength(100);
+    setSequencePadding("pre");
+    setSequenceTruncation("post");
   };
 
   useEffect(() => {
@@ -110,12 +119,34 @@ function TransformationCreator({ features, onAdd }) {
       selectedTransformation === "Fill Missing Values" &&
       fillStrategy === "constant" &&
       fillValue.trim() === "";
-    if (selectedFeature && selectedTransformation && !missingConstant && !clipError) {
+    const invalidTextParams =
+      selectedTransformation === "Text to Sequences" &&
+      (!Number.isInteger(maxVocabSize) ||
+        maxVocabSize < 2 ||
+        maxVocabSize > 100000 ||
+        !Number.isInteger(sequenceLength) ||
+        sequenceLength < 1 ||
+        sequenceLength > 10000);
+    if (
+      selectedFeature &&
+      selectedTransformation &&
+      !missingConstant &&
+      !clipError &&
+      !invalidTextParams
+    ) {
       setDisabledButton(false);
     } else {
       setDisabledButton(true);
     }
-  }, [selectedFeature, selectedTransformation, fillStrategy, fillValue, clipError]);
+  }, [
+    selectedFeature,
+    selectedTransformation,
+    fillStrategy,
+    fillValue,
+    clipError,
+    maxVocabSize,
+    sequenceLength,
+  ]);
 
   const handleTransformationChange = (value) => {
     setSelectedTransformation(value);
@@ -141,6 +172,14 @@ function TransformationCreator({ features, onAdd }) {
           upper_percentile: Number(upperPercentile),
         };
       }
+    }
+    if (selectedTransformation === "Text to Sequences") {
+      item.params = {
+        max_vocab_size: maxVocabSize,
+        sequence_length: sequenceLength,
+        padding: sequencePadding,
+        truncation: sequenceTruncation,
+      };
     }
     onAdd(item);
     resetParams();
@@ -276,6 +315,64 @@ function TransformationCreator({ features, onAdd }) {
         </Button>
       </div>
       {clipError && <p className="text-xs text-destructive">{clipError}</p>}
+      {selectedTransformation === "Text to Sequences" && (
+        <div className="grid grid-cols-2 gap-3 rounded-md border p-3">
+          <label className="space-y-1 text-sm">
+            <span>Maximum vocabulary size</span>
+            <Input
+              type="number"
+              min="2"
+              max="100000"
+              value={maxVocabSize}
+              onChange={(event) =>
+                setMaxVocabSize(event.target.value === "" ? "" : Number(event.target.value))
+              }
+              aria-label="Maximum vocabulary size"
+            />
+          </label>
+          <label className="space-y-1 text-sm">
+            <span>Sequence length</span>
+            <Input
+              type="number"
+              min="1"
+              max="10000"
+              value={sequenceLength}
+              onChange={(event) =>
+                setSequenceLength(event.target.value === "" ? "" : Number(event.target.value))
+              }
+              aria-label="Sequence length"
+            />
+          </label>
+          <label className="space-y-1 text-sm">
+            <span>Padding</span>
+            <Select value={sequencePadding} onValueChange={setSequencePadding}>
+              <SelectTrigger aria-label="Sequence padding">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="pre">Pre</SelectItem>
+                <SelectItem value="post">Post</SelectItem>
+              </SelectContent>
+            </Select>
+          </label>
+          <label className="space-y-1 text-sm">
+            <span>Truncation</span>
+            <Select value={sequenceTruncation} onValueChange={setSequenceTruncation}>
+              <SelectTrigger aria-label="Sequence truncation">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="pre">Pre</SelectItem>
+                <SelectItem value="post">Post</SelectItem>
+              </SelectContent>
+            </Select>
+          </label>
+          <p className="col-span-2 text-xs text-muted-foreground">
+            Token IDs use 0 for padding and 1 for out-of-vocabulary words. Set the canvas Embedding
+            layer&apos;s input_dim to the maximum vocabulary size.
+          </p>
+        </div>
+      )}
     </div>
   );
 }

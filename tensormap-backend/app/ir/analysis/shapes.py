@@ -25,6 +25,7 @@ from app.ir.schema import (
     DropoutParams,
     EmbeddingParams,
     FlattenParams,
+    GlobalAvgPool1DParams,
     GlobalAvgPool2DParams,
     GlobalMaxPool2DParams,
     GRUParams,
@@ -272,6 +273,13 @@ def _globalavgpool2d(p: GlobalAvgPool2DParams, inputs: list[Shape]) -> LayerResu
     (shape,) = inputs
     _need_rank(shape, 3, "(height, width, channels)", _image_hint(shape))
     return LayerResult((shape[2],))
+
+
+@shape_rule("globalavgpool1d")
+def _globalavgpool1d(p: GlobalAvgPool1DParams, inputs: list[Shape]) -> LayerResult:
+    (shape,) = inputs
+    _need_rank(shape, 2, "(timesteps, features)", _sequence_hint(shape))
+    return LayerResult((shape[1],))
 
 
 @shape_rule("globalmaxpool2d")

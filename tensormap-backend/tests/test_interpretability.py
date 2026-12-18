@@ -1582,3 +1582,52 @@ def test_load_test_data_complete_rejects_non_csv():
     service = InterpretabilityService()
     with pytest.raises(ValueError, match="Analysis is only supported for tabular CSV datasets, but got 'zip'"):
         service._load_test_data_complete("job-123", mock_session)
+
+
+def test_load_split_dataset_integer_token_dtype_and_validation(tmp_path):
+    """_load_split_dataset preserves integer token dtypes and rejects non-integer features."""
+    service = InterpretabilityService()
+    fake_settings = MagicMock(upload_folder=str(tmp_path))
+
+    def _run_with_csv(filename: str, content: str, input_dtype: str = "int32"):
+        csv_path = tmp_path / filename
+        csv_path.write_text(content, encoding="utf-8")
+
+        mock_session = MagicMock()
+        mock_job = MagicMock(model_id=1)
+        mock_model = MagicMock(
+            file_id=uuid4(),
+            model_name="nlp_model",
+            target_field="label",
+            training_split=50,
+            graph_ir={"nodes": [{"node_params": {"layer_type": "input", "dtype": input_dtype}}]},
+        )
+        mock_file = MagicMock(file_type="csv", disk_name=filename)
+        mock_session.get.side_effect = [mock_job, mock_model, mock_file]
+
+        with patch("app.config.get_settings", return_value=fake_settings):
+            return service._load_split_dataset("job-nlp", mock_session)
+
+    X_test, y_test, _, feature_names, _ = _run_with_csv(
+        "tokens_valid.csv",
+        "tok_0,tok_1,label\n1,2,0\n3,4,1\n5,6,0\n7,8,1\n",
+        input_dtype="int32",
+    )
+    assert X_test.dtype == np.int32
+    assert X_test.shape == (2, 2)
+    assert y_test.shape == (2,)
+    assert feature_names == ["tok_0", "tok_1"]
+
+    with pytest.raises(ValueError, match="expects integer token IDs"):
+        _run_with_csv(
+            "tokens_float.csv",
+            "tok_0,tok_1,label\n1.5,2.0,0\n3.0,4.0,1\n5.0,6.0,0\n7.0,8.0,1\n",
+            input_dtype="int32",
+        )
+
+    with pytest.raises(ValueError, match="expects integer token IDs"):
+        _run_with_csv(
+            "tokens_text.csv",
+            "tok_0,tok_1,label\nhello,world,0\nfoo,bar,1\nbaz,qux,0\na,b,1\n",
+            input_dtype="int32",
+        )

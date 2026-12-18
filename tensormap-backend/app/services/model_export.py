@@ -323,14 +323,21 @@ def export_onnx(job_id: str, model_name: str, graph_ir: dict | None = None) -> P
             raise ONNXUnsupportedError([f"tf2onnx/onnx toolchain unavailable: {e}"]) from e
 
         logger.info("Converting to ONNX")
-        # Build input signature
-        input_shape = model.input_shape
-        if isinstance(input_shape, list):
-            # Multiple inputs
-            spec = tuple(tf.TensorSpec(shape, tf.float32, name=f"input_{i}") for i, shape in enumerate(input_shape))
+        # Build input signature preserving each input's dtype (e.g., int64 token IDs).
+        model_inputs = getattr(model, "inputs", None)
+        if isinstance(model_inputs, (list, tuple)) and model_inputs:
+            if len(model_inputs) > 1:
+                spec = tuple(
+                    tf.TensorSpec(inp.shape, inp.dtype, name=f"input_{i}") for i, inp in enumerate(model_inputs)
+                )
+            else:
+                spec = (tf.TensorSpec(model_inputs[0].shape, model_inputs[0].dtype, name="input"),)
         else:
-            # Single input
-            spec = (tf.TensorSpec(input_shape, tf.float32, name="input"),)
+            input_shape = model.input_shape
+            if isinstance(input_shape, list):
+                spec = tuple(tf.TensorSpec(shape, tf.float32, name=f"input_{i}") for i, shape in enumerate(input_shape))
+            else:
+                spec = (tf.TensorSpec(input_shape, tf.float32, name="input"),)
 
         onnx_model, _ = tf2onnx.convert.from_keras(model, input_signature=spec)
 

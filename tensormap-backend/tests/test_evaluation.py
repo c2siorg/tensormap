@@ -1159,3 +1159,28 @@ def test_evaluate_holdout_dataset_rejects_non_positive_batch_size(db_session):
     with pytest.raises(AppException) as exc_info:
         svc.evaluate_holdout_dataset("some-job", uuid4(), None, 0, db_session)
     assert exc_info.value.status_code == 400
+
+
+def test_model_input_cast_preserves_integer_token_ids():
+    from types import SimpleNamespace
+
+    from app.services.evaluation_service import _cast_features_for_model
+
+    inputs = [SimpleNamespace(dtype="int64")]
+    values = _cast_features_for_model(np.array([[0, 2, 1]], dtype=np.float64), SimpleNamespace(inputs=inputs))
+
+    assert values.dtype == np.int64
+    assert values.tolist() == [[0, 2, 1]]
+
+
+def test_model_input_cast_rejects_non_integer_token_features():
+    from types import SimpleNamespace
+
+    from app.exceptions import AppException
+    from app.services.evaluation_service import _cast_features_for_model
+
+    with pytest.raises(AppException, match="integer token IDs"):
+        _cast_features_for_model(
+            np.array([[1.5, 2.0]]),
+            SimpleNamespace(inputs=[SimpleNamespace(dtype="int64")]),
+        )

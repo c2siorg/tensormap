@@ -1,4 +1,5 @@
 import contextlib
+import io
 import json
 import math
 import os
@@ -949,6 +950,23 @@ def _fill_missing(df: pd.DataFrame, col: str, params: dict | None) -> pd.DataFra
                         f"Fill Missing Values: Constant fill_value '{fill_val}' "
                         f"is not valid for numeric column '{col}'."
                     ) from err
+            try:
+                finite = math.isfinite(fill_val)
+            except OverflowError:
+                finite = False
+            if not finite:
+                raise ValueError(
+                    f"Fill Missing Values: Constant fill_value for numeric column '{col}' must be a finite number."
+                )
+        else:
+            # read_csv parses strings like "NA", "null" and "" as missing, so the
+            # filled cells come back as missing when the saved CSV is reloaded.
+            saved = pd.DataFrame({"value": [fill_val]}).to_csv(index=False)
+            if pd.read_csv(io.StringIO(saved))["value"].isna().all():
+                raise ValueError(
+                    f"Fill Missing Values: Constant fill_value '{fill_val}' is read back as a missing value. "
+                    f"Use a different value for column '{col}'."
+                )
         df[col] = df[col].fillna(fill_val)
     else:
         raise ValueError(f"Unknown fill strategy '{strategy}'. Valid: 'auto', 'mean', 'median', 'mode', 'constant'")

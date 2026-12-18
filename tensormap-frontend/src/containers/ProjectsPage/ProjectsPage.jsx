@@ -1,6 +1,7 @@
 import { useState, useEffect } from "react";
-import { Plus } from "lucide-react";
+import { FolderPlus, Plus, RefreshCw } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { Card } from "@/components/ui/card";
 import ProjectCard from "./ProjectCard";
 import CreateProjectDialog from "./CreateProjectDialog";
 import { getAllProjects } from "../../services/ProjectServices";
@@ -25,7 +26,13 @@ export default function ProjectsPage() {
     getAllProjects()
       .then((resp) => {
         if (resp.data.success) {
-          setProjects(resp.data.data);
+          if (Array.isArray(resp.data.data)) {
+            setProjects(resp.data.data);
+          } else {
+            setError("Received an unexpected response while loading projects");
+          }
+        } else {
+          setError(resp.data.message || "Failed to load projects");
         }
       })
       .catch((err) => {
@@ -68,19 +75,48 @@ export default function ProjectsPage() {
         </div>
 
         {loading ? (
-          <div className="flex items-center justify-center py-20 text-muted-foreground">
-            Loading projects...
+          <div
+            className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3"
+            role="status"
+            aria-label="Loading projects"
+          >
+            {Array.from({ length: 6 }, (_, index) => (
+              <Card key={index} className="min-h-[190px] animate-pulse p-6">
+                <div className="mb-5 space-y-2">
+                  <div className="h-5 w-2/3 rounded bg-muted" />
+                  <div className="h-4 w-full rounded bg-muted" />
+                  <div className="h-4 w-1/2 rounded bg-muted" />
+                </div>
+                <div className="mb-5 flex gap-3">
+                  <div className="h-5 w-20 rounded-full bg-muted" />
+                  <div className="h-5 w-24 rounded-full bg-muted" />
+                </div>
+                <div className="h-3 w-28 rounded bg-muted" />
+              </Card>
+            ))}
           </div>
         ) : error ? (
-          <div className="flex items-center justify-center py-20 text-destructive">{error}</div>
+          <div className="flex flex-col items-center justify-center gap-4 rounded-lg border border-dashed px-6 py-16 text-center">
+            <p className="text-muted-foreground" role="alert">
+              {error}
+            </p>
+            <Button variant="outline" onClick={fetchProjects}>
+              <RefreshCw className="mr-2 h-4 w-4" />
+              Try again
+            </Button>
+          </div>
         ) : projects.length === 0 ? (
-          <div className="flex flex-col items-center justify-center rounded-lg border border-dashed py-20">
-            <p className="mb-4 text-muted-foreground">
-              No projects yet. Create your first one to get started.
+          <div className="flex flex-col items-center justify-center rounded-lg border border-dashed px-6 py-16 text-center sm:py-20">
+            <div className="mb-5 rounded-full bg-primary/10 p-4 text-primary">
+              <FolderPlus className="h-8 w-8" aria-hidden="true" />
+            </div>
+            <h2 className="text-xl font-semibold tracking-tight">No projects yet</h2>
+            <p className="mb-6 mt-2 max-w-md text-sm text-muted-foreground">
+              Create a project to organize your datasets, build models, and track training runs.
             </p>
             <Button onClick={() => setDialogOpen(true)}>
               <Plus className="mr-2 h-4 w-4" />
-              New Project
+              Create your first project
             </Button>
           </div>
         ) : (

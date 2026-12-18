@@ -37,7 +37,7 @@ from app.main import app
 class TestLayerRegistry:
     """Tests for the layer registry structure and specifications."""
 
-    def test_all_15_layers_present(self) -> None:
+    def test_all_layers_present(self) -> None:
         """Verify that all expected layer types are present in the registry."""
         expected_layers = {
             "input",
@@ -47,6 +47,7 @@ class TestLayerRegistry:
             "maxpool2d",
             "avgpool2d",
             "globalavgpool2d",
+            "globalavgpool1d",
             "globalmaxpool2d",
             "lstm",
             "gru",
@@ -103,7 +104,7 @@ class TestLayerRegistry:
         """Verify that serialize_registry() produces valid JSON."""
         serialized = serialize_registry()
         assert isinstance(serialized, list), "Serialized registry must be a list"
-        assert len(serialized) == 17, "Serialized registry must contain 17 layers"
+        assert len(serialized) == 18, "Serialized registry must contain 18 layers"
 
         # Verify it can be JSON-encoded
         json_str = json.dumps(serialized)

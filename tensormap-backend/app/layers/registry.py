@@ -17,7 +17,7 @@ Categories:
 - convolutional: Conv2D and related layers
 - recurrent: LSTM, GRU, SimpleRNN
 - regularization: Dropout, BatchNormalization
-- pooling: MaxPooling2D, AveragePooling2D, GlobalAveragePooling2D
+- pooling: MaxPooling2D, AveragePooling2D, GlobalAveragePooling1D/2D
 - encoding: Embedding layers for text/categorical data
 - utility: Reshape, Concatenate (merge layer)
 """
@@ -119,7 +119,14 @@ LAYER_REGISTRY: dict[str, LayerSpec] = {
                 min=1,
                 required=True,
                 description="Input dimensions as integer (e.g. 784) or comma-separated shape (e.g. 28,28,3)",
-            )
+            ),
+            "dtype": ParamSpec(
+                name="dtype",
+                type=ParamType.ENUM,
+                values=["float32", "int32", "int64"],
+                default="float32",
+                description="Use int64 for token IDs that feed an Embedding layer",
+            ),
         },
         description="Input layer defining the shape of data entering the network",
     ),
@@ -265,6 +272,14 @@ LAYER_REGISTRY: dict[str, LayerSpec] = {
         keras_class="tf.keras.layers.GlobalAveragePooling2D",
         params={},
         description="Global average pooling that reduces each feature map to a single value",
+    ),
+    "globalavgpool1d": LayerSpec(
+        type_key="globalavgpool1d",
+        display_name="GlobalAveragePooling1D",
+        category="pooling",
+        keras_class="tf.keras.layers.GlobalAveragePooling1D",
+        params={},
+        description="Global average pooling that reduces a sequence to one value per feature",
     ),
     "globalmaxpool2d": LayerSpec(
         type_key="globalmaxpool2d",

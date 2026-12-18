@@ -123,6 +123,10 @@ class InputParams(BaseModel):
         ...,
         description="Input dimensions: positive integer (e.g., 784) or comma-separated shape (e.g., 28,28,3)",
     )
+    dtype: Literal["float32", "int32", "int64"] = Field(
+        default="float32",
+        description="Input tensor data type; use int64 for token IDs passed to an Embedding layer",
+    )
 
     @field_validator("shape", mode="before")
     @classmethod
@@ -177,6 +181,12 @@ class GlobalAvgPool2DParams(BaseModel):
     """Parameters for GlobalAveragePooling2D layer (no configurable params)."""
 
     layer_type: Literal["globalavgpool2d"]
+
+
+class GlobalAvgPool1DParams(BaseModel):
+    """Parameters for GlobalAveragePooling1D layer (no configurable params)."""
+
+    layer_type: Literal["globalavgpool1d"]
 
 
 class GlobalMaxPool2DParams(BaseModel):
@@ -267,6 +277,7 @@ NodeParams = Annotated[
     | MaxPool2DParams
     | AvgPool2DParams
     | GlobalAvgPool2DParams
+    | GlobalAvgPool1DParams
     | GlobalMaxPool2DParams
     | LSTMParams
     | GRUParams

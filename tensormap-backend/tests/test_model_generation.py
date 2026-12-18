@@ -149,6 +149,19 @@ class TestModelGeneration:
         assert model.input_shape == (None, 10)
         assert model.output_shape == (None, 1)
 
+    def test_integer_input_dtype_survives_round_trip(self):
+        input_node = _input_node("tokens", [10])
+        input_node["data"]["params"]["dtype"] = "int64"
+        params = {
+            "nodes": [input_node, _dense_node("out", 1, "linear")],
+            "edges": [_edge("tokens", "out")],
+        }
+
+        result = model_generation(params)
+        model = tf.keras.models.model_from_json(json.dumps(result))
+
+        assert model.inputs[0].dtype == "int64"
+
     def test_multi_layer_linear_chain(self):
         """input(20) → dense(64) → dense(32) → dense(1)."""
         params = {

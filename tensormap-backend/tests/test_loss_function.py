@@ -425,6 +425,25 @@ class TestTrainingConfigOptimizerMetricValidation:
         assert status == 200, body
         assert model.target_field == "label"
 
+    @pytest.mark.parametrize("target", [" label", " y"])
+    def test_service_keeps_target_matching_padded_column(self, target):
+        # pandas keeps the space in a header like "x, y, label".
+        model = ModelBasic(model_name="my_model")
+        db = _db_returning(model)
+        fake_file = MagicMock()
+        fake_file.file_type = "csv"
+        fake_file.columns = ["x", " y", " label"]
+        fake_file.project_id = None
+        db.get.return_value = fake_file
+
+        body, status = update_training_config_service(
+            db,
+            "my_model",
+            _training_config(problem_type_id=ProblemType.CLASSIFICATION, target_field=target),
+        )
+        assert status == 200, body
+        assert model.target_field == target
+
     def test_service_rejects_target_field_not_in_dataset_columns(self):
         model = ModelBasic(model_name="my_model")
         db = _db_returning(model)

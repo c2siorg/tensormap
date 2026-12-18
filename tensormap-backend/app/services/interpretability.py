@@ -10,12 +10,14 @@ Results are cached in training_job.analysis_cache JSON column.
 """
 
 import asyncio
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
 import numpy as np
 import pandas as pd
 from scipy.special import expit, softmax
+from sqlalchemy.engine import Connection, Engine
 from sklearn.metrics import (
     auc,
     average_precision_score,
@@ -243,6 +245,18 @@ class InterpretabilityService:
 
     def __init__(self):
         self.cache = AnalysisCache()
+
+    @staticmethod
+    def _get_session_engine(session: Session) -> Engine:
+        bind = session.get_bind()
+        return bind.engine if isinstance(bind, Connection) else bind
+
+    @staticmethod
+    def _run_sync_with_session(
+        compute: Callable[..., Any], engine: Engine, *args: Any, **kwargs: Any
+    ) -> Any:
+        with Session(bind=engine) as worker_session:
+            return compute(*args, session=worker_session, **kwargs)
 
     # ------------------------------------------------------------------
     # Data loading helpers
@@ -516,7 +530,12 @@ class InterpretabilityService:
         if cache:
             return cache
 
-        result = await asyncio.to_thread(self._compute_confusion_matrix_sync, job_id, session)
+        result = await asyncio.to_thread(
+            self._run_sync_with_session,
+            self._compute_confusion_matrix_sync,
+            self._get_session_engine(session),
+            job_id,
+        )
         self.cache.set_cached(job_id, "confusion_matrix", result, session)
         return result
 
@@ -576,7 +595,12 @@ class InterpretabilityService:
         if cache:
             return cache
 
-        result = await asyncio.to_thread(self._compute_roc_curve_sync, job_id, session)
+        result = await asyncio.to_thread(
+            self._run_sync_with_session,
+            self._compute_roc_curve_sync,
+            self._get_session_engine(session),
+            job_id,
+        )
         self.cache.set_cached(job_id, "roc_curve", result, session)
         return result
 
@@ -704,7 +728,13 @@ class InterpretabilityService:
         if cache:
             return cache
 
-        result = await asyncio.to_thread(self._compute_calibration_curve_sync, job_id, session, n_bins)
+        result = await asyncio.to_thread(
+            self._run_sync_with_session,
+            self._compute_calibration_curve_sync,
+            self._get_session_engine(session),
+            job_id,
+            n_bins=n_bins,
+        )
         self.cache.set_cached(job_id, cache_key, result, session)
         return result
 
@@ -872,7 +902,12 @@ class InterpretabilityService:
         if cache:
             return cache
 
-        result = await asyncio.to_thread(self._compute_regression_analysis_sync, job_id, session)
+        result = await asyncio.to_thread(
+            self._run_sync_with_session,
+            self._compute_regression_analysis_sync,
+            self._get_session_engine(session),
+            job_id,
+        )
         self.cache.set_cached(job_id, "regression_analysis", result, session)
         return result
 
@@ -1179,7 +1214,12 @@ class InterpretabilityService:
         cached = self.cache.get_cached(job_id, "predictions", session)
         if not cached:
             # Compute all predictions and cache (offload to thread pool)
-            cached = await asyncio.to_thread(self._compute_all_predictions_sync, job_id, session)
+            cached = await asyncio.to_thread(
+                self._run_sync_with_session,
+                self._compute_all_predictions_sync,
+                self._get_session_engine(session),
+                job_id,
+            )
             self.cache.set_cached(job_id, "predictions", cached, session)
 
         # Filter
@@ -1281,12 +1321,13 @@ class InterpretabilityService:
             return cached
 
         result = await asyncio.to_thread(
+            self._run_sync_with_session,
             self._compute_fairness_audit_sync,
+            self._get_session_engine(session),
             job_id,
             sensitive_feature,
             privileged_group,
-            session,
-            positive_label,
+            positive_label=positive_label,
         )
         self.cache.set_cached(job_id, cache_key, result, session)
         return result
@@ -1456,7 +1497,12 @@ class InterpretabilityService:
         if cached:
             return cached
 
-        result = await asyncio.to_thread(self._compute_layer_diagnostics_sync, job_id, session)
+        result = await asyncio.to_thread(
+            self._run_sync_with_session,
+            self._compute_layer_diagnostics_sync,
+            self._get_session_engine(session),
+            job_id,
+        )
         self.cache.set_cached(job_id, "layer_diagnostics", result, session)
         return result
 
@@ -1575,7 +1621,12 @@ class InterpretabilityService:
         if cache:
             return cache, True
 
-        result = await asyncio.to_thread(self._compute_prediction_uncertainty_sync, job_id, session)
+        result = await asyncio.to_thread(
+            self._run_sync_with_session,
+            self._compute_prediction_uncertainty_sync,
+            self._get_session_engine(session),
+            job_id,
+        )
         self.cache.set_cached(job_id, "uncertainty", result, session)
         return result, False
 

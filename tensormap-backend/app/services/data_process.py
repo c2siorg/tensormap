@@ -851,6 +851,13 @@ def _min_max_normalize(df: pd.DataFrame, col: str, _params: dict | None) -> pd.D
     _require_finite_values(df[col], col, "Min-Max Normalization")
     col_min = df[col].min()
     col_max = df[col].max()
+    # Work in float64: int64 subtraction wraps around near the dtype limits.
+    col_min, col_max = float(col_min), float(col_max)
+    if math.isinf(col_max - col_min):
+        raise ValueError(
+            f"Min-Max Normalization: Column '{col}' has a range (max - min) too large to compute. "
+            "Rescale or clip the values first."
+        )
     if pd.isna(col_min) or pd.isna(col_max):
         raise ValueError(f"Cannot normalize column '{col}' because it contains only missing values.")
     # atol=0: the default absolute tolerance (1e-8) would flatten small-scale columns to 0.
@@ -863,6 +870,11 @@ def _zscore_standardize(df: pd.DataFrame, col: str, _params: dict | None) -> pd.
     _require_finite_values(df[col], col, "Z-score Standardization")
     mean = df[col].mean()
     std = df[col].std()
+    if np.isinf(mean) or np.isinf(std):
+        raise ValueError(
+            f"Z-score Standardization: Column '{col}' has values too large to compute the mean and "
+            "standard deviation. Rescale or clip the values first."
+        )
     if pd.isna(mean) or pd.isna(std):
         raise ValueError(f"Cannot standardize column '{col}' because it contains only missing values.")
     df[col] = 0.0 if std <= 1e-12 * abs(mean) else (df[col] - mean) / std

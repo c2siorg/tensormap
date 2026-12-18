@@ -11,6 +11,7 @@ jobs; there is no per-user authorization to enforce.
 
 import asyncio
 import math
+from typing import Literal
 
 from fastapi import APIRouter, Depends, Query
 from fastapi.concurrency import run_in_threadpool
@@ -28,6 +29,7 @@ from app.services.training_resume import mark_resume_launch_failed, prepare_resu
 from app.services.training_service import (
     check_concurrency_limit,
     create_training_job,
+    export_job_metrics,
     get_job_metrics_grouped,
     get_latest_metrics,
     launch_training_job,
@@ -215,6 +217,21 @@ def get_job_metrics(job: TrainingJob = Depends(get_job_or_404), db: Session = De
     """Return the full per-epoch metric history for charts."""
     metrics = get_job_metrics_grouped(job.id, db)
     return JSONResponse(status_code=200, content=_envelope("Metrics retrieved", metrics))
+
+
+@router.get("/training-job/{job_id}/metrics/export")
+def export_job_metrics_endpoint(
+    format: Literal["csv", "json"] = Query("csv", description="Export format: 'csv' or 'json'"),
+    job: TrainingJob = Depends(get_job_or_404),
+    db: Session = Depends(get_db),
+) -> Response:
+    """Download a training job's per-epoch metric history as CSV or JSON."""
+    content, media_type, filename = export_job_metrics(job, format, db)
+    return Response(
+        content=content,
+        media_type=media_type,
+        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+    )
 
 
 @router.delete("/training-job/{job_id}", status_code=204)

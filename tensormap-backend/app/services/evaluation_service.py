@@ -44,6 +44,26 @@ from app.shared.logging_config import get_logger
 logger = get_logger(__name__)
 
 
+def _cast_features_for_model(features: np.ndarray, keras_model: Any) -> np.ndarray:
+    """Cast numeric CSV features to the dtype expected by the model's first input."""
+    inputs = getattr(keras_model, "inputs", None)
+    if not isinstance(inputs, (list, tuple)) or not inputs:
+        return features.astype(np.float32)
+
+    input_dtype = np.dtype(str(inputs[0].dtype))
+    if input_dtype.kind in "iu":
+        try:
+            numeric_features = features.astype(np.float64)
+        except (TypeError, ValueError) as exc:
+            raise AppException(400, "This model expects integer token IDs in its input dataset.") from exc
+        if not np.isfinite(numeric_features).all() or not np.equal(
+            numeric_features, np.floor(numeric_features)
+        ).all():
+            raise AppException(400, "This model expects integer token IDs in its input dataset.")
+        return numeric_features.astype(input_dtype)
+    return features.astype(input_dtype)
+
+
 def _keras_model_emits_logits(keras_model: Any) -> bool:
     """Lazily import _emits_logits so TensorFlow is not imported at module load time."""
     if not getattr(keras_model, "layers", None):
@@ -284,7 +304,7 @@ class EvaluationService:
             if X_numeric.isna().any().any():
                 clean_df = clean_df.loc[~X_numeric.isna().any(axis=1)]
                 X_numeric = X_numeric.dropna()
-            X_mat = X_numeric.values.astype(np.float32)
+            X_mat = X_numeric.values
         except Exception as err:
             raise AppException(400, f"Failed to convert feature matrix to numeric values: {err}") from err
 
@@ -292,6 +312,7 @@ class EvaluationService:
             raise AppException(400, "Evaluation dataset contains no valid numeric rows for features.")
 
         keras_model = self._load_model(job_id)
+        X_mat = _cast_features_for_model(X_mat, keras_model)
         raw_preds = keras_model.predict(X_mat, batch_size=batch_size, verbose=0)
 
         raw_targets = clean_df[effective_target].values
@@ -511,7 +532,7 @@ class EvaluationService:
             if X_numeric.isna().any().any():
                 clean_df = clean_df.loc[~X_numeric.isna().any(axis=1)]
                 X_numeric = X_numeric.dropna()
-            X_mat = X_numeric.values.astype(np.float32)
+            X_mat = X_numeric.values
         except Exception as err:
             raise AppException(400, f"Failed to convert feature matrix to numeric values: {err}") from err
 
@@ -523,6 +544,7 @@ class EvaluationService:
         scored_df = clean_df.copy()
 
         keras_model = self._load_model(job_id)
+        X_mat = _cast_features_for_model(X_mat, keras_model)
         raw_preds = keras_model.predict(X_mat, batch_size=batch_size, verbose=0)
 
         if problem_type == "classification":

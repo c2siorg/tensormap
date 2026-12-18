@@ -2,8 +2,10 @@ import contextlib
 import json
 import math
 import os
+import re
 import shutil
 import uuid as uuid_pkg
+from collections import Counter
 from collections.abc import Callable
 from typing import Any
 
@@ -792,6 +794,72 @@ def _categorical_to_numerical(df: pd.DataFrame, col: str, _params: dict | None) 
     return df
 
 
+def _text_to_sequences(df: pd.DataFrame, col: str, params: dict | None) -> pd.DataFrame:
+    params = params or {}
+    max_vocab_size = _parse_integer_parameter(params, "max_vocab_size", 20_000, 2, 100_000, "Text to Sequences")
+    sequence_length = _parse_integer_parameter(params, "sequence_length", 100, 1, 10_000, "Text to Sequences")
+    padding = params.get("padding", "post")
+    truncation = params.get("truncation", "post")
+    if padding not in ("pre", "post"):
+        raise ValueError("Text to Sequences: Parameter 'padding' must be 'pre' or 'post'.")
+    if truncation not in ("pre", "post"):
+        raise ValueError("Text to Sequences: Parameter 'truncation' must be 'pre' or 'post'.")
+    if not df[col].map(lambda value: isinstance(value, str) or pd.isna(value)).all():
+        raise ValueError(f"Text to Sequences: Column '{col}' must contain text values.")
+    if len(df) * sequence_length > 20_000_000:
+        raise ValueError(
+            "Text to Sequences: The selected sequence length is too large for this dataset. "
+            "Reduce the sequence length and try again."
+        )
+
+    def tokenize(value: Any) -> list[str]:
+        return re.findall(r"\w+", value.casefold(), flags=re.UNICODE) if isinstance(value, str) else []
+
+    vocabulary_counts: Counter[str] = Counter()
+    for text in df[col]:
+        vocabulary_counts.update(tokenize(text))
+
+    vocabulary = {
+        token: index + 2
+        for index, (token, _) in enumerate(
+            sorted(vocabulary_counts.items(), key=lambda item: (-item[1], item[0]))[: max_vocab_size - 2]
+        )
+    }
+
+    def encode(text: Any) -> list[int]:
+        token_ids = [vocabulary.get(token, 1) for token in tokenize(text)]
+        if len(token_ids) > sequence_length:
+            token_ids = token_ids[-sequence_length:] if truncation == "pre" else token_ids[:sequence_length]
+        padding_values = [0] * (sequence_length - len(token_ids))
+        return padding_values + token_ids if padding == "pre" else token_ids + padding_values
+
+    token_columns = [f"{col}_token_{index + 1}" for index in range(sequence_length)]
+    collisions = sorted(set(token_columns).intersection(df.columns) - {col})
+    if collisions:
+        raise ValueError(f"Text to Sequences: Generated column names already exist: {collisions}.")
+
+    token_data = np.asarray([encode(text) for text in df[col]], dtype=np.int64).reshape(len(df), sequence_length)
+    sequences = pd.DataFrame(token_data, columns=token_columns, index=df.index)
+    return pd.concat([df.drop(columns=[col]), sequences], axis=1)
+
+
+def _parse_integer_parameter(
+    params: dict, key: str, default: int, minimum: int, maximum: int, operation: str
+) -> int:
+    raw = params.get(key, default)
+    if isinstance(raw, bool):
+        raise ValueError(f"{operation}: Parameter '{key}' must be an integer.")
+    try:
+        value = int(raw)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"{operation}: Parameter '{key}' must be an integer.") from exc
+    if isinstance(raw, float) and not raw.is_integer():
+        raise ValueError(f"{operation}: Parameter '{key}' must be an integer.")
+    if not minimum <= value <= maximum:
+        raise ValueError(f"{operation}: Parameter '{key}' must be between {minimum} and {maximum}.")
+    return value
+
+
 def _drop_column(df: pd.DataFrame, col: str, _params: dict | None) -> pd.DataFrame:
     return df.drop(columns=[col])
 
@@ -957,7 +1025,7 @@ def _fill_missing(df: pd.DataFrame, col: str, params: dict | None) -> pd.DataFra
 
 # Transformations that permanently remove or rename the target column would
 # corrupt any model already configured for this dataset — block them upfront.
-_TARGET_DESTRUCTIVE = frozenset({"Drop Column", "One Hot Encoding"})
+_TARGET_DESTRUCTIVE = frozenset({"Drop Column", "One Hot Encoding", "Text to Sequences"})
 
 # Single source of truth: maps transformation name → handler function.
 # Adding a new transformation only requires adding one entry here.
@@ -965,6 +1033,7 @@ _TARGET_DESTRUCTIVE = frozenset({"Drop Column", "One Hot Encoding"})
 _TRANSFORMATION_REGISTRY: dict[str, Callable[..., pd.DataFrame]] = {
     "One Hot Encoding": _one_hot_encode,
     "Categorical to Numerical": _categorical_to_numerical,
+    "Text to Sequences": _text_to_sequences,
     "Drop Column": _drop_column,
     "Min-Max Normalization": _min_max_normalize,
     "Z-score Standardization": _zscore_standardize,

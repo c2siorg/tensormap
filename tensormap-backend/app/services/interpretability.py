@@ -463,7 +463,25 @@ class InterpretabilityService:
                     X[col] = pd.Categorical(X[col]).codes
 
         feature_names = list(X.columns)
-        X_test = X.iloc[split_index:].values.astype(np.float32)
+        input_nodes = [
+            node.get("node_params", {})
+            for node in (model.graph_ir or {}).get("nodes", [])
+            if node.get("node_params", {}).get("layer_type") == "input"
+        ]
+        input_dtype = input_nodes[0].get("dtype", "float32") if input_nodes else "float32"
+        X_values = X.iloc[split_index:].values
+        if np.dtype(input_dtype).kind in "iu":
+            try:
+                X_values = X_values.astype(np.float64)
+            except (TypeError, ValueError) as exc:
+                raise ValueError(
+                    "This model expects integer token IDs; ensure its dataset has been preprocessed to sequences."
+                ) from exc
+            if not np.isfinite(X_values).all() or not np.equal(X_values, np.floor(X_values)).all():
+                raise ValueError(
+                    "This model expects integer token IDs; ensure its dataset has been preprocessed to sequences."
+                )
+        X_test = X_values.astype(input_dtype)
         y_test = y.iloc[split_index:].values if hasattr(y, "iloc") else y[split_index:]
 
         return X_test, y_test, class_names, feature_names, raw_test_df

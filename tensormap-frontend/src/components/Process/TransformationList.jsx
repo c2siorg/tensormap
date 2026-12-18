@@ -18,6 +18,9 @@ function TransformationList({ transformations, onDelete }) {
               <td className="border px-3 py-2">{transformation.feature}</td>
               <td className="border px-3 py-2">
                 {transformation.transformation}
+                {transformation.transformation === "Text to Sequences" && transformation.params
+                  ? ` (vocabulary: ${transformation.params.max_vocab_size}, length: ${transformation.params.sequence_length}, padding: ${transformation.params.padding}, truncation: ${transformation.params.truncation})`
+                  : ""}
                 {transformation.params?.strategy
                   ? transformation.params.strategy === "constant" &&
                     transformation.params.fill_value !== undefined

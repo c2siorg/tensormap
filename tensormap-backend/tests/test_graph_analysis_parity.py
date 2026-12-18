@@ -53,9 +53,15 @@ GRAPHS = {
         ("r", {"layer_type": "simplernn", "units": 9}),
     ),
     "embedding_lstm": lambda: chain(
-        inp(30),
+        ("in", {"layer_type": "input", "shape": 30, "dtype": "int64"}),
         ("e", {"layer_type": "embedding", "input_dim": 500, "output_dim": 12}),
         ("l", {"layer_type": "lstm", "units": 8}),
+        ("d", {"layer_type": "dense", "units": 1, "activation": "sigmoid"}),
+    ),
+    "embedding_global_average_pooling1d": lambda: chain(
+        ("in", {"layer_type": "input", "shape": 30, "dtype": "int64"}),
+        ("e", {"layer_type": "embedding", "input_dim": 500, "output_dim": 12}),
+        ("gap", {"layer_type": "globalavgpool1d"}),
         ("d", {"layer_type": "dense", "units": 1, "activation": "sigmoid"}),
     ),
     "dense_after_conv_keeps_rank": lambda: chain(

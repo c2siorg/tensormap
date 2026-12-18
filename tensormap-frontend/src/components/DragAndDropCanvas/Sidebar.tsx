@@ -2,7 +2,7 @@
  * Sidebar component with categorized, searchable layer palette.
  *
  * Phase 1 Week 2 - Fully registry-driven implementation.
- * Displays all 15 layer types organized by category with search functionality.
+ * Displays all registered layer types organized by category with search functionality.
  */
 
 import { useState, useMemo } from "react";

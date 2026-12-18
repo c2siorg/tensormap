@@ -133,7 +133,11 @@ def model_generation(model_params: dict) -> dict:
         input_params = _node_params(node)
         dims = [_coerce_param(node, f"dim-{i + 1}", input_params.get(f"dim-{i + 1}", 0) or 0) for i in range(3)]
         dims = [d for d in dims if d != 0]
-        keras_tensors[node["id"]] = tf.keras.Input(shape=dims, name=node["id"])
+        keras_tensors[node["id"]] = tf.keras.Input(
+            shape=dims,
+            dtype=input_params.get("dtype", "float32"),
+            name=node["id"],
+        )
         visited.add(node["id"])
         queue.append(node["id"])
 

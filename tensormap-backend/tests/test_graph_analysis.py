@@ -201,6 +201,21 @@ class TestShapeInference:
         assert a.node("gmp").params == 0
         assert a.node("out").output_shape == (5,)
 
+    def test_globalavgpool1d_reduces_sequence_axis(self):
+        graph = chain(
+            inp(40),
+            ("rs", {"layer_type": "reshape", "target_shape": "10,4"}),
+            ("gap", {"layer_type": "globalavgpool1d"}),
+        )
+        analysis = analyze_graph(graph)
+        assert analysis.ok and analysis.complete
+        assert analysis.node("gap").output_shape == (4,)
+
+    def test_globalavgpool1d_requires_sequence_input(self):
+        analysis = analyze_graph(chain(inp(8), ("gap", {"layer_type": "globalavgpool1d"})))
+        assert not analysis.ok
+        assert DiagnosticCode.RANK_MISMATCH in codes(analysis)
+
 
 class TestConcatShapes:
     def test_axis_counts_the_batch_axis_like_keras(self):

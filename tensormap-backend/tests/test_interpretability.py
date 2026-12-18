@@ -9,6 +9,7 @@ synthetic datasets and trained models without requiring the full data pipeline.
 """
 
 import asyncio
+import threading
 from datetime import UTC, datetime
 from pathlib import Path
 from unittest.mock import MagicMock, patch
@@ -66,6 +67,24 @@ def trained_job(db_session: Session, export_dir: Path):
         "model": model,
         "export_dir": export_dir,
     }
+
+
+@pytest.mark.asyncio
+async def test_sync_worker_uses_dedicated_session_on_same_engine(db_session: Session):
+    service = InterpretabilityService()
+    request_thread_id = threading.get_ident()
+    worker_sessions = []
+
+    def inspect_session(*, session: Session):
+        worker_sessions.append((session, threading.get_ident()))
+        return session.get_bind()
+
+    bind = service._get_session_engine(db_session)
+    worker_bind = await asyncio.to_thread(service._run_sync_with_session, inspect_session, bind)
+
+    assert worker_bind is bind
+    assert worker_sessions[0][0] is not db_session
+    assert worker_sessions[0][1] != request_thread_id
 
 
 @pytest.fixture

@@ -406,6 +406,71 @@ class TestAddFileService:
         db.add.assert_not_called()
         db.commit.assert_not_called()
 
+    @pytest.mark.parametrize(
+        "contents",
+        [
+            b"id,name,price\n1,apple,2.5\n2,pear, large,3.0\n",
+            b'id,name,price\n1,"apple,2.5\n2,pear,3.0\n',
+            # A Windows-1252 byte after the first 8 KB passes the header check.
+            b"id,name,price\n" + b"1,item,1.5\n" * 1000 + "2,caf\xe9,4.0\n".encode("cp1252"),
+        ],
+        ids=["extra_field", "unclosed_quote", "late_non_utf8_byte"],
+    )
+    def test_rejects_csv_that_pandas_cannot_parse_and_removes_saved_file(self, tmp_path, contents):
+        db = MagicMock()
+        fw = self._make_fw("broken.csv", size=len(contents))
+
+        def save(path):
+            with open(path, "wb") as uploaded_file:
+                uploaded_file.write(contents)
+
+        fw.save = MagicMock(side_effect=save)
+
+        with patch("app.services.data_upload.get_settings") as ms:
+            ms.return_value.max_content_length = 200 * 1024 * 1024
+            ms.return_value.upload_folder = str(tmp_path)
+            body, status = add_file_service(db, fw)
+
+        assert status == 400
+        assert body["success"] is False
+        assert "could not parse csv file" in body["message"].lower()
+        assert list(tmp_path.iterdir()) == []
+        db.add.assert_not_called()
+        db.commit.assert_not_called()
+
+    @pytest.mark.parametrize("error", [MemoryError, OSError])
+    def test_row_count_resource_error_does_not_reject_the_upload(self, tmp_path, error):
+        db = MagicMock()
+        fw = self._make_fw("wide.csv", size=8)
+        fw.save = MagicMock(side_effect=lambda path: self._write_file(path, "a,b\n1,2\n"))
+
+        with (
+            patch("app.services.data_upload.get_settings") as ms,
+            patch("app.services.data_upload.read_csv_columns", return_value=["a", "b"]),
+            patch("app.services.data_upload.pd.read_csv", side_effect=error),
+        ):
+            ms.return_value.max_content_length = 200 * 1024 * 1024
+            ms.return_value.upload_folder = str(tmp_path)
+            body, status = add_file_service(db, fw)
+
+        assert status == 201, body
+        assert db.add.call_args.args[0].row_count is None
+
+    def test_header_only_csv_is_still_accepted(self, tmp_path):
+        db = MagicMock()
+        fw = self._make_fw("header_only.csv", size=6)
+        fw.save = MagicMock(side_effect=lambda path: self._write_file(path, "a,b,c\n"))
+
+        with patch("app.services.data_upload.get_settings") as ms:
+            ms.return_value.max_content_length = 200 * 1024 * 1024
+            ms.return_value.upload_folder = str(tmp_path)
+            body, status = add_file_service(db, fw)
+
+        assert status == 201, body
+        record = db.add.call_args.args[0]
+        assert record.columns == ["a", "b", "c"]
+        assert record.row_count == 0
+
     def test_valid_csv_is_saved_and_recorded(self, tmp_path):
         db = MagicMock()
         fw = MagicMock()
@@ -439,10 +504,7 @@ class TestAddFileService:
 
         fw.save = MagicMock(side_effect=save)
 
-        with (
-            patch("app.services.data_upload.get_settings") as ms,
-            patch("app.services.data_upload.read_csv_columns", return_value=None),
-        ):
+        with patch("app.services.data_upload.get_settings") as ms:
             ms.return_value.max_content_length = 200 * 1024 * 1024
             ms.return_value.upload_folder = str(tmp_path)
             body, status = add_file_service(db, fw)

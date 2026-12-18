@@ -41,7 +41,8 @@ def _issues(report):
 
 @pytest.mark.parametrize("problem_type", [1, 2])
 def test_clean_classification_and_regression_datasets_are_allowed(tmp_path, problem_type):
-    body, status = _analyze(tmp_path, "feature,label\n0,1\n1,2\n2,3\n", problem_type=problem_type)
+    labels = "0,1\n1,2\n2,3\n" if problem_type == 2 else "0,0\n1,1\n2,2\n"
+    body, status = _analyze(tmp_path, f"feature,label\n{labels}", problem_type=problem_type)
     assert status == 200
     assert body["data"]["status"] == "clean"
     assert body["data"]["can_train"] is True
@@ -62,6 +63,19 @@ def test_binary_and_multiclass_targets_are_allowed(tmp_path, target_values, prob
     assert status == 200
     assert body["data"]["can_train"] is True
     assert "single_class_target" not in _issues(body["data"])
+
+
+@pytest.mark.parametrize("labels", ["1,2,1,2", "10,20,10,20", "0,2,0,2", "0,1.5,0,1.5"])
+def test_non_contiguous_numeric_class_labels_are_blocking(tmp_path, labels):
+    rows = "".join(f"{index},{label}\n" for index, label in enumerate(labels.split(",")))
+    body, status = _analyze(tmp_path, f"feature,label\n{rows}", problem_type=1)
+
+    issue = _issues(body["data"])["invalid_class_labels"]
+    assert status == 200
+    assert body["data"]["can_train"] is False
+    assert issue["blocking"] is True
+    assert issue["columns"] == ["label"]
+    assert "zero-based integer labels" in issue["message"]
 
 
 def test_single_class_classification_target_is_blocking(tmp_path):
@@ -103,7 +117,7 @@ def test_constant_regression_target_remains_allowed(tmp_path):
 
 
 def test_missing_values_report_counts_percentage_and_valid_zero(tmp_path):
-    body, _ = _analyze(tmp_path, "feature,label\n0,1\n1,\n2,3\n")
+    body, _ = _analyze(tmp_path, "feature,label\n0,0\n1,\n2,1\n")
     missing_issues = [issue for issue in body["data"]["issues"] if issue["code"] == "missing_values"]
     assert [(issue["columns"][0], issue["count"]) for issue in missing_issues] == [("label", 1)]
     assert missing_issues[0]["percentage"] == pytest.approx(33.33)
@@ -121,7 +135,7 @@ def test_entirely_empty_column_is_reported_separately(tmp_path):
 
 
 def test_constant_column_counts_nonmissing_values_only(tmp_path):
-    body, _ = _analyze(tmp_path, "constant,label\n7,0\n,1\n7,2\n")
+    body, _ = _analyze(tmp_path, "constant,label\n7,0\n,1\n7,1\n")
     issues = _issues(body["data"])
     assert issues["constant_column"]["columns"] == ["constant"]
     assert issues["constant_column"]["distinct_count"] == 1
@@ -154,7 +168,7 @@ def test_duplicate_header_limitation_is_reported(tmp_path):
 
 
 def test_target_column_name_is_matched_without_trimming(tmp_path):
-    body, _ = _analyze(tmp_path, "feature, label \n0,1\n1,2\n", target=" label ")
+    body, _ = _analyze(tmp_path, "feature, label \n0,0\n1,1\n", target=" label ")
     assert body["data"]["status"] == "clean"
     assert body["data"]["can_train"] is True
 

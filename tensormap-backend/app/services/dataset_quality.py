@@ -258,7 +258,8 @@ def analyze_dataset_quality(
                     distinct_count=target_distinct,
                 )
             elif usable_rows > 0 and usable_mask is not None:
-                usable_target_distinct = int(frame.loc[usable_mask, selected_target].nunique(dropna=True))
+                usable_target_values = frame.loc[usable_mask, selected_target]
+                usable_target_distinct = int(usable_target_values.nunique(dropna=True))
                 if usable_target_distinct <= 1:
                     add_issue(
                         "single_class_target",
@@ -272,6 +273,22 @@ def analyze_dataset_quality(
                         blocking=True,
                         distinct_count=usable_target_distinct,
                     )
+                elif pd.api.types.is_numeric_dtype(target_values) and not pd.api.types.is_bool_dtype(target_values):
+                    class_labels = np.sort(usable_target_values.dropna().unique())
+                    expected_labels = np.arange(len(class_labels))
+                    if not np.array_equal(class_labels, expected_labels):
+                        add_issue(
+                            "invalid_class_labels",
+                            "error",
+                            (
+                                f"Numeric classification target '{selected_target}' must use contiguous "
+                                "zero-based integer labels (0 to n-1). Apply Categorical to Numerical "
+                                "to encode the class labels before training."
+                            ),
+                            [selected_target],
+                            blocking=True,
+                            class_labels=class_labels.tolist(),
+                        )
         elif problem_type_id == int(ProblemType.REGRESSION) and (
             not pd.api.types.is_numeric_dtype(target_values) or pd.api.types.is_bool_dtype(target_values)
         ):

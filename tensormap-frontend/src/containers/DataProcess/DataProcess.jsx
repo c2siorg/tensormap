@@ -12,6 +12,7 @@ import FeatureDistributionPanel from "../../components/Process/FeatureDistributi
 import DatasetDriftPanel from "../../components/Process/DatasetDriftPanel";
 import VIFMulticollinearityPanel from "../../components/Process/VIFMulticollinearityPanel";
 import ImagePropertiesPanel from "../../components/Process/ImagePropertiesPanel";
+import FeatureSelectionStudio from "../../components/Process/FeatureSelectionStudio";
 import { getAllFiles } from "../../services/FileServices";
 import { projectFiles } from "../../shared/atoms";
 import logger from "../../shared/logger";
@@ -174,6 +175,7 @@ function DataProcess() {
                     <VIFMulticollinearityPanel fileId={selectedFileId} />
                   </CardContent>
                 </Card>
+                <FeatureSelectionStudio fileId={selectedFileId} onPruned={refreshFiles} />
               </div>
             )
           )}

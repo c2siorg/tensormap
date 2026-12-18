@@ -74,6 +74,28 @@ class TestMinMaxNormalization:
         assert (result_df["score"] == 0.0).all()
 
 
+@pytest.mark.filterwarnings("ignore:overflow encountered:RuntimeWarning")
+class TestScalingOverflow:
+    def test_min_max_int64_extremes(self):
+        info = np.iinfo(np.int64)
+        df = pd.DataFrame({"score": [info.max, info.min, 0]})
+        result_df = _run_df(df, "Min-Max Normalization", "score")
+        assert result_df["score"].tolist() == pytest.approx([1.0, 0.0, 0.5])
+
+    def test_min_max_range_overflow_rejected(self):
+        df = pd.DataFrame({"score": [1e308, -1e308, 5.0]})
+        result, status_code = _run(df, "Min-Max Normalization", "score")
+        assert status_code == 422
+        assert "too large" in result["message"]
+
+    @pytest.mark.parametrize("values", [[1e308, -1e308, 5.0], [1e308, 1e308, 1e308]])
+    def test_zscore_overflow_rejected(self, values):
+        df = pd.DataFrame({"val": values})
+        result, status_code = _run(df, "Z-score Standardization", "val")
+        assert status_code == 422
+        assert "too large" in result["message"]
+
+
 class TestZscoreStandardization:
     def test_returns_200(self):
         df = pd.DataFrame({"val": [1.0, 2.0, 3.0, 4.0, 5.0]})

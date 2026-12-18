@@ -320,7 +320,7 @@ def compare_jobs(
     # Verify all jobs exist
     jobs = db.exec(select(TrainingJob).where(TrainingJob.id.in_(job_id_list))).all()
     found_job_ids = {j.id for j in jobs}
-    missing = set(job_id_list) - found_job_ids
+    missing = sorted(set(job_id_list) - found_job_ids)
     if missing:
         raise AppException(404, f"Training jobs not found: {', '.join(missing)}")
 
@@ -328,25 +328,23 @@ def compare_jobs(
     jobs_map = {j.id: j for j in jobs}
     ordered_jobs = [jobs_map[jid] for jid in job_id_list]
 
-    # Fetch metrics for all jobs in the requested order
+    # Fetch metrics for all jobs in a single query and group by job_id and epoch
+    all_metrics_rows = db.exec(
+        select(TrainingMetric).where(TrainingMetric.job_id.in_(job_id_list)).order_by(TrainingMetric.epoch)
+    ).all()
+    metrics_by_job: dict[str, dict[int, dict]] = {}
+    for row in all_metrics_rows:
+        job_metrics = metrics_by_job.setdefault(row.job_id, {})
+        epoch_entry = job_metrics.setdefault(row.epoch, {"epoch": row.epoch})
+        val = row.metric_value
+        if val is not None and (math.isnan(val) or math.isinf(val)):
+            val = None
+        epoch_entry[row.metric_name] = val
+
     result_jobs = []
     for job in ordered_jobs:
-        metrics_rows = db.exec(
-            select(TrainingMetric).where(TrainingMetric.job_id == job.id).order_by(TrainingMetric.epoch)
-        ).all()
-
-        # Group metrics by epoch
-        metrics_by_epoch = {}
-        for row in metrics_rows:
-            epoch = row.epoch
-            if epoch not in metrics_by_epoch:
-                metrics_by_epoch[epoch] = {"epoch": epoch}
-            val = row.metric_value
-            if val is not None and (math.isnan(val) or math.isinf(val)):
-                val = None
-            metrics_by_epoch[epoch][row.metric_name] = val
-
-        metrics_list = [metrics_by_epoch[e] for e in sorted(metrics_by_epoch.keys())]
+        job_metrics = metrics_by_job.get(job.id, {})
+        metrics_list = [job_metrics[e] for e in sorted(job_metrics.keys())]
 
         result_jobs.append(
             {

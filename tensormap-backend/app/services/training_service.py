@@ -8,7 +8,11 @@ ends COMPLETED / FAILED / CANCELLED. Metrics are persisted per epoch by
 
 import asyncio
 import contextlib
+import csv
+import io
+import json
 import os
+import re
 import uuid as uuid_pkg
 from datetime import UTC, datetime
 
@@ -16,6 +20,7 @@ from sqlmodel import Session, select
 
 from app.database import engine
 from app.exceptions import AppException
+from app.models.ml import ModelBasic
 from app.models.training_job import TrainingJob, TrainingStatus
 from app.models.training_metric import TrainingMetric
 from app.shared.logging_config import get_logger
@@ -130,6 +135,48 @@ def get_latest_metrics(job_id: str, session: Session) -> dict:
     """Return the most recent epoch's metrics, or ``{}`` if none recorded yet."""
     grouped = get_job_metrics_grouped(job_id, session)
     return grouped[-1] if grouped else {}
+
+
+def _sanitize_filename(name: str, fallback: str) -> str:
+    """Return a filesystem- and header-safe base filename."""
+    cleaned = re.sub(r"[^A-Za-z0-9._-]+", "_", name).strip("._-")
+    return cleaned or fallback
+
+
+def export_job_metrics(job: TrainingJob, fmt: str, session: Session) -> tuple[str, str, str]:
+    """Serialize a job's per-epoch metrics to CSV or JSON for download.
+
+    Returns ``(content, media_type, filename)``.
+    """
+    metrics = get_job_metrics_grouped(job.id, session)
+    model = session.get(ModelBasic, job.model_id) if job.model_id is not None else None
+    model_name = model.model_name if model else None
+    safe_name = _sanitize_filename(model_name or "", job.id)
+
+    if fmt == "json":
+        payload = {
+            "job_id": job.id,
+            "model_name": model_name,
+            "status": job.status.value if hasattr(job.status, "value") else str(job.status),
+            "metrics": metrics,
+        }
+        return json.dumps(payload, indent=2), "application/json", f"{safe_name}_metrics.json"
+
+    # CSV: collect all metric keys in order of appearance, with "epoch" first.
+    fieldnames: list[str] = ["epoch"]
+    seen = {"epoch"}
+    for row in metrics:
+        for key in row:
+            if key not in seen:
+                seen.add(key)
+                fieldnames.append(key)
+
+    buf = io.StringIO()
+    writer = csv.DictWriter(buf, fieldnames=fieldnames, extrasaction="ignore")
+    writer.writeheader()
+    for row in metrics:
+        writer.writerow(row)
+    return buf.getvalue(), "text/csv", f"{safe_name}_metrics.csv"
 
 
 def check_concurrency_limit(session: Session) -> None:

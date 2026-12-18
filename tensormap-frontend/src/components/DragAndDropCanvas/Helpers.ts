@@ -240,6 +240,16 @@ interface Connection {
  * registry spec is flagged `merge` (Concatenate).
  */
 function createsCycle(source: string, target: string, edges: any[]): boolean {
+  const adjacency = new Map<string, string[]>();
+  for (const edge of edges) {
+    const neighbors = adjacency.get(edge.source);
+    if (neighbors) {
+      neighbors.push(edge.target);
+    } else {
+      adjacency.set(edge.source, [edge.target]);
+    }
+  }
+
   const visited = new Set<string>([target]);
   const queue: string[] = [target];
   while (queue.length > 0) {
@@ -247,10 +257,10 @@ function createsCycle(source: string, target: string, edges: any[]): boolean {
     if (current === source) {
       return true;
     }
-    for (const edge of edges) {
-      if (edge.source === current && !visited.has(edge.target)) {
-        visited.add(edge.target);
-        queue.push(edge.target);
+    for (const next of adjacency.get(current) ?? []) {
+      if (!visited.has(next)) {
+        visited.add(next);
+        queue.push(next);
       }
     }
   }

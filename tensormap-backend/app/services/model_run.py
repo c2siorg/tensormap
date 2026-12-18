@@ -121,6 +121,31 @@ def compute_balanced_class_weights(y: Any) -> dict[int, float] | None:
     return weights if weights else None
 
 
+def compute_image_balanced_class_weights(directory: str) -> dict[int, float] | None:
+    """Compute balanced class weights for an image directory using ``_scan_image_classes``.
+
+    Uses the same recursive, extension-filtered, symlink-safe scan as image
+    preprocessing so nested subdirectories are counted and non-image files
+    or symlinks do not skew class weights.
+    """
+    from pathlib import Path
+
+    from app.services.image_process import _scan_image_classes
+
+    classes, total_images, directory_exists = _scan_image_classes(Path(directory))
+    if not directory_exists or len(classes) <= 1 or total_images <= 0:
+        return None
+
+    total_samples = float(total_images)
+    n_classes = float(len(classes))
+    weights = {
+        i: round(float(total_samples / (n_classes * cls["count"])), 4)
+        for i, cls in enumerate(classes)
+        if cls["count"] > 0
+    }
+    return weights if len(weights) > 1 else None
+
+
 # Keras loss classes keyed by the name stored on ModelBasic.loss.
 _LOSS_CLASSES: dict[str, type[tf.keras.losses.Loss]] = {
     LossFunction.SPARSE_CATEGORICAL_CROSSENTROPY: tf.keras.losses.SparseCategoricalCrossentropy,
@@ -716,27 +741,7 @@ def _run(model_name: str, db: Session, job_id: str | None = None, resume: bool =
                     y_arr = y_arr.ravel()
                 class_weights = compute_balanced_class_weights(y_arr)
             elif model_configs.model_type == ProblemType.IMAGE_CLASSIFICATION:
-                class_dirs = sorted(
-                    [
-                        d
-                        for d in os.listdir(directory)
-                        if os.path.isdir(os.path.join(directory, d)) and not d.startswith(".")
-                    ]
-                )
-                if len(class_dirs) > 1:
-                    class_counts = []
-                    for c_name in class_dirs:
-                        c_path = os.path.join(directory, c_name)
-                        count = sum(1 for f in os.scandir(c_path) if f.is_file() and not f.name.startswith("."))
-                        class_counts.append(count)
-                    total_samples = float(sum(class_counts))
-                    n_classes = float(len(class_dirs))
-                    if total_samples > 0 and n_classes > 1:
-                        class_weights = {
-                            i: round(float(total_samples / (n_classes * cnt)), 4)
-                            for i, cnt in enumerate(class_counts)
-                            if cnt > 0
-                        }
+                class_weights = compute_image_balanced_class_weights(directory)
             if class_weights is None:
                 raise ModelRunError(
                     f"Cannot compute balanced class weights for model '{model_name}': "

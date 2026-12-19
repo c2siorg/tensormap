@@ -96,6 +96,7 @@ export default function TrainingRunsPanel({
               <tbody className="divide-y">
                 {runs.map((run) => {
                   const busy = busyJobId === run.job_id;
+                  const locked = Boolean(busyJobId);
                   const isActive =
                     activeJobId === run.job_id &&
                     (run.status === "running" || run.status === "pending");
@@ -117,7 +118,7 @@ export default function TrainingRunsPanel({
                             <Button
                               size="sm"
                               variant="outline"
-                              disabled={busy || isActive}
+                              disabled={locked || isActive}
                               onClick={() => onResume(run)}
                             >
                               {busy
@@ -129,7 +130,7 @@ export default function TrainingRunsPanel({
                             <Button
                               size="sm"
                               variant="destructive"
-                              disabled={busy}
+                              disabled={locked}
                               onClick={() => onCancel(run)}
                             >
                               {busy ? "Cancelling..." : "Cancel"}

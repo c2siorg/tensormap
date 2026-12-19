@@ -525,6 +525,12 @@ export default function Training() {
 
   const handleModelSelect = (value) => {
     setSelectedModel(value);
+    setActiveJobId(null);
+    setActiveTotalEpochs(0);
+    setCompletedJobInfo(null);
+    setResultValues([]);
+    setRunsError(null);
+    setAdvancedErrors({});
     setConfigSaved(false);
     updateValidationErrors("model", value);
   };
@@ -671,7 +677,10 @@ export default function Training() {
     setResultValues([]);
     setIsLoading(false);
     setActiveJobId(null);
-    setCompletedJobInfo(null); // Also clear completed job info
+    setActiveTotalEpochs(0);
+    setCompletedJobInfo(null);
+    setAdvancedErrors({});
+    setRunsError(null);
   };
 
   useEffect(() => {

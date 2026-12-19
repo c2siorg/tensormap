@@ -95,7 +95,7 @@ async def start_training(request: TrainingStartRequest, db: Session = Depends(ge
         message = "; ".join(blocking_messages) or "Resolve the blocking dataset quality issues before training."
         raise AppException(400, f"Dataset quality checks prevent training: {message}")
 
-    shape_error = model_dataset_shape_error(model, quality_report)
+    shape_error = model_dataset_shape_error(model, quality_report, db)
     if shape_error:
         raise AppException(400, shape_error)
 

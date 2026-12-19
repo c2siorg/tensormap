@@ -66,6 +66,20 @@ describe("TrainingRunsPanel", () => {
     );
   });
 
+  it("disables other row actions while a mutation is in flight", () => {
+    renderPanel(
+      [
+        run({ job_id: "job-a", status: "running", resumable: false, checkpoint_epoch: null }),
+        run({ job_id: "job-b", status: "running", resumable: false, checkpoint_epoch: null }),
+      ],
+      { busyJobId: "job-a" },
+    );
+
+    for (const button of screen.getAllByRole("button", { name: /Cancel|Cancelling/ })) {
+      expect(button).toBeDisabled();
+    }
+  });
+
   it("shows an empty state without runs", () => {
     renderPanel([]);
 

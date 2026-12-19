@@ -6,6 +6,7 @@ const PAGE_SIZE = 100;
 /**
  * GETs a paginated list endpoint page by page and returns the first response with
  * `data.data` replaced by every row, so callers keep reading it as one list.
+ * If any page fails, that page's response is returned instead.
  *
  * @param {string} url
  * @param {object} [params] - Extra query params (e.g. project_id).
@@ -23,7 +24,10 @@ export const fetchAllPages = async (url, params = {}) => {
       params: { ...params, offset: rows.length, limit: PAGE_SIZE },
     });
     const page = next.data?.data;
-    if (next.data?.success !== true || !Array.isArray(page) || page.length === 0) break;
+    // A failed page fails the whole list: a partial list would look complete.
+    if (next.data?.success !== true || !Array.isArray(page)) return next;
+    // Rows deleted while paging leave the last pages empty.
+    if (page.length === 0) break;
     rows.push(...page);
   }
   return { ...first, data: { ...body, data: rows } };

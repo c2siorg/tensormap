@@ -47,6 +47,19 @@ describe("list services fetch every page", () => {
     });
   });
 
+  it("reports a failure instead of a partial list when a later page fails", async () => {
+    serve(230);
+    const servePage = axios.get.getMockImplementation();
+    axios.get.mockImplementation((url, config) =>
+      config.params.offset === 100
+        ? Promise.resolve({ data: { success: false, message: "boom", data: null } })
+        : servePage(url, config),
+    );
+    const resp = await getAllProjects();
+    expect(resp.data.success).toBe(false);
+    expect(resp.data.message).toBe("boom");
+  });
+
   it("returns an empty file list when the first page fails", async () => {
     axios.get.mockResolvedValue({ data: { success: false, message: "boom", data: null } });
     expect(await getAllFiles()).toEqual([]);

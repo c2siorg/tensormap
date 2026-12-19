@@ -43,6 +43,10 @@ vi.mock("../../../components/Process/DatasetDriftPanel", () => ({
   default: ({ fileId }) => <div data-testid="dataset-drift-panel">Dataset Drift: {fileId}</div>,
 }));
 
+vi.mock("../../../components/Process/DatasetSchemaPanel", () => ({
+  default: ({ fileId }) => <div data-testid="dataset-schema-panel">Dataset Schema: {fileId}</div>,
+}));
+
 vi.mock("../../../components/Process/VIFMulticollinearityPanel", () => ({
   default: ({ fileId }) => (
     <div data-testid="vif-multicollinearity-panel">VIF Multicollinearity: {fileId}</div>

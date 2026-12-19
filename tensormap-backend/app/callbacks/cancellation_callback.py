@@ -14,7 +14,11 @@ logger = get_logger(__name__)
 
 
 class CancellationCheckCallback(tf.keras.callbacks.Callback):
-    """Stop training when the job's DB status becomes CANCELLED.
+    """Stop training when the job's DB status becomes CANCELLED or its row is deleted.
+
+    Deleting a model or project cascades to its training jobs. A job whose row no
+    longer exists can never be observed or resumed, so it is treated as cancelled
+    instead of letting the orphaned thread train to the end.
 
     Args:
         job_id: The training job to watch.
@@ -40,7 +44,9 @@ class CancellationCheckCallback(tf.keras.callbacks.Callback):
 
         with self.session_factory() as session:
             job = session.get(TrainingJob, self.job_id)
-            if job is not None and job.status == TrainingStatus.CANCELLED:
+            if job is None or job.status == TrainingStatus.CANCELLED:
+                if job is None:
+                    logger.info("Job %s no longer exists (model or project deleted); stopping training", self.job_id)
                 self.cancelled = True
                 if self.model is not None:
                     self.model.stop_training = True

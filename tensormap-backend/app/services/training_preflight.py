@@ -2,11 +2,13 @@
 
 from typing import Any
 
+from sqlmodel import Session
+
 from app.models.ml import ModelBasic
 from app.shared.enums import ProblemType
 
 
-def _single_input_features(graph_ir: dict | None) -> int | None:
+def _single_input_shape(graph_ir: dict | None) -> tuple[bool, int | None, Any] | None:
     if not isinstance(graph_ir, dict):
         return None
     nodes = graph_ir.get("nodes")
@@ -26,26 +28,51 @@ def _single_input_features(graph_ir: dict | None) -> int | None:
 
     shape = shapes[0]
     if isinstance(shape, bool):
-        return None
+        return (False, None, shape)
     if isinstance(shape, int) and shape > 0:
-        return shape
-    if isinstance(shape, list) and len(shape) == 1 and isinstance(shape[0], int) and shape[0] > 0:
-        return shape[0]
-    return None
+        return (True, shape, shape)
+    if isinstance(shape, list):
+        if len(shape) == 1 and isinstance(shape[0], int) and shape[0] > 0:
+            return (True, shape[0], shape)
+        return (False, None, shape)
+    return (False, None, shape)
 
 
-def model_dataset_shape_error(model: ModelBasic, report: dict | None) -> str | None:
-    """Return a message when a tabular model's input width does not match its dataset."""
+def _graph_for_model(model: ModelBasic, session: Session | None) -> dict | None:
+    if isinstance(model.graph_ir, dict):
+        return model.graph_ir
+    if session is None or model.id is None:
+        return None
+    try:
+        from app.services.deep_learning import get_model_graph_ir
+
+        graph = get_model_graph_ir(model.id, session)
+        return graph.model_dump() if graph is not None else None
+    except Exception:
+        return None
+
+
+def model_dataset_shape_error(
+    model: ModelBasic,
+    report: dict | None,
+    session: Session | None = None,
+) -> str | None:
+    """Return a message when a tabular model's input shape does not match its dataset."""
     if not report or report.get("status") == "not_applicable":
         return None
     if model.model_type == ProblemType.IMAGE_CLASSIFICATION:
         return None
 
-    expected = _single_input_features(model.graph_ir)
-    if expected is None:
+    result = _single_input_shape(_graph_for_model(model, session))
+    if result is None:
         return None
+    is_flat, expected, shape = result
+    if not is_flat:
+        return (
+            f"Model expects a multi-dimensional input shape {shape!r}, but tabular CSV datasets "
+            "provide a flat feature vector."
+        )
 
-    # The quality check parsed the current CSV and already validated the target.
     columns = report.get("summary", {}).get("columns")
     target = model.target_field
     if not isinstance(columns, int) or not target:

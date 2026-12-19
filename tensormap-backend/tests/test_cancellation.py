@@ -84,6 +84,73 @@ def test_cancellation_halt_on_test_begin(training_session_factory):
     assert model.stop_training is True
 
 
+def test_cancellation_when_job_row_deleted(training_session_factory):
+    """A job removed by a model/project cascade delete stops the orphaned training thread."""
+    job_id = _seed_job(training_session_factory, status=TrainingStatus.RUNNING)
+    cb = CancellationCheckCallback(job_id, training_session_factory, check_interval_batches=1)
+    model = MagicMock()
+    model.stop_training = False
+    cb.set_model(model)
+
+    cb.on_epoch_begin(0)
+    assert cb.cancelled is False
+
+    with training_session_factory() as session:
+        session.delete(session.get(TrainingJob, job_id))
+        session.commit()
+
+    cb.on_train_batch_begin(0)
+    assert cb.cancelled is True
+    assert model.stop_training is True
+
+
+def test_cancellation_for_unknown_job_id(training_session_factory):
+    """A callback pointed at a job that never existed halts instead of training unobserved."""
+    cb = CancellationCheckCallback(str(uuid4()), training_session_factory)
+    model = MagicMock()
+    model.stop_training = False
+    cb.set_model(model)
+
+    cb.on_train_begin()
+
+    assert cb.cancelled is True
+    assert model.stop_training is True
+
+
+def test_fit_stops_early_when_job_deleted_mid_training(training_session_factory):
+    """End to end: a real Keras fit exits after the job row is deleted mid-run."""
+    import numpy as np
+    import tensorflow as tf
+
+    job_id = _seed_job(training_session_factory, status=TrainingStatus.RUNNING)
+    epochs_run: list[int] = []
+
+    class DeleteJobAfterFirstEpoch(tf.keras.callbacks.Callback):
+        def on_epoch_end(self, epoch, logs=None):
+            epochs_run.append(epoch)
+            if epoch == 0:
+                with training_session_factory() as session:
+                    session.delete(session.get(TrainingJob, job_id))
+                    session.commit()
+
+    model = tf.keras.Sequential([tf.keras.Input(shape=(2,)), tf.keras.layers.Dense(1)])
+    model.compile(optimizer="sgd", loss="mse")
+    x = np.random.rand(8, 2).astype("float32")
+    y = np.random.rand(8, 1).astype("float32")
+
+    model.fit(
+        x,
+        y,
+        epochs=10,
+        batch_size=4,
+        verbose=0,
+        callbacks=[DeleteJobAfterFirstEpoch(), CancellationCheckCallback(job_id, training_session_factory)],
+    )
+
+    # The flag is raised at the start of epoch 1; Keras finishes that epoch and then exits.
+    assert epochs_run == [0, 1]
+
+
 def test_cancellation_no_action_for_running_job(training_session_factory):
     """Callback leaves model untouched when job remains RUNNING."""
     job_id = _seed_job(training_session_factory, status=TrainingStatus.RUNNING)

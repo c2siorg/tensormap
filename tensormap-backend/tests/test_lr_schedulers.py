@@ -15,7 +15,7 @@ from app.callbacks.lr_schedulers import (
 )
 from app.callbacks.metrics_callback import MetricsCallback
 from app.models.ml import ModelBasic
-from app.models.training_job import TrainingJob
+from app.models.training_job import TrainingJob, TrainingStatus
 from app.models.training_metric import TrainingMetric
 from app.schemas.training import TrainingStartRequest
 from app.services.model_run import _build_training_callbacks, _training_loop_ctx
@@ -147,7 +147,7 @@ def test_metrics_callback_persists_lr_metric(db_session: Session):
     job = TrainingJob(
         id="job-metrics-lr",
         model_id=model.id,
-        status="RUNNING",
+        status=TrainingStatus.RUNNING,
     )
     db_session.add(job)
     db_session.commit()

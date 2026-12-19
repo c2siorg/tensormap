@@ -771,11 +771,13 @@ def _run(model_name: str, db: Session, job_id: str | None = None, resume: bool =
             logger.exception("Failed to compute balanced class weights for model '%s'", model_name)
             raise ModelRunError(f"Failed to compute balanced class weights: {e}") from e
 
+    from app.services.training_service import make_session
+
     if model_configs.model_type == ProblemType.IMAGE_CLASSIFICATION:
         callbacks = _build_training_callbacks(job_id, hyperparams=hyperparams, has_validation=True)
         if job_id is not None:
             callbacks.append(NonFiniteLossCallback())
-            callbacks.append(LatestCheckpointCallback(job_id))
+            callbacks.append(LatestCheckpointCallback(job_id, session_factory=make_session))
         model.fit(
             train_data,
             validation_data=test_data,
@@ -810,7 +812,7 @@ def _run(model_name: str, db: Session, job_id: str | None = None, resume: bool =
         )
         if job_id is not None:
             callbacks.append(NonFiniteLossCallback())
-            callbacks.append(LatestCheckpointCallback(job_id))
+            callbacks.append(LatestCheckpointCallback(job_id, session_factory=make_session))
         model.fit(
             x_training,
             y_training,

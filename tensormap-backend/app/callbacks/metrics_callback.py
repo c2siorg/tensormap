@@ -15,6 +15,7 @@ from pathlib import Path
 
 import tensorflow as tf
 from sqlalchemy import update
+from sqlalchemy.exc import IntegrityError
 
 from app.models.training_job import TrainingJob, TrainingStatus
 from app.models.training_metric import TrainingMetric
@@ -191,8 +192,12 @@ class MetricsCallback(tf.keras.callbacks.Callback):
                         if math.isfinite(val):
                             payload["lr"] = val
 
-        # 1. Persist each present metric as its own row.
+        # 1. Persist each present metric as its own row. If the job row is gone (its model or
+        # project was deleted), there is nothing to attach the metrics to: stop training.
         with self.session_factory() as session:
+            if session.get(TrainingJob, self.job_id) is None:
+                self._stop_for_deleted_job()
+                return
             for name, value in payload.items():
                 if name != "epoch" and value is not None:
                     session.add(
@@ -203,7 +208,13 @@ class MetricsCallback(tf.keras.callbacks.Callback):
                             metric_value=value,
                         )
                     )
-            session.commit()
+            try:
+                session.commit()
+            except IntegrityError:
+                # The job was deleted between the check above and the insert.
+                session.rollback()
+                self._stop_for_deleted_job()
+                return
 
         # 2. Emit training metrics to this job's room only.
         self._emit(
@@ -218,6 +229,12 @@ class MetricsCallback(tf.keras.callbacks.Callback):
                 **payload,
             )
         )
+
+    def _stop_for_deleted_job(self) -> None:
+        """Halt ``fit`` cleanly because this job's row no longer exists."""
+        logger.info("Job %s no longer exists (model or project deleted); stopping training", self.job_id)
+        if self.model is not None:
+            self.model.stop_training = True
 
     def _emit_terminal_status(self, status_value: str) -> None:
         """Emit a terminal status event once for this job."""

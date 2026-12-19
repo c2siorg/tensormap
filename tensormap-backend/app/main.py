@@ -13,6 +13,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from pydantic import ValidationError
 from sqlalchemy.exc import IntegrityError
 
+from app.auth import APIKeyMiddleware
 from app.config import get_settings
 from app.exceptions import (
     AppException,
@@ -142,6 +143,7 @@ async def lifespan(app: FastAPI):
 app = FastAPI(title="TensorMap API", lifespan=lifespan)
 settings = get_settings()
 
+app.add_middleware(APIKeyMiddleware, api_key=settings.api_key, api_prefix=settings.api_base)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=settings.cors_allowed_origins_list,

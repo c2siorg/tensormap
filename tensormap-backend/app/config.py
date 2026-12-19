@@ -16,6 +16,7 @@ class Settings(BaseSettings):
     upload_folder: str = "./data"
     max_content_length: int = 200 * 1024 * 1024
     api_base: str = "/api/v1"
+    api_key: str | None = None
     debug: bool = False
 
     # Ignore unrelated environment variables injected by CI/container runtimes.

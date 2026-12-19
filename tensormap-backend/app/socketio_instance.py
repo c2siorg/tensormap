@@ -9,6 +9,7 @@ import asyncio
 
 import socketio
 
+from app.auth import api_key_valid, socket_api_key
 from app.config import get_settings
 from app.shared.constants import SOCKETIO_DL_NAMESPACE, SOCKETIO_LISTENER
 from app.shared.datetimes import isoformat_utc
@@ -27,8 +28,10 @@ sio = socketio.AsyncServer(
 
 
 @sio.on("connect", namespace=SOCKETIO_DL_NAMESPACE)
-async def dl_connect(sid, environ):
+async def dl_connect(sid, environ, auth=None):
     """Accept and log client connections to the training progress namespace."""
+    if not api_key_valid(socket_api_key(auth, environ), get_settings().api_key):
+        raise ConnectionRefusedError("Invalid API key")
     client_ip = environ.get("REMOTE_ADDR", "unknown")
     logger.info("Client connected to training namespace: sid=%s, ip=%s", sid, client_ip)
 

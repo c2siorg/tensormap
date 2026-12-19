@@ -20,6 +20,7 @@ let socket = null;
 /** Lazily create (once) and return the shared training socket. */
 export function getTrainingSocket() {
   if (!socket) {
+    const apiKey = import.meta.env.VITE_API_KEY;
     socket = io(urls.WS_DL_RESULTS, {
       reconnection: true,
       reconnectionAttempts: 10,
@@ -27,6 +28,7 @@ export function getTrainingSocket() {
       reconnectionDelayMax: 5000,
       timeout: 10000,
       autoConnect: false,
+      ...(apiKey ? { auth: { apiKey } } : {}),
     });
   }
   return socket;

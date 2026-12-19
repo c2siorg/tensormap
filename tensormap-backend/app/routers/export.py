@@ -161,8 +161,8 @@ async def download_export(
         ) from e
 
     except Exception as e:
-        logger.error(f"Export failed for job {job_id}: {e}")
-        raise HTTPException(status_code=500, detail=f"Export failed: {str(e)}") from e
+        logger.exception("Export failed for job %s", job_id)
+        raise HTTPException(status_code=500, detail="Export failed") from e
 
     # Update last_export_download_at in background using a new session
     def update_download_timestamp():

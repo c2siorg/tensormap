@@ -22,6 +22,7 @@ import {
 } from "@/components/ui/select";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import AnalysisDashboard from "@/components/analysis/AnalysisDashboard";
+import ModelProfilePanel from "@/components/analysis/ModelProfilePanel";
 import { ComparisonDashboard } from "@/components/comparison";
 import ExportPanel from "@/components/export/ExportPanel";
 import ReproducibilityDetails from "@/components/training/ReproducibilityDetails";
@@ -140,6 +141,11 @@ export default function Analysis() {
   const selectedJob = useMemo(
     () => jobs.find((j) => j.job_id === selectedJobId) || null,
     [jobs, selectedJobId],
+  );
+
+  const selectedModelRecord = useMemo(
+    () => models.find((m) => m.model_name === selectedModel) || null,
+    [models, selectedModel],
   );
 
   const handleModelChange = (modelName) => {
@@ -286,6 +292,10 @@ export default function Analysis() {
       {selectedModel && (
         <Tabs value={activeTab} onValueChange={setActiveTab}>
           <TabsList>
+            <TabsTrigger value="profile" className="gap-1.5">
+              <Layers className="h-4 w-4" />
+              Model Profile
+            </TabsTrigger>
             <TabsTrigger value="diagnostics" className="gap-1.5">
               <BarChart2 className="h-4 w-4" />
               Run Diagnostics
@@ -299,6 +309,18 @@ export default function Analysis() {
               Compare Runs
             </TabsTrigger>
           </TabsList>
+
+          <TabsContent value="profile" className="mt-4">
+            {selectedModelRecord?.id ? (
+              <ModelProfilePanel modelId={selectedModelRecord.id} />
+            ) : (
+              <Card className="border-dashed">
+                <CardContent className="py-10 text-center text-sm text-muted-foreground">
+                  Select a saved model to profile its architecture.
+                </CardContent>
+              </Card>
+            )}
+          </TabsContent>
 
           <TabsContent value="diagnostics" className="mt-4">
             {!selectedJob ? (

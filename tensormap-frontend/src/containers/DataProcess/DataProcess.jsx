@@ -10,6 +10,7 @@ import PreprocessData from "../../components/Process/PreprocessData";
 import CorrelationHeatmap from "../../components/Process/CorrelationHeatmap";
 import FeatureDistributionPanel from "../../components/Process/FeatureDistributionPanel";
 import DatasetDriftPanel from "../../components/Process/DatasetDriftPanel";
+import DatasetSchemaPanel from "../../components/Process/DatasetSchemaPanel";
 import VIFMulticollinearityPanel from "../../components/Process/VIFMulticollinearityPanel";
 import ImagePropertiesPanel from "../../components/Process/ImagePropertiesPanel";
 import { getAllFiles } from "../../services/FileServices";
@@ -157,6 +158,16 @@ function DataProcess() {
                     <FeatureDistributionPanel fileId={selectedFileId} />
                   </CardContent>
                 </Card>
+                {selectedFile?.file_type === "csv" && (
+                  <Card>
+                    <CardHeader>
+                      <CardTitle>Dataset Schema Advisor</CardTitle>
+                    </CardHeader>
+                    <CardContent>
+                      <DatasetSchemaPanel fileId={selectedFileId} />
+                    </CardContent>
+                  </Card>
+                )}
                 <Card>
                   <CardHeader>
                     <CardTitle>Correlation Heatmap</CardTitle>

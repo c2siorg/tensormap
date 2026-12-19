@@ -37,7 +37,12 @@ vi.mock("../../services/socketService", () => ({
 }));
 
 vi.mock("@/components/training/TrainingMetricsChart", () => ({
-  default: ({ onInterrupted }) => <button onClick={onInterrupted}>Simulate interrupted run</button>,
+  default: ({ jobId, onInterrupted }) => (
+    <>
+      {jobId && <div data-testid="training-chart">{jobId}</div>}
+      <button onClick={onInterrupted}>Simulate interrupted run</button>
+    </>
+  ),
 }));
 vi.mock("@/components/export/ExportPanel", () => ({ default: () => null }));
 vi.mock("@/components/training/ReproducibilityDetails", () => ({ default: () => null }));
@@ -312,6 +317,32 @@ describe("Training page dataset quality gating", () => {
     );
     await user.click(trainButton);
     await waitFor(() => expect(runModel).toHaveBeenCalledWith("demo", "p1"));
+  });
+
+  it("clears the live run when switching models", async () => {
+    const user = userEvent.setup();
+    const other = { id: 2, model_name: "other", created_on: "2026-01-02T00:00:00Z" };
+    getTrainingHistory.mockResolvedValue([SAVED_MODEL, other]);
+    getDatasetQualityReport.mockResolvedValue({
+      status: "clean",
+      can_train: true,
+      summary: { rows: 3, columns: 2, missing_values: 0 },
+      issues: [],
+    });
+    renderTraining();
+    await saveTrainingConfig(user);
+
+    const train = await screen.findByRole("button", { name: "Train" });
+    await waitFor(() => expect(train).toBeEnabled());
+    await user.click(train);
+    expect(await screen.findByTestId("training-chart")).toHaveTextContent("job-1");
+
+    await user.click(screen.getAllByRole("combobox")[0]);
+    await user.click(await screen.findByRole("option", { name: /other/ }));
+
+    await waitFor(() => {
+      expect(screen.queryByTestId("training-chart")).not.toBeInTheDocument();
+    });
   });
 
   it("refreshes a failed run with its checkpoint without reloading the page", async () => {

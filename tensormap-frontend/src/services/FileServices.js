@@ -1,6 +1,7 @@
 import axios from "../shared/Axios";
 import * as urls from "../constants/Urls";
 import logger from "../shared/logger";
+import { fetchAllPages } from "../shared/fetchAllPages";
 
 /**
  * Fetches the list of uploaded files, optionally scoped to a project.
@@ -10,8 +11,7 @@ import logger from "../shared/logger";
  */
 export const getAllFiles = async (projectId) => {
   const params = projectId ? { project_id: projectId } : {};
-  return axios
-    .get(urls.BACKEND_GET_ALL_FILES, { params })
+  return fetchAllPages(urls.BACKEND_GET_ALL_FILES, params)
     .then((resp) => {
       if (resp.data.success === true) {
         return resp.data.data;

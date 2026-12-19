@@ -157,6 +157,9 @@ def compute_dataset_drift(
     if split_strategy not in ("sequential", "random"):
         return _response(400, False, "split_strategy must be 'sequential' or 'random'.")
 
+    if not (0 <= seed <= 2**32 - 1):
+        return _response(400, False, "seed must be between 0 and 4294967295.")
+
     file = db.exec(select(DataFile).where(DataFile.id == file_id)).first()
     if file is None:
         return _response(404, False, "Dataset file was not found")

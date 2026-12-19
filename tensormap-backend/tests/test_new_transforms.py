@@ -169,11 +169,16 @@ class TestFillMissingValues:
 class TestTransformationValidation:
     """Ensure the registry accepts all valid names and rejects unknown ones."""
 
+    _TEXT_TRANSFORMS = frozenset({"Standardize Text Case", "Standardize Dates"})
+
     @pytest.mark.parametrize("transformation", list(_TRANSFORMATION_REGISTRY.keys()))
     def test_valid_transformation_accepted(self, transformation):
-        df = pd.DataFrame({"col": [1.0, 2.0, 3.0]})
+        values = (
+            ["2026-01-01", "2026-01-02", "2026-01-03"] if transformation in self._TEXT_TRANSFORMS else [1.0, 2.0, 3.0]
+        )
+        df = pd.DataFrame({"col": values})
         _, status_code = _run(df, transformation, "col")
-        assert status_code != 422, f"{transformation} was rejected as unknown"
+        assert status_code == 200, f"{transformation} failed with status {status_code}"
 
     def test_invalid_transformation_rejected(self):
         df = pd.DataFrame({"col": [1.0, 2.0, 3.0]})
@@ -182,6 +187,9 @@ class TestTransformationValidation:
         assert result["success"] is False
         assert "Not A Real Transform" in result["message"]
         assert "One Hot Encoding" in result["message"]
+        assert "Standardize Text Case" in result["message"]
+        assert "Standardize Dates" in result["message"]
+        assert "Drop Duplicates" in result["message"]
 
 
 class TestTransformationCorrectness:
@@ -329,5 +337,322 @@ class TestNumericAndClipGuards:
     def test_clip_outliers_invalid_params_rejected(self, params):
         df = pd.DataFrame({"val": [1.0, 2.0, 3.0, 4.0, 5.0]})
         result, status_code = _run(df, "Clip Outliers", "val", params=params)
+        assert status_code == 422
+        assert result["success"] is False
+
+
+class TestStandardizeTextCase:
+    def test_defaults_to_lowercase_and_leaves_other_columns_intact(self):
+        df = pd.DataFrame({"name": ["ALICE", "BoB", "charlie"], "city": ["NYC", "LA", "SF"]})
+        result_df = _run_df(df, "Standardize Text Case", "name")
+        assert result_df["name"].tolist() == ["alice", "bob", "charlie"]
+        assert result_df["city"].tolist() == ["NYC", "LA", "SF"]
+
+    def test_uppercase_mode(self):
+        df = pd.DataFrame({"name": ["alice", "BoB", "CHARLIE"]})
+        result_df = _run_df(df, "Standardize Text Case", "name", params={"case": "upper"})
+        assert result_df["name"].tolist() == ["ALICE", "BOB", "CHARLIE"]
+
+    def test_title_case_handles_contractions_hyphens_ordinals_unicode_and_whitespace(self):
+        df = pd.DataFrame(
+            {
+                "text": [
+                    "don't stop",
+                    "ALICE’S CAFE",
+                    "rock'n'roll",
+                    "jean-luc picard",
+                    "1st place",
+                    "café au LAIT",
+                    "  hello   world  ",
+                ]
+            }
+        )
+        result_df = _run_df(df, "Standardize Text Case", "text", params={"case": "title"})
+        assert result_df["text"].tolist() == [
+            "Don't Stop",
+            "Alice’s Cafe",
+            "Rock'n'roll",
+            "Jean-Luc Picard",
+            "1st Place",
+            "Café Au Lait",
+            "  Hello   World  ",
+        ]
+
+    def test_sentence_case_handles_multiple_sentences_unicode_and_leading_spaces(self):
+        df = pd.DataFrame(
+            {
+                "notes": [
+                    "HELLO WORLD",
+                    "first sentence. SECOND SENTENCE! third?",
+                    "  leading space HERE",
+                    "ÉCOLE POLYTECHNIQUE",
+                    "user@EXAMPLE.com",
+                ]
+            }
+        )
+        result_df = _run_df(df, "Standardize Text Case", "notes", params={"case": "sentence"})
+        assert result_df["notes"].tolist() == [
+            "Hello world",
+            "First sentence. Second sentence! Third?",
+            "  Leading space here",
+            "École polytechnique",
+            "User@example.com",
+        ]
+
+    def test_preserves_missing_values_without_stringifying_nan(self):
+        df = pd.DataFrame({"name": ["ALICE", None, np.nan, "BoB"]})
+        result_df = _run_df(df, "Standardize Text Case", "name", params={"case": "lower"})
+        assert result_df["name"].iloc[0] == "alice"
+        assert pd.isna(result_df["name"].iloc[1])
+        assert pd.isna(result_df["name"].iloc[2])
+        assert result_df["name"].iloc[3] == "bob"
+
+    def test_categorical_string_column_collapses_duplicate_casing(self):
+        df = pd.DataFrame({"status": pd.Categorical(["YES", "yes", "No", None])})
+        result_df = _run_df(df, "Standardize Text Case", "status", params={"case": "lower"})
+        assert result_df["status"].iloc[0] == "yes"
+        assert result_df["status"].iloc[1] == "yes"
+        assert result_df["status"].iloc[2] == "no"
+        assert pd.isna(result_df["status"].iloc[3])
+
+    def test_all_null_column_succeeds_without_error(self):
+        df = pd.DataFrame({"name": [np.nan, np.nan]})
+        _, status_code = _run(df, "Standardize Text Case", "name", params={"case": "upper"})
+        assert status_code == 200
+        result_df = _run_df(df, "Standardize Text Case", "name", params={"case": "upper"})
+        assert result_df["name"].isna().all()
+
+    def test_chained_with_one_hot_encoding_merges_case_variants(self):
+        df = pd.DataFrame({"answer": ["Yes", "yes", "YES", "No", "no"]})
+        db = _make_db()
+        items = [
+            TransformationItem(transformation="Standardize Text Case", feature="answer", params={"case": "lower"}),
+            TransformationItem(transformation="One Hot Encoding", feature="answer"),
+        ]
+        saved = {}
+
+        def capture(self_df, path, index=False):
+            saved["df"] = self_df.copy()
+
+        with (
+            patch("app.services.data_process.select"),
+            patch("app.services.data_process.pd.read_csv", return_value=df.copy()),
+            patch("app.services.data_process.get_settings") as mock_settings,
+            patch("app.services.data_process.shutil.copy2"),
+            patch("app.services.data_process.os.replace"),
+            patch.object(pd.DataFrame, "to_csv", capture),
+        ):
+            mock_settings.return_value.upload_folder = "/tmp"
+            _, status_code = preprocess_data(db, uuid.uuid4(), items)
+
+        assert status_code == 200
+        assert sorted(saved["df"].columns.tolist()) == ["answer_no", "answer_yes"]
+        assert saved["df"]["answer_yes"].tolist() == [1, 1, 1, 0, 0]
+
+    @pytest.mark.parametrize(
+        "series",
+        [
+            pd.Series([1, 2, 3]),
+            pd.Series([1.5, 2.5, 3.5]),
+            pd.Series([True, False, True]),
+            pd.Series([True, pd.NA, False], dtype="boolean"),
+            pd.Series([True, None, False], dtype=object),
+            pd.Series(["Alice", 42], dtype=object),
+            pd.to_datetime(pd.Series(["2026-01-01", "2026-01-02"])),
+            pd.to_timedelta(pd.Series(["1 days", "2 days"])),
+        ],
+    )
+    def test_rejects_non_text_columns(self, series):
+        df = pd.DataFrame({"col": series})
+        result, status_code = _run(df, "Standardize Text Case", "col", params={"case": "lower"})
+        assert status_code == 422
+        assert result["success"] is False
+        assert "not a text column" in result["message"]
+
+    @pytest.mark.parametrize("bad_case", ["camel", "snake_case", "", 123, True])
+    def test_rejects_unknown_case_mode(self, bad_case):
+        df = pd.DataFrame({"name": ["Alice", "Bob"]})
+        result, status_code = _run(df, "Standardize Text Case", "name", params={"case": bad_case})
+        assert status_code == 422
+        assert result["success"] is False
+        assert "Unknown case" in result["message"]
+
+
+class TestStandardizeDates:
+    def test_defaults_to_iso_format(self):
+        df = pd.DataFrame({"d": ["2026/05/20", "26-03-2026"]})
+        result_df = _run_df(df, "Standardize Dates", "d")
+        assert result_df["d"].tolist() == ["2026-05-20", "2026-03-26"]
+
+    @pytest.mark.parametrize(
+        ("output_format", "expected"),
+        [
+            ("ISO", ["2026-05-20", "2026-03-26"]),
+            ("DD-MM-YYYY", ["20-05-2026", "26-03-2026"]),
+            ("MM-DD-YYYY", ["05-20-2026", "03-26-2026"]),
+            ("dmy", ["20-05-2026", "26-03-2026"]),
+            ("mdy", ["05-20-2026", "03-26-2026"]),
+        ],
+    )
+    def test_output_formats(self, output_format, expected):
+        df = pd.DataFrame({"d": ["2026-05-20", "2026-03-26"]})
+        result_df = _run_df(df, "Standardize Dates", "d", params={"output_format": output_format})
+        assert result_df["d"].tolist() == expected
+
+    def test_mixed_formats_infer_day_first_without_flipping_year_first_rows(self):
+        """26-03-2026 disambiguates day-first (03/04 -> 3 Apr), while 2026-03-04 stays 4 Mar."""
+        df = pd.DataFrame({"d": ["2026-03-04", "03/04/2026", "26-03-2026"]})
+        result_df = _run_df(df, "Standardize Dates", "d", params={"output_format": "ISO"})
+        assert result_df["d"].tolist() == ["2026-03-04", "2026-04-03", "2026-03-26"]
+
+    def test_mixed_formats_infer_month_first(self):
+        """03/20/2026 disambiguates month-first, so 03/04/2026 resolves to 4 Mar."""
+        df = pd.DataFrame({"d": ["2026-05-20", "03/04/2026", "03/20/2026"]})
+        result_df = _run_df(df, "Standardize Dates", "d", params={"output_format": "ISO"})
+        assert result_df["d"].tolist() == ["2026-05-20", "2026-03-04", "2026-03-20"]
+
+    def test_rejects_conflicting_day_first_and_month_first_conventions(self):
+        df = pd.DataFrame({"d": ["26-03-2026", "03/20/2026"]})
+        result, status_code = _run(df, "Standardize Dates", "d", params={"output_format": "ISO"})
+        assert status_code == 422
+        assert result["success"] is False
+        assert "day-first" in result["message"]
+        assert "month-first" in result["message"]
+
+    def test_preserves_unparseable_tokens_and_missing_values(self):
+        df = pd.DataFrame({"d": ["2026-05-20", "UNKNOWN", np.nan, None, "Yesterday", "26-03-2026"]})
+        result_df = _run_df(df, "Standardize Dates", "d", params={"output_format": "ISO"})
+        assert result_df["d"].iloc[0] == "2026-05-20"
+        assert result_df["d"].iloc[1] == "UNKNOWN"
+        assert pd.isna(result_df["d"].iloc[2])
+        assert pd.isna(result_df["d"].iloc[3])
+        assert result_df["d"].iloc[4] == "Yesterday"
+        assert result_df["d"].iloc[5] == "2026-03-26"
+
+    def test_all_null_column_succeeds_without_error(self):
+        df = pd.DataFrame({"d": [np.nan, np.nan]})
+        _, status_code = _run(df, "Standardize Dates", "d", params={"output_format": "ISO"})
+        assert status_code == 200
+        result_df = _run_df(df, "Standardize Dates", "d", params={"output_format": "ISO"})
+        assert result_df["d"].isna().all()
+
+    def test_already_datetime_column_with_nat(self):
+        df = pd.DataFrame({"d": pd.to_datetime(["2026-01-05", None, "2026-01-07"])})
+        result_df = _run_df(df, "Standardize Dates", "d", params={"output_format": "DD-MM-YYYY"})
+        assert result_df["d"].iloc[0] == "05-01-2026"
+        assert pd.isna(result_df["d"].iloc[1])
+        assert result_df["d"].iloc[2] == "07-01-2026"
+
+    def test_mixed_utc_offsets_preserve_local_calendar_date(self):
+        df = pd.DataFrame({"d": ["2026-01-01T02:00:00+05:30", "2026-01-01T10:00:00Z"]})
+        result_df = _run_df(df, "Standardize Dates", "d", params={"output_format": "ISO"})
+        assert result_df["d"].tolist() == ["2026-01-01", "2026-01-01"]
+
+    @pytest.mark.parametrize(
+        "series",
+        [
+            pd.Series([20260101, 20260102]),
+            pd.Series([1.5, 2.5]),
+            pd.Series([True, False]),
+            pd.Series([True, pd.NA], dtype="boolean"),
+            pd.to_timedelta(pd.Series(["1 days", "2 days"])),
+            pd.Series(["2026-05-20", 20260326], dtype=object),
+        ],
+    )
+    def test_rejects_non_string_columns(self, series):
+        df = pd.DataFrame({"d": series})
+        result, status_code = _run(df, "Standardize Dates", "d", params={"output_format": "ISO"})
+        assert status_code == 422
+        assert result["success"] is False
+        assert "Standardize Dates" in result["message"]
+
+    @pytest.mark.parametrize("bad_fmt", ["unix", "YYYY/MM/DD", "", 123, True])
+    def test_rejects_unknown_output_format(self, bad_fmt):
+        df = pd.DataFrame({"d": ["2026-05-20", "2026-03-26"]})
+        result, status_code = _run(df, "Standardize Dates", "d", params={"output_format": bad_fmt})
+        assert status_code == 422
+        assert result["success"] is False
+        assert "Unknown output_format" in result["message"]
+
+
+class TestDropDuplicates:
+    def test_default_deduplicates_on_selected_column_keeping_first(self):
+        df = pd.DataFrame({"email": ["a@x.com", "a@x.com", "b@x.com"], "score": [10, 20, 30]})
+        result_df = _run_df(df, "Drop Duplicates", "email")
+        assert list(result_df.index) == [0, 1]
+        assert result_df["email"].tolist() == ["a@x.com", "b@x.com"]
+        assert result_df["score"].tolist() == [10, 30]
+
+    def test_scope_all_deduplicates_only_identical_full_rows(self):
+        df = pd.DataFrame(
+            {
+                "email": ["a@x.com", "a@x.com", "a@x.com", "b@x.com"],
+                "score": [10, 20, 10, 30],
+            }
+        )
+        result_df = _run_df(df, "Drop Duplicates", "email", params={"scope": "all"})
+        assert len(result_df) == 3
+        assert result_df["email"].tolist() == ["a@x.com", "a@x.com", "b@x.com"]
+        assert result_df["score"].tolist() == [10, 20, 30]
+
+    def test_keep_last_retains_final_duplicate(self):
+        df = pd.DataFrame({"email": ["a@x.com", "a@x.com", "b@x.com"], "score": [10, 20, 30]})
+        result_df = _run_df(df, "Drop Duplicates", "email", params={"scope": "column", "keep": "last"})
+        assert result_df["email"].tolist() == ["a@x.com", "b@x.com"]
+        assert result_df["score"].tolist() == [20, 30]
+
+    def test_keep_false_drops_all_duplicate_occurrences_leaving_unique_rows(self):
+        df = pd.DataFrame({"email": ["a@x.com", "a@x.com", "b@x.com"], "score": [10, 20, 30]})
+        result_df = _run_df(df, "Drop Duplicates", "email", params={"keep": False})
+        assert result_df["email"].tolist() == ["b@x.com"]
+        assert result_df["score"].tolist() == [30]
+
+    def test_rejects_keep_false_when_all_rows_are_removed(self):
+        df = pd.DataFrame({"email": ["a@x.com", "a@x.com"], "score": [10, 10]})
+        result, status_code = _run(df, "Drop Duplicates", "email", params={"keep": False})
+        assert status_code == 422
+        assert result["success"] is False
+        assert "removed all rows" in result["message"]
+
+    def test_updates_datafile_row_count(self, tmp_path):
+        csv_path = tmp_path / "dup.csv"
+        pd.DataFrame({"id": [1, 1, 2, 2, 3], "val": [10, 10, 20, 25, 30]}).to_csv(csv_path, index=False)
+
+        file_record = MagicMock()
+        file_record.id = uuid.uuid4()
+        file_record.file_name = "dup"
+        file_record.disk_name = "dup.csv"
+        file_record.file_type = "csv"
+        file_record.row_count = 5
+
+        db = MagicMock()
+        db.exec.return_value.first.side_effect = [file_record, None]
+
+        items = [TransformationItem(transformation="Drop Duplicates", feature="id")]
+        with patch("app.services.data_process.get_settings") as mock_settings:
+            mock_settings.return_value.upload_folder = str(tmp_path)
+            result, status_code = preprocess_data(db, file_record.id, items)
+
+        assert status_code == 200
+        assert result["success"] is True
+        assert file_record.row_count == 3
+        written_df = pd.read_csv(csv_path)
+        assert len(written_df) == 3
+        assert written_df["id"].tolist() == [1, 2, 3]
+
+    @pytest.mark.parametrize(
+        "params",
+        [
+            {"scope": "row"},
+            {"scope": 123},
+            {"keep": "middle"},
+            {"keep": True},
+            {"keep": 0},
+            {"keep": 1},
+        ],
+    )
+    def test_rejects_invalid_scope_or_keep_params(self, params):
+        df = pd.DataFrame({"id": [1, 1, 2], "val": [10, 20, 30]})
+        result, status_code = _run(df, "Drop Duplicates", "id", params=params)
         assert status_code == 422
         assert result["success"] is False

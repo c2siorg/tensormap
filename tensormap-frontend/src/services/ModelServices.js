@@ -2,6 +2,7 @@ import axios from "../shared/Axios";
 import * as urls from "../constants/Urls";
 import * as strings from "../constants/Strings";
 import logger from "../shared/logger";
+import { fetchAllPages } from "../shared/fetchAllPages";
 
 /**
  * Sends a model graph and training config to the backend for validation.
@@ -32,8 +33,7 @@ export const validateModel = async (data) =>
  */
 export const getAllModels = async (projectId) => {
   const params = projectId ? { project_id: projectId } : {};
-  return axios
-    .get(urls.BACKEND_GET_ALL_MODELS, { params })
+  return fetchAllPages(urls.BACKEND_GET_ALL_MODELS, params)
     .then((resp) => {
       if (resp.data.success === true) {
         return resp.data.data;
@@ -54,8 +54,7 @@ export const getAllModels = async (projectId) => {
  */
 export const getTrainingHistory = async (projectId) => {
   const params = projectId ? { project_id: projectId } : {};
-  return axios
-    .get(urls.BACKEND_GET_TRAINING_HISTORY, { params })
+  return fetchAllPages(urls.BACKEND_GET_TRAINING_HISTORY, params)
     .then((resp) => {
       if (resp.data.success === true) {
         return resp.data.data;

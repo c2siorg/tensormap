@@ -1,12 +1,13 @@
 import axios from "../shared/Axios";
 import * as urls from "../constants/Urls";
+import { fetchAllPages } from "../shared/fetchAllPages";
 
 /**
  * Fetches all projects.
  *
  * @returns {Promise<import("axios").AxiosResponse>}
  */
-export const getAllProjects = () => axios.get(urls.BACKEND_PROJECT);
+export const getAllProjects = () => fetchAllPages(urls.BACKEND_PROJECT);
 
 /**
  * Fetches a single project by ID.

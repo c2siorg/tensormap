@@ -2,6 +2,7 @@ import contextlib
 import json
 import math
 import os
+import re
 import shutil
 import uuid as uuid_pkg
 from collections.abc import Callable
@@ -955,6 +956,197 @@ def _fill_missing(df: pd.DataFrame, col: str, params: dict | None) -> pd.DataFra
     return df
 
 
+_SENTENCE_START_RE = re.compile(r"(^\s*|[.!?]\s+)([^\W\d_])")
+_TITLE_WORD_RE = re.compile(r"[^\W_]+(?:['’][^\W_]+)*")
+
+
+def _to_title_case(value: str) -> str:
+    """Convert text to title case on word boundaries without mis-capitalizing contractions."""
+    return _TITLE_WORD_RE.sub(lambda m: m.group(0)[0].upper() + m.group(0)[1:].lower(), value)
+
+
+def _to_sentence_case(value: str) -> str:
+    """Convert text to sentence case, capitalizing the first letter of each sentence."""
+    return _SENTENCE_START_RE.sub(lambda m: m.group(1) + m.group(2).upper(), value.lower())
+
+
+_CASE_CONVERTERS: dict[str, Callable[[str], str]] = {
+    "lower": str.lower,
+    "upper": str.upper,
+    "title": _to_title_case,
+    "sentence": _to_sentence_case,
+}
+
+
+def _standardize_text_case(df: pd.DataFrame, col: str, params: dict | None) -> pd.DataFrame:
+    """Standardize string casing in a text column while preserving missing values."""
+    params = params or {}
+    case_mode = params.get("case", "lower")
+    if case_mode is None:
+        case_mode = "lower"
+    if not isinstance(case_mode, str) or case_mode not in _CASE_CONVERTERS:
+        raise ValueError(
+            f"Standardize Text Case: Unknown case '{case_mode}'. Valid: 'lower', 'upper', 'title', 'sentence'"
+        )
+
+    series = df[col]
+    if (
+        pd.api.types.is_bool_dtype(series)
+        or pd.api.types.is_integer_dtype(series)
+        or pd.api.types.is_datetime64_any_dtype(series)
+        or pd.api.types.is_timedelta64_dtype(series)
+    ):
+        raise ValueError(f"Standardize Text Case: Column '{col}' is not a text column (dtype '{series.dtype}').")
+
+    non_null = series.dropna()
+    if non_null.empty:
+        return df
+
+    if pd.api.types.is_float_dtype(series) or not all(isinstance(v, str) for v in non_null):
+        raise ValueError(f"Standardize Text Case: Column '{col}' is not a text column (dtype '{series.dtype}').")
+
+    converter = _CASE_CONVERTERS[case_mode]
+    source = series.astype(object) if isinstance(series.dtype, pd.CategoricalDtype) else series
+    df[col] = source.map(lambda x: converter(x) if isinstance(x, str) else x)
+    return df
+
+
+_TIME_SUFFIX = r"(?:[ T]\d{1,2}:\d{2}(?::\d{2}(?:\.\d{1,6})?)?(?:Z|[+-]\d{2}:?\d{2})?)?"
+_YEAR_FIRST_DATE_RE = re.compile(rf"\d{{4}}([./-])\d{{1,2}}\1\d{{1,2}}{_TIME_SUFFIX}")
+_AMBIGUOUS_NUMERIC_DATE_RE = re.compile(rf"(\d{{1,2}})([./-])(\d{{1,2}})\2\d{{4}}{_TIME_SUFFIX}")
+
+_DATE_OUTPUT_PATTERNS: dict[str, str] = {
+    "ISO": "%Y-%m-%d",
+    "YYYY-MM-DD": "%Y-%m-%d",
+    "DD-MM-YYYY": "%d-%m-%Y",
+    "DMY": "%d-%m-%Y",
+    "MM-DD-YYYY": "%m-%d-%Y",
+    "MDY": "%m-%d-%Y",
+}
+
+
+def _infer_dayfirst(values: pd.Series) -> bool | None:
+    """Infer day-first vs month-first convention from unambiguous rows in a date column."""
+    day_first = month_first = False
+    for value in values:
+        match = _AMBIGUOUS_NUMERIC_DATE_RE.fullmatch(value.strip())
+        if not match:
+            continue
+        first, second = int(match.group(1)), int(match.group(3))
+        if 13 <= first <= 31 and 1 <= second <= 12:
+            day_first = True
+        elif 13 <= second <= 31 and 1 <= first <= 12:
+            month_first = True
+    if day_first and month_first:
+        return None
+    return day_first
+
+
+def _is_year_first_date(value: Any) -> bool:
+    """Return True when a date string starts with a 4-digit year (always YYYY-MM-DD)."""
+    return isinstance(value, str) and _YEAR_FIRST_DATE_RE.fullmatch(value.strip()) is not None
+
+
+def _parse_datetime_column(series: pd.Series, col: str) -> pd.Series:
+    """Parse a date column under a single inferred day/month convention."""
+    non_null = series.dropna()
+    dayfirst = _infer_dayfirst(non_null.map(str.strip))
+    if dayfirst is None:
+        raise ValueError(
+            f"Standardize Dates: Column '{col}' mixes day-first (DD/MM) and month-first (MM/DD) date conventions."
+        )
+
+    normalized = series.map(lambda v: v.strip() if isinstance(v, str) else v)
+    try:
+        converted = pd.to_datetime(normalized, format="mixed", dayfirst=dayfirst, errors="coerce")
+        if dayfirst:
+            year_first = normalized.map(_is_year_first_date)
+            if year_first.any():
+                year_first_parsed = pd.to_datetime(
+                    normalized[year_first], format="mixed", dayfirst=False, errors="coerce"
+                )
+                converted = converted.where(~year_first, year_first_parsed)
+        return converted
+    except ValueError:
+        # Mixed UTC offsets ('Z' alongside '+05:30') make pandas raise even with
+        # errors="coerce". Parse individually and drop tzinfo so each timestamp keeps
+        # its local calendar date rather than shifting across midnight when normalized to UTC.
+        def _parse_single(value: Any) -> Any:
+            if not isinstance(value, str) or not value.strip():
+                return pd.NaT
+            try:
+                ts = pd.to_datetime(value.strip(), dayfirst=dayfirst and not _is_year_first_date(value))
+                return ts.tz_localize(None) if ts.tzinfo is not None else ts
+            except (ValueError, TypeError):
+                return pd.NaT
+
+        return pd.Series([_parse_single(v) for v in normalized], index=series.index, dtype="datetime64[ns]")
+
+
+def _standardize_dates(df: pd.DataFrame, col: str, params: dict | None) -> pd.DataFrame:
+    """Rewrite a date column into a uniform output format while preserving nulls and unparseable tokens."""
+    params = params or {}
+    raw_format = params.get("output_format", "ISO")
+    if raw_format is None:
+        raw_format = "ISO"
+    pattern = _DATE_OUTPUT_PATTERNS.get(raw_format.strip().upper()) if isinstance(raw_format, str) else None
+    if pattern is None:
+        raise ValueError(
+            f"Standardize Dates: Unknown output_format '{raw_format}'. Valid: 'ISO', 'DD-MM-YYYY', 'MM-DD-YYYY'"
+        )
+
+    series = df[col]
+    if pd.api.types.is_datetime64_any_dtype(series.dtype):
+        df[col] = series.dt.strftime(pattern)
+        return df
+
+    if (
+        pd.api.types.is_bool_dtype(series)
+        or pd.api.types.is_integer_dtype(series)
+        or pd.api.types.is_timedelta64_dtype(series)
+    ):
+        raise ValueError(f"Standardize Dates: Column '{col}' is not a date or text column (dtype '{series.dtype}').")
+
+    non_null = series.dropna()
+    if non_null.empty:
+        return df
+
+    if pd.api.types.is_float_dtype(series) or not all(isinstance(v, str) for v in non_null):
+        raise ValueError(f"Standardize Dates: Column '{col}' is not a date or text column (found non-string values).")
+
+    parsed = _parse_datetime_column(series, col)
+    formatted = parsed.dt.strftime(pattern)
+    base = series.astype(object) if isinstance(series.dtype, pd.CategoricalDtype) else series
+    df[col] = formatted.where(parsed.notna(), base)
+    return df
+
+
+def _drop_duplicates(df: pd.DataFrame, col: str, params: dict | None) -> pd.DataFrame:
+    """Deduplicate rows on the target column or across all columns."""
+    params = params or {}
+    scope = params.get("scope", "column")
+    if scope is None:
+        scope = "column"
+    if not isinstance(scope, str) or scope not in {"column", "all"}:
+        raise ValueError(f"Drop Duplicates: Unknown scope '{scope}'. Valid: 'column', 'all'")
+
+    keep = params.get("keep", "first")
+    if keep is None:
+        keep = "first"
+    if keep is False:
+        resolved_keep: str | bool = False
+    elif isinstance(keep, str) and keep in {"first", "last"}:
+        resolved_keep = keep
+    else:
+        raise ValueError(f"Drop Duplicates: Unknown keep '{keep}'. Valid: 'first', 'last', False")
+
+    subset = [col] if scope == "column" else None
+    df = df.drop_duplicates(subset=subset, keep=resolved_keep).reset_index(drop=True)
+    if df.empty:
+        raise ValueError("Drop Duplicates: Removing duplicate rows removed all rows from the dataset.")
+    return df
+
+
 # Transformations that permanently remove or rename the target column would
 # corrupt any model already configured for this dataset — block them upfront.
 _TARGET_DESTRUCTIVE = frozenset({"Drop Column", "One Hot Encoding"})
@@ -973,6 +1165,9 @@ _TRANSFORMATION_REGISTRY: dict[str, Callable[..., pd.DataFrame]] = {
     "Clip Outliers": _clip_outliers,
     "Drop Missing Rows": _drop_missing_rows,
     "Fill Missing Values": _fill_missing,
+    "Standardize Text Case": _standardize_text_case,
+    "Standardize Dates": _standardize_dates,
+    "Drop Duplicates": _drop_duplicates,
 }
 
 

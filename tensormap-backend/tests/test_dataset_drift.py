@@ -400,3 +400,33 @@ def test_drift_endpoint_unifies_numeric_and_text_category_labels(client: TestCli
     counts = [(row["category"], row["baseline_count"], row["target_count"]) for row in feature["distribution"]]
     assert sorted(counts) == [("1", 6, 4), ("2", 6, 4), ("a", 0, 4)]
     assert feature["unseen_categories"] == ["a"]
+
+
+def test_drift_random_split_rejects_out_of_range_seed(tmp_path):
+    """Seeds outside the range accepted by the sampler return a client error."""
+    csv_text = pd.DataFrame({"feat_a": range(20)}).to_csv(index=False)
+
+    for bad_seed in (-1, 2**32):
+        body, status = _run_drift(tmp_path, csv_text, split_strategy="random", seed=bad_seed)
+        assert status == 400
+        assert body["success"] is False
+        assert "seed" in body["message"]
+
+
+def test_drift_random_split_accepts_boundary_seeds(tmp_path):
+    """The smallest and largest valid seeds still profile successfully."""
+    csv_text = pd.DataFrame({"feat_a": range(20)}).to_csv(index=False)
+
+    for good_seed in (0, 2**32 - 1):
+        body, status = _run_drift(tmp_path, csv_text, split_strategy="random", seed=good_seed)
+        assert status == 200
+        assert body["success"] is True
+
+
+def test_drift_endpoint_rejects_out_of_range_seed(client: TestClient):
+    """The route validates the seed range before reaching the service."""
+    response = client.get(
+        f"/api/v1/data/process/drift/{uuid.uuid4()}",
+        params={"split_strategy": "random", "seed": -1},
+    )
+    assert response.status_code == 422

@@ -4,6 +4,7 @@ import json
 import math
 import os
 import re
+import shutil
 import uuid as uuid_pkg
 from collections import defaultdict, deque
 from datetime import UTC
@@ -942,6 +943,108 @@ def delete_model_service(db: Session, model_id: int) -> tuple:
 
     logger.info("Model '%s' (id=%s) deleted successfully", model_name, model_id)
     return _resp(200, True, f"Model '{model_name}' deleted successfully")
+
+
+def clone_model_service(
+    db: Session,
+    model_id: int,
+    model_name: str,
+    project_id: uuid_pkg.UUID | None = None,
+    include_training_config: bool = True,
+) -> tuple:
+    """Clone an existing model architecture (and optionally training config) under a new name.
+
+    Copies ``ModelBasic`` metadata, deep-copied ``graph_json`` / ``graph_ir``, and all
+    ``ModelConfigs`` rows. Training jobs and metrics are intentionally not copied so the
+    clone starts fresh. When cloning into a different project, dataset binding fields
+    (``file_id``, ``target_field``, ``training_split``) are cleared to avoid cross-project
+    dataset references. After the DB commit succeeds, the serialized Keras JSON file is
+    copied on a best-effort basis using path containment checks.
+    """
+    from app.models.project import Project
+
+    source = db.get(ModelBasic, model_id)
+    if not source:
+        return _resp(404, False, "Model not found")
+
+    try:
+        new_name = _sanitize_model_name(model_name)
+    except ValueError as e:
+        return _resp(400, False, str(e))
+
+    existing = db.exec(select(ModelBasic).where(ModelBasic.model_name == new_name)).first()
+    if existing:
+        return _resp(409, False, f"Model name '{new_name}' is already in use")
+
+    target_project_id = project_id if project_id is not None else source.project_id
+    if project_id is not None and not db.get(Project, project_id):
+        return _resp(404, False, "Target project not found")
+
+    same_project = target_project_id == source.project_id
+    cloned = ModelBasic(
+        model_name=new_name,
+        project_id=target_project_id,
+        model_type=source.model_type,
+        graph_json=copy.deepcopy(source.graph_json),
+        graph_ir=copy.deepcopy(source.graph_ir),
+    )
+
+    if include_training_config:
+        cloned.optimizer = source.optimizer
+        cloned.metric = source.metric
+        cloned.epochs = source.epochs
+        cloned.batch_size = source.batch_size
+        cloned.loss = source.loss
+        cloned.class_weight_mode = source.class_weight_mode
+        if same_project:
+            cloned.file_id = source.file_id
+            cloned.target_field = source.target_field
+            cloned.training_split = source.training_split
+
+    source_configs = db.exec(select(ModelConfigs).where(ModelConfigs.model_id == source.id)).all()
+
+    try:
+        db.add(cloned)
+        db.flush()
+        for cfg in source_configs:
+            db.add(ModelConfigs(parameter=cfg.parameter, value=cfg.value, model_id=cloned.id))
+        db.commit()
+        db.refresh(cloned)
+    except IntegrityError:
+        db.rollback()
+        return _resp(409, False, f"Model name '{new_name}' is already in use")
+    except SQLAlchemyError:
+        db.rollback()
+        logger.exception("Failed to clone model id=%s to '%s'", model_id, new_name)
+        return _resp(500, False, "Failed to clone model")
+
+    copied_file = False
+    try:
+        src_path = _validate_model_path(source.model_name)
+        dst_path = _validate_model_path(new_name)
+        if os.path.isfile(src_path) and not os.path.islink(src_path):
+            shutil.copyfile(src_path, dst_path)
+            copied_file = True
+    except (OSError, ValueError) as e:
+        logger.warning("Failed to copy model JSON file while cloning id=%s to '%s': %s", model_id, new_name, e)
+
+    logger.info("Cloned model '%s' (id=%s) to '%s' (id=%s)", source.model_name, source.id, new_name, cloned.id)
+    return _resp(
+        201,
+        True,
+        f"Model '{source.model_name}' cloned to '{new_name}'",
+        {
+            "id": cloned.id,
+            "model_name": cloned.model_name,
+            "source_model_id": source.id,
+            "source_model_name": source.model_name,
+            "project_id": str(cloned.project_id) if cloned.project_id else None,
+            "model_type": cloned.model_type,
+            "include_training_config": include_training_config,
+            "copied_configs_count": len(source_configs),
+            "copied_model_file": copied_file,
+        },
+    )
 
 
 def _validate_model_path(model_name: str) -> str:

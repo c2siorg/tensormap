@@ -7,9 +7,16 @@ from sqlmodel import Session
 
 from app.database import get_db
 from app.layers.registry import serialize_registry
-from app.schemas.deep_learning import ModelNameRequest, ModelSaveRequest, ModelValidateRequest, TrainingConfigRequest
+from app.schemas.deep_learning import (
+    ModelCloneRequest,
+    ModelNameRequest,
+    ModelSaveRequest,
+    ModelValidateRequest,
+    TrainingConfigRequest,
+)
 from app.services.deep_learning import (
     check_model_name_service,
+    clone_model_service,
     delete_model_service,
     get_available_model_list,
     get_code_service,
@@ -104,6 +111,24 @@ async def delete_model(
     """Delete a saved model and its associated configuration records."""
     logger.info("Deleting model id=%s", model_id)
     body, status_code = delete_model_service(db, model_id=model_id)
+    return JSONResponse(status_code=status_code, content=body)
+
+
+@router.post("/model/{model_id}/clone", status_code=201)
+def clone_model(
+    model_id: int,
+    request: ModelCloneRequest,
+    db: Session = Depends(get_db),
+):
+    """Clone an existing model architecture (and optionally training config) under a new name."""
+    logger.info("Cloning model id=%s to model_name=%s", model_id, request.model_name)
+    body, status_code = clone_model_service(
+        db,
+        model_id=model_id,
+        model_name=request.model_name,
+        project_id=request.project_id,
+        include_training_config=request.include_training_config,
+    )
     return JSONResponse(status_code=status_code, content=body)
 
 

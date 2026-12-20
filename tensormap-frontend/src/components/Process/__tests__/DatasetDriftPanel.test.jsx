@@ -1,4 +1,4 @@
-import { render, screen, waitFor, fireEvent } from "@testing-library/react";
+import { act, render, screen, waitFor, fireEvent } from "@testing-library/react";
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import DatasetDriftPanel from "../DatasetDriftPanel";
 import { getDatasetDrift } from "../../../services/FileServices";
@@ -14,6 +14,16 @@ vi.mock("recharts", async () => {
     ResponsiveContainer: ({ children }) => <div data-testid="responsive-container">{children}</div>,
   };
 });
+
+function deferred() {
+  let resolve;
+  let reject;
+  const promise = new Promise((resolvePromise, rejectPromise) => {
+    resolve = resolvePromise;
+    reject = rejectPromise;
+  });
+  return { promise, resolve, reject };
+}
 
 describe("DatasetDriftPanel Component", () => {
   const mockReport = {
@@ -178,5 +188,54 @@ describe("DatasetDriftPanel Component", () => {
     // Should NOT call getDatasetDrift when no baseline file is selected in compare mode
     expect(getDatasetDrift).not.toHaveBeenCalled();
     expect(screen.getByText("Select a Baseline Dataset")).toBeInTheDocument();
+  });
+
+  it("keeps the latest dataset report when an older request finishes later", async () => {
+    const first = deferred();
+    const second = deferred();
+    getDatasetDrift.mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise);
+
+    const { rerender } = render(<DatasetDriftPanel fileId="file-a" files={[]} />);
+    rerender(<DatasetDriftPanel fileId="file-b" files={[]} />);
+
+    await act(async () => {
+      second.resolve({ ...mockReport, dataset_drift_detected: false });
+      await second.promise;
+    });
+    expect(screen.getByText("Distributions are Stable")).toBeInTheDocument();
+
+    await act(async () => {
+      first.resolve(mockReport);
+      await first.promise;
+    });
+    expect(screen.getByText("Distributions are Stable")).toBeInTheDocument();
+    expect(screen.queryByText("Dataset Drift Detected")).not.toBeInTheDocument();
+    expect(getDatasetDrift.mock.calls.map(([id]) => id)).toEqual(["file-a", "file-b"]);
+  });
+
+  it("ignores an older request error while the new dataset is loading", async () => {
+    const first = deferred();
+    const second = deferred();
+    getDatasetDrift.mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise);
+
+    const { rerender } = render(<DatasetDriftPanel fileId="file-a" files={[]} />);
+    rerender(<DatasetDriftPanel fileId="file-b" files={[]} />);
+
+    await act(async () => {
+      first.reject(new Error("Old request failed"));
+      try {
+        await first.promise;
+      } catch {
+        // The component handles this rejection.
+      }
+    });
+    expect(screen.getByText("Analyzing...")).toBeInTheDocument();
+    expect(screen.queryByText("Old request failed")).not.toBeInTheDocument();
+
+    await act(async () => {
+      second.resolve(mockReport);
+      await second.promise;
+    });
+    expect(screen.getByText("Dataset Drift Detected")).toBeInTheDocument();
   });
 });

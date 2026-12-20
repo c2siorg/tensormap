@@ -60,6 +60,7 @@ export default function Analysis() {
   const searchParamsRef = useRef(searchParams);
   searchParamsRef.current = searchParams;
   const initialModelsLoadedRef = useRef(false);
+  const jobsRequestRef = useRef(0);
 
   const loadModels = useCallback(async () => {
     if (!initialModelsLoadedRef.current) {
@@ -92,15 +93,18 @@ export default function Analysis() {
   }, [projectId]);
 
   const loadJobs = useCallback(async (modelName) => {
+    const requestId = ++jobsRequestRef.current;
     if (!modelName) {
       setJobs([]);
       setSelectedJobId("");
+      setLoadingJobs(false);
       return;
     }
     setLoadingJobs(true);
     setError(null);
     try {
       const resp = await getTrainingJobs(modelName);
+      if (requestId !== jobsRequestRef.current) return;
       const jobList = resp.data?.data || [];
       setJobs(jobList);
 
@@ -112,6 +116,7 @@ export default function Analysis() {
         setSelectedJobId(completedJob?.job_id || jobList[0]?.job_id || "");
       }
     } catch (err) {
+      if (requestId !== jobsRequestRef.current) return;
       logger.error("Failed to load training runs:", err);
       setError(
         err.response?.data?.detail ||
@@ -121,7 +126,7 @@ export default function Analysis() {
       setJobs([]);
       setSelectedJobId("");
     } finally {
-      setLoadingJobs(false);
+      if (requestId === jobsRequestRef.current) setLoadingJobs(false);
     }
   }, []);
 
@@ -133,9 +138,14 @@ export default function Analysis() {
     if (selectedModel) {
       loadJobs(selectedModel);
     } else {
+      jobsRequestRef.current += 1;
       setJobs([]);
       setSelectedJobId("");
+      setLoadingJobs(false);
     }
+    return () => {
+      jobsRequestRef.current += 1;
+    };
   }, [selectedModel, loadJobs]);
 
   const selectedJob = useMemo(

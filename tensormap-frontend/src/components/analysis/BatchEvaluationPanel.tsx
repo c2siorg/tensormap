@@ -320,6 +320,27 @@ export default function BatchEvaluationPanel({
                 </div>
               </div>
             ) : null}
+
+            {evaluationResult.preprocessing && (
+              <div
+                data-testid="preprocessing-summary"
+                className="mt-3 text-xs text-gray-600 bg-gray-50 border border-gray-200 rounded-md p-2"
+              >
+                {evaluationResult.preprocessing.applied ? (
+                  <p>
+                    Training preprocessing applied:{" "}
+                    {evaluationResult.preprocessing.steps.join(", ")}
+                  </p>
+                ) : (
+                  <p>Training preprocessing not applied. {evaluationResult.preprocessing.reason}</p>
+                )}
+                {evaluationResult.preprocessing.warnings.map((warning) => (
+                  <p key={warning} className="text-amber-700">
+                    {warning}
+                  </p>
+                ))}
+              </div>
+            )}
           </div>
 
           {/* Top Prediction Errors Inspector */}

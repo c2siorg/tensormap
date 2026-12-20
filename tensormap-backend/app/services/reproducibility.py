@@ -161,6 +161,7 @@ def resolve_dataset_snapshot(session: Session, file_id: uuid_pkg.UUID | str | No
         "fingerprint": fingerprint,
         "file_size_bytes": file_size_bytes,
         "row_count": file.row_count,
+        "preprocessing_history": file.preprocessing_history,
     }
 
 

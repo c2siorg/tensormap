@@ -35,9 +35,11 @@ from app.models.training_job import TrainingJob, TrainingStatus
 from app.schemas.evaluation import (
     BatchEvaluationResponse,
     BatchPredictionResponse,
+    PreprocessingReplaySummary,
     TopErrorSample,
 )
 from app.services.model_export import EXPORTS_BASE
+from app.services.preprocessing_pipeline import PreprocessingReplayError, flatten_history, replay_history
 from app.shared.enums import ProblemType
 from app.shared.logging_config import get_logger
 
@@ -212,6 +214,49 @@ class EvaluationService:
 
         return feature_names, class_names
 
+    def _apply_training_preprocessing(
+        self,
+        job: TrainingJob,
+        training_data_file: DataFile,
+        data_file: DataFile,
+        df: pd.DataFrame,
+        requested: bool | None,
+    ) -> tuple[pd.DataFrame, PreprocessingReplaySummary]:
+        """Apply the training dataset's recorded preprocessing to the rows being scored.
+
+        The model was trained on the CSV after preprocessing rewrote it, so raw rows
+        must go through the same steps with the values fitted on the training data.
+        Uses the history captured when the job started training when there is one.
+        """
+        dataset_snapshot = (job.reproducibility or {}).get("dataset") or {}
+        if "preprocessing_history" in dataset_snapshot:
+            history = dataset_snapshot["preprocessing_history"]
+        else:
+            history = training_data_file.preprocessing_history
+
+        reason = None
+        if requested is False:
+            reason = "Not requested."
+        elif data_file.id == training_data_file.id:
+            reason = "This is the training dataset, which is already preprocessed."
+        elif history is None:
+            reason = "The training dataset was preprocessed before preprocessing steps were recorded."
+        elif not flatten_history(history):
+            reason = "No preprocessing was recorded on the training dataset."
+        elif requested is None and flatten_history(data_file.preprocessing_history):
+            reason = (
+                "This dataset has preprocessing of its own. "
+                "Set apply_training_preprocessing to true to apply the training steps as well."
+            )
+        if reason is not None:
+            return df, PreprocessingReplaySummary(applied=False, reason=reason)
+
+        try:
+            replayed, steps, warnings = replay_history(df, history)
+        except (PreprocessingReplayError, KeyError, TypeError, ValueError) as err:
+            raise AppException(400, f"Could not apply the training preprocessing to this dataset: {err}") from err
+        return replayed, PreprocessingReplaySummary(applied=True, steps=steps, warnings=warnings)
+
     def _load_dataset_file(self, file_id: UUID, session: Session) -> tuple[DataFile, pd.DataFrame]:
         """Loads and returns dataset file record and DataFrame."""
         data_file = session.get(DataFile, file_id)
@@ -239,11 +284,12 @@ class EvaluationService:
         target_field: str | None,
         batch_size: int,
         session: Session,
+        apply_training_preprocessing: bool | None = None,
     ) -> BatchEvaluationResponse:
         """Evaluates a trained model against an uploaded holdout dataset."""
         if batch_size < 1:
             raise AppException(400, "batch_size must be at least 1.")
-        _, model, training_data_file = self._get_job_and_model(job_id, session, file_id=file_id)
+        job, model, training_data_file = self._get_job_and_model(job_id, session, file_id=file_id)
         problem_type = self._resolve_problem_type_str(model.model_type)
 
         if problem_type == "image_classification":
@@ -254,7 +300,10 @@ class EvaluationService:
             training_data_file, model.target_field
         )
 
-        _, test_df = self._load_dataset_file(file_id, session)
+        eval_file, test_df = self._load_dataset_file(file_id, session)
+        test_df, preprocessing = self._apply_training_preprocessing(
+            job, training_data_file, eval_file, test_df, apply_training_preprocessing
+        )
 
         if not effective_target or effective_target not in test_df.columns:
             raise AppException(
@@ -475,6 +524,7 @@ class EvaluationService:
             evaluated_at=datetime.now(UTC).isoformat(),
             metrics=metrics,
             top_errors=top_errors,
+            preprocessing=preprocessing,
         )
 
     def run_batch_prediction(
@@ -483,9 +533,10 @@ class EvaluationService:
         file_id: UUID,
         batch_size: int,
         session: Session,
+        apply_training_preprocessing: bool | None = None,
     ) -> tuple[pd.DataFrame, BatchPredictionResponse]:
         """Runs batch inference across dataset rows and returns scored DataFrame and response."""
-        _, model, training_data_file = self._get_job_and_model(job_id, session, file_id=file_id)
+        job, model, training_data_file = self._get_job_and_model(job_id, session, file_id=file_id)
         problem_type = self._resolve_problem_type_str(model.model_type)
 
         if problem_type == "image_classification":
@@ -495,7 +546,10 @@ class EvaluationService:
             training_data_file, model.target_field
         )
 
-        _, df = self._load_dataset_file(file_id, session)
+        data_file, raw_df = self._load_dataset_file(file_id, session)
+        df, preprocessing = self._apply_training_preprocessing(
+            job, training_data_file, data_file, raw_df, apply_training_preprocessing
+        )
 
         missing_features = [col for col in feature_names if col not in df.columns]
         if missing_features:
@@ -520,7 +574,8 @@ class EvaluationService:
                 400, "Prediction dataset contains no valid numeric rows for the required feature columns."
             )
 
-        scored_df = clean_df.copy()
+        # Return the rows as they appear in the uploaded file, not the preprocessed values.
+        scored_df = raw_df.loc[clean_df.index].copy()
 
         keras_model = self._load_model(job_id)
         raw_preds = keras_model.predict(X_mat, batch_size=batch_size, verbose=0)
@@ -557,6 +612,7 @@ class EvaluationService:
             total_rows=len(scored_df),
             columns=list(scored_df.columns),
             preview_rows=preview_records,
+            preprocessing=preprocessing,
         )
 
         return scored_df, response
@@ -567,9 +623,12 @@ class EvaluationService:
         file_id: UUID,
         batch_size: int,
         session: Session,
+        apply_training_preprocessing: bool | None = None,
     ) -> str:
         """Runs batch prediction and exports the full scored DataFrame as a CSV string."""
-        scored_df, _ = self.run_batch_prediction(job_id, file_id, batch_size, session)
+        scored_df, _ = self.run_batch_prediction(
+            job_id, file_id, batch_size, session, apply_training_preprocessing=apply_training_preprocessing
+        )
 
         def _sanitize_val(val: Any) -> Any:
             if isinstance(val, str) and val and val[0] in ("=", "+", "-", "@", "\t", "\r"):

@@ -200,6 +200,7 @@ def add_file_service(db: Session, file_wrapper: Any, project_id: uuid_pkg.UUID |
         project_id=project_id,
         columns=columns_list,
         row_count=row_count,
+        preprocessing_history=[] if file_type_db == "csv" else None,
     )
     try:
         db.add(record)

@@ -14,6 +14,22 @@ class BatchEvaluationRequest(BaseModel):
         None, description="Target column name in the dataset (defaults to model's configured target)"
     )
     batch_size: int = Field(256, ge=1, le=2048, description="Batch size for model inference")
+    apply_training_preprocessing: bool | None = Field(
+        None,
+        description=(
+            "Apply the preprocessing recorded on the training dataset before predicting. "
+            "Defaults to applying it unless this dataset was preprocessed itself."
+        ),
+    )
+
+
+class PreprocessingReplaySummary(BaseModel):
+    """Whether the training dataset's preprocessing was applied to the scored rows."""
+
+    applied: bool
+    reason: str | None = Field(None, description="Why the preprocessing was not applied")
+    steps: list[str] = Field(default_factory=list, description="Steps applied, in order")
+    warnings: list[str] = Field(default_factory=list)
 
 
 class TopErrorSample(BaseModel):
@@ -37,6 +53,7 @@ class BatchEvaluationResponse(BaseModel):
     evaluated_at: str
     metrics: dict[str, Any]
     top_errors: list[TopErrorSample]
+    preprocessing: PreprocessingReplaySummary | None = None
 
 
 class BatchPredictionRequest(BaseModel):
@@ -44,6 +61,13 @@ class BatchPredictionRequest(BaseModel):
 
     file_id: UUID = Field(..., description="UUID of the dataset file to predict")
     batch_size: int = Field(256, ge=1, le=2048, description="Batch size for model inference")
+    apply_training_preprocessing: bool | None = Field(
+        None,
+        description=(
+            "Apply the preprocessing recorded on the training dataset before predicting. "
+            "Defaults to applying it unless this dataset was preprocessed itself."
+        ),
+    )
 
 
 class BatchPredictionResponse(BaseModel):
@@ -55,3 +79,4 @@ class BatchPredictionResponse(BaseModel):
     total_rows: int
     columns: list[str]
     preview_rows: list[dict[str, Any]]
+    preprocessing: PreprocessingReplaySummary | None = None

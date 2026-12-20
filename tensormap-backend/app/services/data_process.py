@@ -14,6 +14,7 @@ from sqlmodel import Session, select
 
 from app.config import get_settings
 from app.models import DataFile, DataProcess, ModelBasic
+from app.services.preprocessing_pipeline import capture_step, new_history_entry
 from app.shared.csv_columns import read_csv_columns
 from app.shared.logging_config import get_logger
 
@@ -1033,7 +1034,9 @@ def preprocess_data(db: Session, file_id: uuid_pkg.UUID, transformations: list) 
                     f"(referenced by {sources_str}). Reassign or remove the target field first.",
                 )
 
-        # Apply transformations sequentially in-memory
+        # Apply transformations sequentially in-memory, recording the values each
+        # step fits so evaluation can apply the same preprocessing to new data.
+        recorded_steps = []
         for t in transformations:
             if t.feature not in df.columns:
                 return _resp(
@@ -1042,7 +1045,8 @@ def preprocess_data(db: Session, file_id: uuid_pkg.UUID, transformations: list) 
                     f"Column '{t.feature}' not found (may have been removed by a prior transformation)",
                 )
             handler = _TRANSFORMATION_REGISTRY[t.transformation]
-            df = handler(df, t.feature, t.params)
+            df, step = capture_step(df, t.transformation, t.feature, t.params, handler)
+            recorded_steps.append(step)
 
         # Backup the original before overwriting so the user can recover.
         # Only one .bak is retained — repeated preprocessing silently replaces it.
@@ -1075,6 +1079,10 @@ def preprocess_data(db: Session, file_id: uuid_pkg.UUID, transformations: list) 
             file.columns = refreshed_columns
 
         file.row_count = len(df)
+        # None means the dataset was preprocessed before steps were recorded, so
+        # the history is incomplete and must stay unknown.
+        if file.preprocessing_history is not None:
+            file.preprocessing_history = [*file.preprocessing_history, new_history_entry(recorded_steps)]
         db.add(file)
         db.commit()
         return _resp(200, True, "Dataset preprocessed successfully")
@@ -1125,6 +1133,10 @@ def revert_data_process_service(db: Session, file_id: uuid_pkg.UUID) -> tuple:
 
     with contextlib.suppress(Exception):
         file.row_count = sum(chunk.shape[0] for chunk in pd.read_csv(file_path, chunksize=10_000))
+
+    # The backup holds the dataset as it was before the latest preprocess request.
+    if file.preprocessing_history:
+        file.preprocessing_history = file.preprocessing_history[:-1]
 
     db.add(file)
 

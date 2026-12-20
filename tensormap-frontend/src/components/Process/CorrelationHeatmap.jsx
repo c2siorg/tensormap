@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback } from "react";
+import { useState, useEffect, useCallback, useRef } from "react";
 import PropTypes from "prop-types";
 import { getCorrelationMatrix } from "../../services/FileServices";
 import logger from "../../shared/logger";
@@ -46,28 +46,38 @@ const CorrelationHeatmap = ({ fileId }) => {
   const [error, setError] = useState(null);
   const [tooltip, setTooltip] = useState(null); // { x, y, row, col, value }
   const [visible, setVisible] = useState(false);
+  const requestIdRef = useRef(0);
 
   const fetchMatrix = useCallback(async () => {
+    const requestId = ++requestIdRef.current;
     setLoading(true);
     setError(null);
     setData(null);
     try {
       const result = await getCorrelationMatrix(fileId);
+      if (requestId !== requestIdRef.current) return;
       setData(result);
       setVisible(true);
     } catch (e) {
+      if (requestId !== requestIdRef.current) return;
       logger.error("Error fetching correlation matrix:", e);
       setError("Failed to load correlation matrix.");
     } finally {
-      setLoading(false);
+      if (requestId === requestIdRef.current) setLoading(false);
     }
   }, [fileId]);
 
   // Reset when file changes
   useEffect(() => {
+    requestIdRef.current += 1;
     setVisible(false);
     setData(null);
     setError(null);
+    setLoading(false);
+    setTooltip(null);
+    return () => {
+      requestIdRef.current += 1;
+    };
   }, [fileId]);
 
   const CELL = 40; // px — cell size

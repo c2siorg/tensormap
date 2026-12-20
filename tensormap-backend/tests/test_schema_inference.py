@@ -1,5 +1,7 @@
 """Unit and API integration tests for CSV semantic column type inference engine."""
 
+import json
+import math
 import uuid
 from pathlib import Path
 
@@ -209,3 +211,30 @@ def test_infer_dataset_schema_rejects_non_csv_and_invalid_sample_size(db_session
     body_size, status_size = infer_dataset_schema_service(db_session, file_id=zip_file.id, sample_size=0)
     assert status_size == 400
     assert "sample_size" in body_size["message"]
+
+
+def test_infer_dataframe_schema_non_finite_samples_are_json_safe():
+    """inf/-inf sample values must not break JSON serialisation of the response."""
+    df = pd.DataFrame(
+        {
+            "score": [math.inf, 1.0, 2.0],
+            "ratio": [-math.inf, 0.5, 1.5],
+            "name": ["a", "b", "c"],
+        }
+    )
+    resp = infer_dataframe_schema(df)
+    col_map = {c.name: c.sample_values for c in resp.columns}
+    assert col_map["score"] == [None, 1.0, 2.0]
+    assert col_map["ratio"] == [None, 0.5, 1.5]
+    assert col_map["name"] == ["a", "b", "c"]
+    # Starlette's JSONResponse rejects non-finite floats (allow_nan=False).
+    json.dumps(resp.model_dump(mode="json"), allow_nan=False)
+
+
+def test_infer_dataframe_schema_all_non_finite_column():
+    """A column of only inf values still returns a schema with null samples."""
+    df = pd.DataFrame({"score": [math.inf, math.inf, -math.inf]})
+    resp = infer_dataframe_schema(df)
+    assert resp.columns[0].sample_values == [None, None, None]
+    assert resp.columns[0].unique_count == 2
+    assert resp.columns[0].null_count == 0

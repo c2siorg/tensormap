@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback } from "react";
+import { useState, useEffect, useCallback, useRef } from "react";
 import PropTypes from "prop-types";
 import { Card, CardHeader, CardTitle, CardContent } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
@@ -35,6 +35,7 @@ const DatasetDriftPanel = ({ fileId, files = [] }) => {
   const [splitStrategy, setSplitStrategy] = useState("sequential");
   const [selectedFeatureName, setSelectedFeatureName] = useState(null);
   const [isOpen, setIsOpen] = useState(true);
+  const requestIdRef = useRef(0);
 
   // Other CSV files available for comparison
   const otherCsvFiles = files.filter(
@@ -42,7 +43,13 @@ const DatasetDriftPanel = ({ fileId, files = [] }) => {
   );
 
   const fetchDrift = useCallback(async () => {
-    if (!fileId) return;
+    const requestId = ++requestIdRef.current;
+    if (!fileId) {
+      setReport(null);
+      setError(null);
+      setLoading(false);
+      return;
+    }
     if (mode === "compare" && !baselineFileId) {
       setReport(null);
       setError(null);
@@ -51,6 +58,7 @@ const DatasetDriftPanel = ({ fileId, files = [] }) => {
     }
     setLoading(true);
     setError(null);
+    setReport(null);
 
     const options = {
       training_split: trainingSplit,
@@ -65,6 +73,7 @@ const DatasetDriftPanel = ({ fileId, files = [] }) => {
 
     try {
       const data = await getDatasetDrift(fileId, options);
+      if (requestId !== requestIdRef.current) return;
       setReport(data);
       if (data && data.features && data.features.length > 0) {
         setSelectedFeatureName((prev) => {
@@ -76,17 +85,21 @@ const DatasetDriftPanel = ({ fileId, files = [] }) => {
         });
       }
     } catch (err) {
+      if (requestId !== requestIdRef.current) return;
       logger.error("Failed to load dataset drift:", err);
       const detail = err.response?.data?.message || err.message || "Failed to load drift profile";
       setError(detail);
       setReport(null);
     } finally {
-      setLoading(false);
+      if (requestId === requestIdRef.current) setLoading(false);
     }
   }, [fileId, mode, baselineFileId, trainingSplit, splitStrategy]);
 
   useEffect(() => {
     fetchDrift();
+    return () => {
+      requestIdRef.current += 1;
+    };
   }, [fetchDrift]);
 
   const selectedFeature = report?.features?.find((f) => f.feature_name === selectedFeatureName);

@@ -40,7 +40,11 @@ def _validate_model_path(model_name: str) -> str:
     """Resolve model JSON path and guard against directory traversal."""
     path = os.path.realpath(os.path.join(MODEL_GENERATION_LOCATION, model_name + MODEL_GENERATION_TYPE))
     base_dir = os.path.realpath(MODEL_GENERATION_LOCATION)
-    if not path.startswith(base_dir + os.sep) and path != base_dir:
+    try:
+        contained = os.path.commonpath([base_dir, path]) == base_dir and path != base_dir
+    except ValueError:
+        contained = False
+    if not contained:
         raise ValueError("Invalid model path: escapes model directory")
     return path
 
@@ -167,6 +171,9 @@ def profile_keras_model(model: Any, batch_size: int = 32) -> ModelComplexityProf
 
 def profile_model_service(db: Session, model_id: int, batch_size: int = 32) -> tuple[dict[str, Any], int]:
     """Retrieves a saved model, instantiates its architecture, and calculates complexity profile."""
+    if batch_size < 1:
+        return {"success": False, "message": "batch_size must be at least 1.", "data": None}, 400
+
     model_record = db.exec(select(ModelBasic).where(ModelBasic.id == model_id)).first()
     if not model_record:
         return {"success": False, "message": "Model not found", "data": None}, 404
@@ -178,11 +185,8 @@ def profile_model_service(db: Session, model_id: int, batch_size: int = 32) -> t
         logger.warning("Invalid model path for '%s': %s", model_name, e)
         return {"success": False, "message": "Invalid model path", "data": None}, 400
 
-    if not os.path.exists(model_path):
+    if not os.path.isfile(model_path) or os.path.islink(model_path):
         return {"success": False, "message": f"Model architecture file not found: '{model_name}'", "data": None}, 404
-
-    if batch_size < 1:
-        return {"success": False, "message": "batch_size must be at least 1.", "data": None}, 400
 
     try:
         with open(model_path, encoding="utf-8") as f:

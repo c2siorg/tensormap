@@ -48,6 +48,7 @@ export default function ComparisonDashboard({ modelName }: ComparisonDashboardPr
 
   // Fetch available jobs and reset stale selection when model changes
   useEffect(() => {
+    let active = true;
     setSelectedJobIds([]);
     setComparisonData([]);
     setAvailableJobs([]);
@@ -56,23 +57,29 @@ export default function ComparisonDashboard({ modelName }: ComparisonDashboardPr
     const fetchJobs = async () => {
       try {
         const response = await getTrainingJobs(modelName);
-        setAvailableJobs(response.data.data || []);
+        if (active) setAvailableJobs(response.data.data || []);
       } catch (err: any) {
-        setError(
-          err.response?.data?.detail ||
-            err.response?.data?.message ||
-            "Failed to fetch training jobs",
-        );
+        if (active) {
+          setError(
+            err.response?.data?.detail ||
+              err.response?.data?.message ||
+              "Failed to fetch training jobs",
+          );
+        }
       }
     };
 
     if (modelName) {
       fetchJobs();
     }
+    return () => {
+      active = false;
+    };
   }, [modelName]);
 
   // Fetch comparison data when selection changes
   useEffect(() => {
+    let active = true;
     const fetchComparison = async () => {
       if (selectedJobIds.length === 0) {
         setComparisonData([]);
@@ -81,25 +88,31 @@ export default function ComparisonDashboard({ modelName }: ComparisonDashboardPr
 
       setLoading(true);
       setError(null);
+      setComparisonData([]);
 
       try {
         const response = await compareJobs(
           selectedJobIds,
           activeMetric === "loss" ? "val_loss" : "val_accuracy",
         );
-        setComparisonData(response.data.data.jobs || []);
+        if (active) setComparisonData(response.data.data.jobs || []);
       } catch (err: any) {
-        setError(
-          err.response?.data?.detail ||
-            err.response?.data?.message ||
-            "Failed to fetch comparison data",
-        );
+        if (active) {
+          setError(
+            err.response?.data?.detail ||
+              err.response?.data?.message ||
+              "Failed to fetch comparison data",
+          );
+        }
       } finally {
-        setLoading(false);
+        if (active) setLoading(false);
       }
     };
 
     fetchComparison();
+    return () => {
+      active = false;
+    };
   }, [selectedJobIds, activeMetric]);
 
   const toggleJobSelection = (jobId: string) => {

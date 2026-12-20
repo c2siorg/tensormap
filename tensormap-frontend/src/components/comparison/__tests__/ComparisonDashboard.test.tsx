@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import { render, screen, waitFor } from "@testing-library/react";
+import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import ComparisonDashboard from "../ComparisonDashboard";
 
@@ -9,6 +9,14 @@ vi.mock("@/services/comparisonService", () => ({
 }));
 
 import { getTrainingJobs, compareJobs } from "@/services/comparisonService";
+
+function deferred() {
+  let resolve: (value: any) => void = () => {};
+  const promise = new Promise<any>((resolvePromise) => {
+    resolve = resolvePromise;
+  });
+  return { promise, resolve };
+}
 
 describe("ComparisonDashboard", () => {
   beforeEach(() => {
@@ -177,5 +185,66 @@ describe("ComparisonDashboard", () => {
     }
 
     expect(screen.getByText("Maximum 5 jobs can be compared at once")).toBeInTheDocument();
+  });
+
+  it("ignores an older comparison when the selected runs change", async () => {
+    const user = userEvent.setup();
+    const first = deferred();
+    const second = deferred();
+    vi.mocked(getTrainingJobs).mockResolvedValue({
+      data: {
+        success: true,
+        data: [
+          { job_id: "job-aaaa", status: "completed", started_at: null },
+          { job_id: "job-bbbb", status: "completed", started_at: null },
+        ],
+      },
+    } as any);
+    vi.mocked(compareJobs)
+      .mockReturnValueOnce(first.promise)
+      .mockReturnValueOnce(second.promise);
+
+    render(<ComparisonDashboard modelName="model_a" />);
+    const checkboxes = await screen.findAllByRole("checkbox");
+    await user.click(checkboxes[0]);
+    await user.click(checkboxes[1]);
+    expect(compareJobs).toHaveBeenCalledTimes(2);
+
+    await act(async () => {
+      second.resolve({
+        data: {
+          data: {
+            jobs: [
+              {
+                job_id: "job-bbbb",
+                hyperparams: { optimizer: "sgd" },
+                metrics: [{ epoch: 1, val_loss: 0.2 }],
+              },
+            ],
+          },
+        },
+      });
+      await second.promise;
+    });
+    expect(screen.getByText("sgd")).toBeInTheDocument();
+
+    await act(async () => {
+      first.resolve({
+        data: {
+          data: {
+            jobs: [
+              {
+                job_id: "job-aaaa",
+                hyperparams: { optimizer: "adam" },
+                metrics: [{ epoch: 1, val_loss: 0.4 }],
+              },
+            ],
+          },
+        },
+      });
+      await first.promise;
+    });
+    expect(screen.getByText("sgd")).toBeInTheDocument();
+    expect(screen.queryByText("adam")).not.toBeInTheDocument();
   });
 });

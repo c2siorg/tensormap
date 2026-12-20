@@ -203,3 +203,47 @@ def test_profile_model_service_invalid_batch_and_corrupted_json_400(db_session: 
     finally:
         if os.path.exists(model_path):
             os.remove(model_path)
+
+
+def test_profiler_validate_model_path_blocks_traversal_and_root(monkeypatch, tmp_path):
+    """Tests that model_profiler._validate_model_path rejects traversal and the base directory itself."""
+    import pytest
+
+    from app.services import model_profiler
+
+    monkeypatch.setattr(model_profiler, "MODEL_GENERATION_LOCATION", str(tmp_path))
+    monkeypatch.setattr(model_profiler, "MODEL_GENERATION_TYPE", "")
+
+    with pytest.raises(ValueError, match="escapes model directory"):
+        model_profiler._validate_model_path(".")
+
+    with pytest.raises(ValueError, match="escapes model directory"):
+        model_profiler._validate_model_path("../outside")
+
+
+def test_profile_model_service_validates_batch_size_before_db_lookup(db_session: Session):
+    """Invalid batch_size returns 400 even when the model does not exist."""
+    body, status_code = profile_model_service(db_session, model_id=99999, batch_size=0)
+    assert status_code == 400
+    assert body["success"] is False
+    assert "batch_size" in body["message"]
+
+
+def test_profile_model_service_rejects_symlink_file(db_session: Session, monkeypatch, tmp_path):
+    """Symlinked model architecture paths are treated as not found (404)."""
+    from app.services import model_profiler
+
+    model_name = "symlink_profile_model"
+    monkeypatch.setattr(model_profiler, "MODEL_GENERATION_LOCATION", str(tmp_path))
+    monkeypatch.setattr(model_profiler, "MODEL_GENERATION_TYPE", ".json")
+    monkeypatch.setattr(model_profiler.os.path, "isfile", lambda _p: True)
+    monkeypatch.setattr(model_profiler.os.path, "islink", lambda _p: True)
+
+    model_record = ModelBasic(model_name=model_name, model_type=1, epochs=5, batch_size=32)
+    db_session.add(model_record)
+    db_session.commit()
+    db_session.refresh(model_record)
+
+    body, status_code = profile_model_service(db_session, model_id=model_record.id, batch_size=32)
+    assert status_code == 404
+    assert body["success"] is False

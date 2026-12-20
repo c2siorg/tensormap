@@ -31,6 +31,13 @@ export interface RegressionMetrics {
   max_error: number;
 }
 
+export interface PreprocessingReplaySummary {
+  applied: boolean;
+  reason?: string | null;
+  steps: string[];
+  warnings: string[];
+}
+
 export interface BatchEvaluationResponse {
   job_id: string;
   file_id: string;
@@ -39,6 +46,7 @@ export interface BatchEvaluationResponse {
   evaluated_at: string;
   metrics: ClassificationMetrics | RegressionMetrics | Record<string, any>;
   top_errors: TopErrorSample[];
+  preprocessing?: PreprocessingReplaySummary | null;
 }
 
 export interface BatchPredictionResponse {
@@ -48,6 +56,7 @@ export interface BatchPredictionResponse {
   total_rows: number;
   columns: string[];
   preview_rows: Record<string, any>[];
+  preprocessing?: PreprocessingReplaySummary | null;
 }
 
 export interface FileItem {

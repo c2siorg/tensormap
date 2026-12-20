@@ -22,6 +22,10 @@ class DataFile(SQLModel, table=True):
     disk_name: str = Field(max_length=150, nullable=False)
     columns: list[str] | None = Field(default=None, sa_column=Column(JSON, nullable=True))
     row_count: int | None = Field(default=None, nullable=True)
+    # Preprocess requests applied to this CSV, oldest first, each with the values
+    # its steps fitted. [] means none; None means unknown (preprocessed before
+    # steps were recorded).
+    preprocessing_history: list[dict] | None = Field(default=None, sa_column=Column(JSON, nullable=True))
     project_id: uuid_pkg.UUID | None = Field(
         sa_column=Column(PgUUID(as_uuid=True), ForeignKey("project.id", ondelete="CASCADE"), index=True, nullable=True)
     )

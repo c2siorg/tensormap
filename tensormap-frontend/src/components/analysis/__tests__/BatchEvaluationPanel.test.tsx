@@ -152,6 +152,65 @@ describe("BatchEvaluationPanel", () => {
     expect(screen.getByText("274.88")).toBeInTheDocument();
   });
 
+  it("shows which training preprocessing was applied before scoring", async () => {
+    vi.spyOn(EvaluationService, "evaluateHoldoutDataset").mockResolvedValue({
+      job_id: mockJobId,
+      file_id: "file-1",
+      problem_type: "regression" as const,
+      total_samples: 3,
+      evaluated_at: new Date().toISOString(),
+      metrics: { rmse: 0.1, mae: 0.1, r2: 0.9, mse: 0.01, max_error: 0.2 },
+      top_errors: [],
+      preprocessing: {
+        applied: true,
+        steps: ["Min-Max Normalization (size)", "One Hot Encoding (city)"],
+        warnings: [
+          "One Hot Encoding (city): 2 row(s) with unseen categories were encoded as all zeros.",
+        ],
+      },
+    });
+
+    render(<BatchEvaluationPanel jobId={mockJobId} problemType="regression" />);
+    await waitFor(() => {
+      expect(screen.getByText("test_holdout.csv")).toBeInTheDocument();
+    });
+    fireEvent.click(screen.getByRole("button", { name: /evaluate dataset/i }));
+
+    const summary = await screen.findByTestId("preprocessing-summary");
+    expect(summary).toHaveTextContent(
+      "Training preprocessing applied: Min-Max Normalization (size), One Hot Encoding (city)",
+    );
+    expect(summary).toHaveTextContent("2 row(s) with unseen categories");
+  });
+
+  it("explains why training preprocessing was not applied", async () => {
+    vi.spyOn(EvaluationService, "evaluateHoldoutDataset").mockResolvedValue({
+      job_id: mockJobId,
+      file_id: "file-1",
+      problem_type: "regression" as const,
+      total_samples: 3,
+      evaluated_at: new Date().toISOString(),
+      metrics: { rmse: 0.1, mae: 0.1, r2: 0.9, mse: 0.01, max_error: 0.2 },
+      top_errors: [],
+      preprocessing: {
+        applied: false,
+        reason: "No preprocessing was recorded on the training dataset.",
+        steps: [],
+        warnings: [],
+      },
+    });
+
+    render(<BatchEvaluationPanel jobId={mockJobId} problemType="regression" />);
+    await waitFor(() => {
+      expect(screen.getByText("test_holdout.csv")).toBeInTheDocument();
+    });
+    fireEvent.click(screen.getByRole("button", { name: /evaluate dataset/i }));
+
+    expect(await screen.findByTestId("preprocessing-summary")).toHaveTextContent(
+      "Training preprocessing not applied. No preprocessing was recorded on the training dataset.",
+    );
+  });
+
   it("displays error alert when evaluation API call fails", async () => {
     vi.spyOn(EvaluationService, "evaluateHoldoutDataset").mockRejectedValue({
       response: {

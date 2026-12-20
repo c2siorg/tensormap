@@ -1,5 +1,6 @@
 """Service for inferring semantic column types and pre-processing recommendations on CSV datasets."""
 
+import math
 import uuid as uuid_pkg
 import warnings
 from collections import Counter
@@ -87,7 +88,9 @@ def infer_dataframe_schema(df: pd.DataFrame, total_rows: int | None = None) -> S
         s = df[col]
         sem_type, action = infer_series_semantic_type(s)
         counts[sem_type.value] += 1
-        samples = [v for v in s.dropna().iloc[:3].tolist()]
+        # Non-finite floats are not JSON compliant and would 500 the
+        # response; report them as null, like other stats endpoints.
+        samples = [None if isinstance(v, float) and not math.isfinite(v) else v for v in s.dropna().iloc[:3].tolist()]
 
         columns.append(
             ColumnInferenceDetail(

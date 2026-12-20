@@ -188,7 +188,7 @@ def analyze_dataset_quality(
         ]
         inf_mask = np.logical_or.reduce(inf_arrays)
     else:
-        inf_mask = False
+        inf_mask = np.zeros(len(frame), dtype=bool)
     usable_mask = (~frame.isna().any(axis=1)) & (~inf_mask) if columns else None
     usable_rows = int(usable_mask.sum()) if usable_mask is not None else 0
     if rows and usable_rows == 0:

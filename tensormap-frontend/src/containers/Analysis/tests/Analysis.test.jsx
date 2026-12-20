@@ -1,4 +1,4 @@
-import { render, screen, waitFor } from "@testing-library/react";
+import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
@@ -47,6 +47,14 @@ function renderAnalysis(initialUrl = "/workspace/proj-1/analysis") {
       </Routes>
     </MemoryRouter>,
   );
+}
+
+function deferred() {
+  let resolve;
+  const promise = new Promise((resolvePromise) => {
+    resolve = resolvePromise;
+  });
+  return { promise, resolve };
 }
 
 describe("Analysis & Compare Container Page", () => {
@@ -222,5 +230,41 @@ describe("Analysis & Compare Container Page", () => {
     expect(screen.queryByText(/Loading models\.\.\./i)).not.toBeInTheDocument();
     expect(getTrainingHistory).toHaveBeenCalledTimes(1);
     expect(getTrainingJobs).toHaveBeenCalledWith("mnist_cnn");
+  });
+
+  it("ignores runs returned for a previously selected model", async () => {
+    const user = userEvent.setup();
+    const first = deferred();
+    const second = deferred();
+    vi.mocked(getTrainingHistory).mockResolvedValue([
+      { id: 1, model_name: "model_a" },
+      { id: 2, model_name: "model_b" },
+    ]);
+    vi.mocked(getTrainingJobs).mockImplementation((modelName) =>
+      modelName === "model_a" ? first.promise : second.promise,
+    );
+
+    renderAnalysis();
+    await waitFor(() => expect(getTrainingJobs).toHaveBeenCalledWith("model_a"));
+    await user.click(screen.getByRole("combobox", { name: /Select model for analysis/i }));
+    await user.click(await screen.findByRole("option", { name: "model_b" }));
+    await waitFor(() => expect(getTrainingJobs).toHaveBeenCalledWith("model_b"));
+
+    await act(async () => {
+      second.resolve({
+        data: { data: [{ job_id: "job-bbbb", status: "completed", started_at: null }] },
+      });
+      await second.promise;
+    });
+    expect(screen.getByTestId("analysis-dashboard")).toHaveTextContent("job-bbbb");
+
+    await act(async () => {
+      first.resolve({
+        data: { data: [{ job_id: "job-aaaa", status: "completed", started_at: null }] },
+      });
+      await first.promise;
+    });
+    expect(screen.getByTestId("analysis-dashboard")).toHaveTextContent("job-bbbb");
+    expect(screen.queryByText(/job-aaaa/i)).not.toBeInTheDocument();
   });
 });

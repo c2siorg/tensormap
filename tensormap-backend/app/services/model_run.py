@@ -601,6 +601,8 @@ def _run(model_name: str, db: Session, job_id: str | None = None, resume: bool =
     epochs = hyperparams.get("epochs") or model_configs.epochs
     optimizer_name = hyperparams.get("optimizer") or model_configs.optimizer
     lr = hyperparams.get("lr")
+    if lr is None:
+        lr = model_configs.learning_rate
     training_split = model_configs.training_split
 
     # Issue #4: validate training params early for clear error messages

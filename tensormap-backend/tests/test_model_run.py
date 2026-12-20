@@ -29,6 +29,7 @@ def _make_model_config(problem_type: int = ProblemType.CLASSIFICATION) -> MagicM
     cfg.metric = "accuracy"
     cfg.epochs = 1
     cfg.batch_size = 32  # Must be a real int so _validate_training_params accepts it.
+    cfg.learning_rate = None  # No saved learning rate: the optimizer default applies.
     cfg.loss = "sparse_categorical_crossentropy"
     return cfg
 
@@ -332,6 +333,53 @@ class TestRunHyperparameterOverrides:
         fit_kwargs = mock_model.fit.call_args.kwargs
         assert fit_kwargs["epochs"] == 12
         assert fit_kwargs["batch_size"] == 64
+
+    @staticmethod
+    def _compiled_optimizer(cfg, hyperparams):
+        job = TrainingJob(id="job-lr", model_id=1, hyperparams=hyperparams)
+        db = MagicMock()
+        db.exec.return_value.first.return_value = cfg
+        db.get.return_value = job
+
+        mock_model = MagicMock()
+        mock_model.stop_training = False
+        with (
+            patch("app.services.model_run._build_training_callbacks", return_value=[]),
+            patch("app.services.model_run._helper_generate_file_location", return_value="/fake/data.csv"),
+            patch("app.services.model_run.pd.read_csv", return_value=MagicMock()),
+            patch(
+                "app.services.model_run._prepare_training_data",
+                return_value=(MagicMock(), MagicMock(), MagicMock(), MagicMock()),
+            ),
+            patch("builtins.open", MagicMock()),
+            patch("app.services.model_run.tf.keras.models.model_from_json", return_value=mock_model),
+            patch("app.services.model_run._emits_logits", return_value=False),
+        ):
+            _run("my_model", db, job_id="job-lr")
+        return mock_model.compile.call_args.kwargs["optimizer"]
+
+    def test_run_uses_saved_learning_rate_when_job_has_none(self):
+        cfg = _make_model_config(ProblemType.CLASSIFICATION)
+        cfg.learning_rate = 0.03
+
+        optimizer = self._compiled_optimizer(cfg, {"epochs": 1})
+
+        assert abs(float(optimizer.learning_rate.numpy()) - 0.03) < 1e-6
+
+    def test_job_learning_rate_overrides_saved_learning_rate(self):
+        cfg = _make_model_config(ProblemType.CLASSIFICATION)
+        cfg.learning_rate = 0.03
+
+        optimizer = self._compiled_optimizer(cfg, {"epochs": 1, "lr": 0.004})
+
+        assert abs(float(optimizer.learning_rate.numpy()) - 0.004) < 1e-6
+
+    def test_run_keeps_optimizer_default_without_any_learning_rate(self):
+        cfg = _make_model_config(ProblemType.CLASSIFICATION)
+
+        optimizer = self._compiled_optimizer(cfg, {"epochs": 1})
+
+        assert optimizer == "adam"
 
 
 class TestTabularValidationData:

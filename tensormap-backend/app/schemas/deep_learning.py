@@ -109,6 +109,9 @@ class TrainingConfigRequest(BaseModel):
     metric: Metric
     epochs: int = Field(gt=0)
     batch_size: int = Field(default=32, gt=0)
+    # Omit to keep the saved learning rate; send null to go back to the
+    # optimizer's default.
+    learning_rate: float | None = Field(default=None, gt=0, allow_inf_nan=False)
     # Optional so clients that predate the field keep working; the service
     # falls back to the problem-type default when it is omitted.
     loss: LossFunction | None = None

@@ -101,7 +101,7 @@ async def start_training(request: TrainingStartRequest, db: Session = Depends(ge
 
     hyperparams = {
         "optimizer": request.optimizer or model.optimizer,
-        "lr": request.lr,
+        "lr": request.lr if request.lr is not None else model.learning_rate,
         "epochs": request.epochs or model.epochs,
         "batch_size": request.batch_size or model.batch_size,
     }

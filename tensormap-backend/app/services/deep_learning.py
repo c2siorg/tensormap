@@ -447,6 +447,21 @@ def _parse_positive_int(val: Any, field_name: str) -> tuple[int | None, str | No
     return num, None
 
 
+def _parse_learning_rate(val: Any) -> tuple[float | None, str | None]:
+    """Parse an optional learning rate; ``None`` means the optimizer default."""
+    if val is None:
+        return None, None
+    if isinstance(val, bool):
+        return None, "learning_rate must be a positive number"
+    try:
+        lr = float(val)
+    except (TypeError, ValueError):
+        return None, f"learning_rate must be a number, got {val!r}"
+    if not math.isfinite(lr) or lr <= 0:
+        return None, f"learning_rate must be a finite number greater than 0, got {val!r}"
+    return lr, None
+
+
 def update_training_config_service(
     db: Session, model_name: str, config: dict, project_id: uuid_pkg.UUID | None = None
 ) -> tuple:
@@ -549,6 +564,11 @@ def update_training_config_service(
         if err:
             return _resp(400, False, err)
 
+    update_lr = "learning_rate" in config
+    lr, err = _parse_learning_rate(config.get("learning_rate"))
+    if err:
+        return _resp(400, False, err)
+
     model.file_id = file_id
     model.model_type = problem_type_id
     model.target_field = target_field
@@ -557,6 +577,8 @@ def update_training_config_service(
     model.metric = config["metric"]
     model.epochs = ep
     model.batch_size = bs
+    if update_lr:
+        model.learning_rate = lr
     model.loss = loss_enum.value
     model.class_weight_mode = config.get(CLASS_WEIGHT_MODE)
 
@@ -897,6 +919,7 @@ def get_training_history_service(
             "class_weight_mode": m.class_weight_mode,
             "training_split": m.training_split,
             "batch_size": m.batch_size,
+            "learning_rate": m.learning_rate,
         }
         for m in models
     ]

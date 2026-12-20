@@ -388,6 +388,32 @@ def test_start_training_with_hyperparameter_overrides_stored_in_job(client, db_s
     }
 
 
+def test_start_training_records_saved_learning_rate_in_job(client, db_session):
+    model = _seed_model(db_session, "saved_lr_model")
+    model.learning_rate = 0.02
+    db_session.add(model)
+    db_session.commit()
+
+    resp = client.post(f"{BASE}/run", json={"model_name": "saved_lr_model"})
+
+    assert resp.status_code == 202
+    job = db_session.get(TrainingJob, resp.json()["data"]["job_id"])
+    assert job.hyperparams["lr"] == 0.02
+
+
+def test_start_training_request_learning_rate_overrides_saved_value(client, db_session):
+    model = _seed_model(db_session, "override_lr_model")
+    model.learning_rate = 0.02
+    db_session.add(model)
+    db_session.commit()
+
+    resp = client.post(f"{BASE}/run", json={"model_name": "override_lr_model", "lr": 0.005})
+
+    assert resp.status_code == 202
+    job = db_session.get(TrainingJob, resp.json()["data"]["job_id"])
+    assert job.hyperparams["lr"] == 0.005
+
+
 def test_parse_max_concurrent_jobs_handles_invalid_and_non_positive():
     from app.services.training_service import _parse_max_concurrent_jobs
 

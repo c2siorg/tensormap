@@ -64,8 +64,12 @@ def save_model(request: ModelSaveRequest, db: Session = Depends(get_db)):
 def update_training_config(request: TrainingConfigRequest, db: Session = Depends(get_db)):
     """Set training configuration on a previously saved model."""
     logger.debug("Updating training config for model_name=%s", request.model_name)
+    config = request.model_dump()
+    # Clients that do not send learning_rate keep the value already saved on the model.
+    if "learning_rate" not in request.model_fields_set:
+        config.pop("learning_rate")
     body, status_code = update_training_config_service(
-        db, model_name=request.model_name, config=request.model_dump(), project_id=request.project_id
+        db, model_name=request.model_name, config=config, project_id=request.project_id
     )
     return JSONResponse(status_code=status_code, content=body)
 

@@ -67,7 +67,7 @@
 
 Use `accuracy` for classification (including images) and `mse` for regression. Before creating a job, `POST /api/v1/model/run` returns 400 if the saved metric is incompatible or a single flat input expects a different number of features from the CSV after excluding the target column.
 
-The run request accepts a learning rate override (`lr`) and the optional flags `early_stopping` and `reduce_lr_on_plateau`. The training screen offers loss and the selected metric as monitors, plus their validation counterparts when a validation split is available.
+The run request accepts a learning rate override (`lr`) and the optional flags `early_stopping` and `reduce_lr_on_plateau`. Without `lr`, a run uses the learning rate saved with `PATCH /api/v1/model/training-config` (`learning_rate`), and then the optimizer's default. The job's `hyperparams.lr` records the value used. A training-config request that omits `learning_rate` keeps the saved value, and `null` clears it. The training screen offers loss and the selected metric as monitors, plus their validation counterparts when a validation split is available.
 
 ### Hyperparameter Tuning
 | Method | Endpoint | Description |
@@ -75,7 +75,7 @@ The run request accepts a learning rate override (`lr`) and the optional flags `
 | POST | /api/v1/model/tuning/{model_name} | Start hyperparameter tuning session (returns 202 Accepted) |
 | GET | /api/v1/model/tuning/{session_id} | Get tuning session details, trial progress, and best metrics |
 | DELETE | /api/v1/model/tuning/{session_id} | Cancel tuning session (204 No Content) |
-| POST | /api/v1/model/tuning/{session_id}/apply-best | Apply best hyperparameters to model configuration |
+| POST | /api/v1/model/tuning/{session_id}/apply-best | Save the best trial's optimizer, learning rate, epochs and batch size to the model configuration |
 
 ### Model Analysis & Interpretability
 | Method | Endpoint | Description |

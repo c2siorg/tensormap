@@ -664,7 +664,7 @@ class TestApplyBest:
             db_session,
             model.id,
             TrainingStatus.COMPLETED,
-            hyperparams={"optimizer": "sgd", "epochs": 100, "batch_size": 64},
+            hyperparams={"optimizer": "sgd", "lr": 0.0042, "epochs": 100, "batch_size": 64},
         )
         ts = _seed_tuning_session(
             db_session,
@@ -700,6 +700,7 @@ class TestApplyBest:
         assert model.optimizer == "sgd"
         assert model.epochs == 100
         assert model.batch_size == 64
+        assert model.learning_rate == 0.0042
 
     def test_apply_best_not_completed_400(self, client, db_session):
         """apply-best on non-completed session returns 400."""

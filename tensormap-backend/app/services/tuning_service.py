@@ -662,6 +662,8 @@ class TuningService:
                 model.epochs = int(hp["epochs"])
             if "batch_size" in hp:
                 model.batch_size = int(hp["batch_size"])
+            if hp.get("lr") is not None:
+                model.learning_rate = float(hp["lr"])
 
             session.add(model)
             session.commit()

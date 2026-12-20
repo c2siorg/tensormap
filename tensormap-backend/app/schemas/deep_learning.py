@@ -114,3 +114,11 @@ class TrainingConfigRequest(BaseModel):
     loss: LossFunction | None = None
     class_weight_mode: Literal["balanced"] | None = None
     project_id: uuid_pkg.UUID | None = None
+
+
+class ModelCloneRequest(BaseModel):
+    """Request body for cloning a saved model under a new name."""
+
+    model_name: str = Field(min_length=1, max_length=100)
+    project_id: uuid_pkg.UUID | None = None
+    include_training_config: bool = True

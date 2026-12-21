@@ -105,6 +105,8 @@ async def start_training(request: TrainingStartRequest, db: Session = Depends(ge
         "epochs": request.epochs or model.epochs,
         "batch_size": request.batch_size or model.batch_size,
     }
+    if request.seed is not None:
+        hyperparams["seed"] = request.seed
     if request.early_stopping:
         hyperparams["early_stopping"] = True
         if request.early_stopping_patience is not None:

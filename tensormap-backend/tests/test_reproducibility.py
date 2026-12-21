@@ -362,3 +362,29 @@ def test_resolve_dataset_snapshot_blocks_traversal(db_session: Session, tmp_path
     assert snapshot is not None
     assert snapshot["fingerprint"] is None
     assert snapshot["file_size_bytes"] is None
+
+
+def test_training_start_request_validates_seed():
+    """TrainingStartRequest accepts non-negative integer seed and rejects negative values."""
+    from pydantic import ValidationError
+
+    from app.schemas.training import TrainingStartRequest
+
+    req = TrainingStartRequest(model_name="m1", seed=0)
+    assert req.seed == 0
+
+    req_default = TrainingStartRequest(model_name="m1")
+    assert req_default.seed is None
+
+    with pytest.raises(ValidationError):
+        TrainingStartRequest(model_name="m1", seed=-1)
+
+
+def test_resolve_random_seed_prefers_override_and_defaults_by_problem_type():
+    """_resolve_random_seed honors explicit seed=0 and falls back to 42/123 defaults."""
+    from app.services.model_run import _resolve_random_seed
+
+    assert _resolve_random_seed({"seed": 0}, ProblemType.CLASSIFICATION) == 0
+    assert _resolve_random_seed({"random_seed": 99}, ProblemType.IMAGE_CLASSIFICATION) == 99
+    assert _resolve_random_seed({}, ProblemType.CLASSIFICATION) == 42
+    assert _resolve_random_seed({}, ProblemType.IMAGE_CLASSIFICATION) == 123

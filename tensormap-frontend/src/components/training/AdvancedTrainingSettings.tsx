@@ -11,6 +11,7 @@ import {
 
 export interface AdvancedTrainingConfig {
   lr: string;
+  seed: string;
   earlyStopping: boolean;
   earlyStoppingPatience: string;
   earlyStoppingMinDelta: string;
@@ -25,6 +26,7 @@ export interface AdvancedTrainingConfig {
 
 export const defaultAdvancedTrainingConfig: AdvancedTrainingConfig = {
   lr: "",
+  seed: "",
   earlyStopping: false,
   earlyStoppingPatience: "5",
   earlyStoppingMinDelta: "0.001",
@@ -50,6 +52,14 @@ export function validateAdvancedTraining(value: AdvancedTrainingConfig): Record<
 
   if (lr !== "" && (!Number.isFinite(Number(lr)) || Number(lr) <= 0)) {
     errors.lr = "Learning rate must be greater than 0.";
+  }
+
+  const seed = value.seed.trim();
+  if (seed !== "") {
+    const parsedSeed = Number(seed);
+    if (!Number.isInteger(parsedSeed) || parsedSeed < 0) {
+      errors.seed = "Random seed must be a whole number of 0 or greater.";
+    }
   }
 
   if (value.earlyStopping) {
@@ -92,6 +102,7 @@ export function buildAdvancedTrainingPayload(
   const payload: Record<string, unknown> = {};
 
   if (value.lr.trim() !== "") payload.lr = Number(value.lr);
+  if (value.seed.trim() !== "") payload.seed = Number(value.seed);
 
   if (value.earlyStopping) {
     payload.early_stopping = true;
@@ -131,18 +142,34 @@ export default function AdvancedTrainingSettings({
         Advanced Training
       </h3>
 
-      <div className="space-y-1">
-        <Label htmlFor="training-lr">Learning rate</Label>
-        <Input
-          id="training-lr"
-          type="number"
-          min="0"
-          step="any"
-          placeholder="Use optimizer default"
-          value={value.lr}
-          onChange={(event) => onChange({ lr: event.target.value })}
-        />
-        {errors.lr && <p className="text-sm text-red-500">{errors.lr}</p>}
+      <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+        <div className="space-y-1">
+          <Label htmlFor="training-lr">Learning rate</Label>
+          <Input
+            id="training-lr"
+            type="number"
+            min="0"
+            step="any"
+            placeholder="Use optimizer default"
+            value={value.lr}
+            onChange={(event) => onChange({ lr: event.target.value })}
+          />
+          {errors.lr && <p className="text-sm text-red-500">{errors.lr}</p>}
+        </div>
+
+        <div className="space-y-1">
+          <Label htmlFor="training-seed">Random seed</Label>
+          <Input
+            id="training-seed"
+            type="number"
+            min="0"
+            step="1"
+            placeholder="Default (42 / 123)"
+            value={value.seed}
+            onChange={(event) => onChange({ seed: event.target.value })}
+          />
+          {errors.seed && <p className="text-sm text-red-500">{errors.seed}</p>}
+        </div>
       </div>
 
       <div className="space-y-2">

@@ -45,6 +45,7 @@ import {
   getTrainingHistory,
   updateTrainingConfig,
   deleteModel,
+  deleteTrainingJob,
 } from "../../services/ModelServices";
 import { getAllFiles } from "../../services/FileServices";
 import { getTrainingJobs } from "../../services/comparisonService";
@@ -740,6 +741,29 @@ export default function Training() {
     }
   }, []);
 
+  const handleDeleteRun = useCallback(
+    async (run) => {
+      setRunsBusyJobId(run.job_id);
+      setRunsError(null);
+      try {
+        await deleteTrainingJob(run.job_id);
+        if (activeJobId === run.job_id) {
+          setActiveJobId(null);
+          setActiveTotalEpochs(0);
+        }
+        if (completedJobInfo?.jobId === run.job_id) {
+          setCompletedJobInfo(null);
+        }
+        setRunsVersion((value) => value + 1);
+      } catch (error) {
+        setRunsError(error.response?.data?.message ?? error.message ?? "Could not delete run.");
+      } finally {
+        setRunsBusyJobId(null);
+      }
+    },
+    [activeJobId, completedJobInfo],
+  );
+
   const handleDeleteClick = (model, e) => {
     e.stopPropagation();
     setDeleteConfirm({ open: true, model });
@@ -1281,6 +1305,7 @@ export default function Training() {
           modelName={selectedModel}
           onResume={handleResumeRun}
           onCancel={handleCancelRun}
+          onDelete={handleDeleteRun}
         />
       )}
 

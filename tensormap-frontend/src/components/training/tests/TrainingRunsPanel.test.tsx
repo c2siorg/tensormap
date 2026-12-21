@@ -71,4 +71,34 @@ describe("TrainingRunsPanel", () => {
 
     expect(screen.getByText("No runs for this model yet.")).toBeInTheDocument();
   });
+
+  it("deletes a finished run after confirmation and hides Delete on active runs", async () => {
+    const onDelete = vi.fn();
+    renderPanel(
+      [
+        run({
+          job_id: "job-done-1234",
+          status: "completed",
+          resumable: false,
+          checkpoint_epoch: null,
+        }),
+        run({
+          job_id: "job-live-5678",
+          status: "running",
+          resumable: false,
+          checkpoint_epoch: null,
+        }),
+      ],
+      { onDelete },
+    );
+
+    const deleteButtons = screen.getAllByRole("button", { name: "Delete" });
+    expect(deleteButtons).toHaveLength(1);
+
+    await userEvent.click(deleteButtons[0]);
+    expect(screen.getByText("Delete Training Run?")).toBeInTheDocument();
+
+    await userEvent.click(screen.getByRole("button", { name: "Delete Run" }));
+    expect(onDelete).toHaveBeenCalledWith(expect.objectContaining({ job_id: "job-done-1234" }));
+  });
 });

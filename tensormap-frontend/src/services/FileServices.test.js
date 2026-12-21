@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import axios from "../shared/Axios";
 import * as urls from "../constants/Urls";
-import { downloadCsvFile } from "./FileServices";
+import { downloadCsvFile, getBackupStatus, revertDataset } from "./FileServices";
 
 vi.mock("../shared/Axios");
 
@@ -21,5 +21,39 @@ describe("downloadCsvFile", () => {
       responseType: "blob",
     });
     expect(result).toEqual({ blob, filename: "iris data.csv" });
+  });
+});
+
+describe("getBackupStatus and revertDataset", () => {
+  beforeEach(() => vi.clearAllMocks());
+
+  it("fetches backup status for a dataset", async () => {
+    axios.get.mockResolvedValue({
+      data: {
+        success: true,
+        data: { has_backup: true, backup_size_bytes: 1024 },
+      },
+    });
+
+    const status = await getBackupStatus("file-123");
+
+    expect(axios.get).toHaveBeenCalledWith(`${urls.BACKEND_BACKUP_STATUS}file-123`);
+    expect(status).toEqual({ has_backup: true, backup_size_bytes: 1024 });
+  });
+
+  it("posts to revert endpoint and returns API response", async () => {
+    axios.post.mockResolvedValue({
+      data: {
+        success: true,
+        message: "Dataset reverted to pre-processed state successfully",
+        data: { file_id: "file-123", columns: ["a", "b"] },
+      },
+    });
+
+    const res = await revertDataset("file-123");
+
+    expect(axios.post).toHaveBeenCalledWith(`${urls.BACKEND_REVERT_DATA}file-123`);
+    expect(res.success).toBe(true);
+    expect(res.data.columns).toEqual(["a", "b"]);
   });
 });

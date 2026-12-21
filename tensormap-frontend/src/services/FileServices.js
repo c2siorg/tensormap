@@ -332,3 +332,40 @@ export const updateImageProperties = async (fileId, properties) => {
       throw err;
     });
 };
+
+/**
+ * Checks whether a preprocessing backup exists for a CSV dataset.
+ *
+ * @param {string} fileId - ID of the CSV dataset.
+ * @returns {Promise<{ has_backup: boolean, backup_size_bytes: number | null }>}
+ */
+export const getBackupStatus = async (fileId) => {
+  return axios
+    .get(`${urls.BACKEND_BACKUP_STATUS}${fileId}`)
+    .then((resp) => {
+      if (resp.data?.success === true && resp.data.data) {
+        return resp.data.data;
+      }
+      return { has_backup: false, backup_size_bytes: null };
+    })
+    .catch((err) => {
+      logger.error("Error fetching backup status:", err);
+      throw err;
+    });
+};
+
+/**
+ * Reverts a CSV dataset to its pre-processed backup state.
+ *
+ * @param {string} fileId - ID of the CSV dataset.
+ * @returns {Promise<object>} API response with success status, message, and restored columns.
+ */
+export const revertDataset = async (fileId) => {
+  return axios
+    .post(`${urls.BACKEND_REVERT_DATA}${fileId}`)
+    .then((resp) => resp.data)
+    .catch((err) => {
+      logger.error("Error reverting dataset:", err);
+      throw err.response?.data || err;
+    });
+};

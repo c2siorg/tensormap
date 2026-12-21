@@ -462,7 +462,7 @@ def model_run(
         _training_loop_ctx.reset(token)
 
 
-def _prepare_training_data(features, target_field, training_split):
+def _prepare_training_data(features, target_field, training_split, seed: int = 42):
     """Prepare training data with transparent logging of dropped rows (Issue #5).
 
     Instead of silently dropping rows with missing values, this function logs
@@ -497,7 +497,7 @@ def _prepare_training_data(features, target_field, training_split):
         raise ValueError(f"Target field '{target_field}' not found in dataset after cleaning")
 
     # Shuffle to prevent issues with ordered datasets
-    features = features.sample(frac=1, random_state=42).reset_index(drop=True)
+    features = features.sample(frac=1, random_state=seed).reset_index(drop=True)
 
     X = features.drop(target_field, axis=1)
     y = features[target_field]
@@ -573,6 +573,15 @@ def _should_skip_evaluation(callbacks: list[tf.keras.callbacks.Callback], model:
     return bool(getattr(model, "stop_training", False))
 
 
+def _resolve_random_seed(hyperparams: dict | None, problem_type_id: int | None) -> int:
+    """Resolve the random seed from job hyperparameters or model-type defaults."""
+    hp = hyperparams or {}
+    raw_seed = hp.get("seed") if hp.get("seed") is not None else hp.get("random_seed")
+    if raw_seed is not None:
+        return int(raw_seed)
+    return 123 if problem_type_id == ProblemType.IMAGE_CLASSIFICATION else 42
+
+
 def _run(model_name: str, db: Session, job_id: str | None = None, resume: bool = False) -> None:
     model_configs = db.exec(select(ModelBasic).where(ModelBasic.model_name == model_name)).first()
     if model_configs is None:
@@ -609,6 +618,9 @@ def _run(model_name: str, db: Session, job_id: str | None = None, resume: bool =
         epochs=epochs,
         training_split=training_split,
     )
+
+    seed = _resolve_random_seed(hyperparams, model_configs.model_type)
+    tf.keras.utils.set_random_seed(seed)
 
     checkpoint_path = None
     initial_epoch = 0
@@ -649,7 +661,7 @@ def _run(model_name: str, db: Session, job_id: str | None = None, resume: bool =
             directory,
             validation_split=validation_split,
             subset="training",
-            seed=123,
+            seed=seed,
             image_size=image_size,
             batch_size=effective_batch_size,
             color_mode=color_mode,
@@ -659,7 +671,7 @@ def _run(model_name: str, db: Session, job_id: str | None = None, resume: bool =
             directory,
             validation_split=validation_split,
             subset="validation",
-            seed=123,
+            seed=seed,
             image_size=image_size,
             batch_size=effective_batch_size,
             color_mode=color_mode,
@@ -671,7 +683,7 @@ def _run(model_name: str, db: Session, job_id: str | None = None, resume: bool =
 
         # Issue #5: use _prepare_training_data for transparent missing-value handling
         x_training, y_training, x_testing, y_testing = _prepare_training_data(
-            features, model_configs.target_field, training_split
+            features, model_configs.target_field, training_split, seed=seed
         )
 
         effective_batch_size = batch_size if batch_size is not None else 32

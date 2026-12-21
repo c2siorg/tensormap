@@ -52,6 +52,27 @@ describe("AdvancedTrainingSettings", () => {
     expect(errors.reduceLrFactor).toBeDefined();
   });
 
+  it("validates and includes non-negative integer random seed in payload", () => {
+    expect(
+      buildAdvancedTrainingPayload({
+        ...defaultAdvancedTrainingConfig,
+        seed: "0",
+      }),
+    ).toEqual({ seed: 0 });
+
+    const invalid = validateAdvancedTraining({
+      ...defaultAdvancedTrainingConfig,
+      seed: "-1",
+    });
+    expect(invalid.seed).toBeDefined();
+
+    const nonInt = validateAdvancedTraining({
+      ...defaultAdvancedTrainingConfig,
+      seed: "1.5",
+    });
+    expect(nonInt.seed).toBeDefined();
+  });
+
   it("reveals the early-stopping fields when enabled", async () => {
     const user = userEvent.setup();
     const onChange = vi.fn();

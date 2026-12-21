@@ -73,6 +73,13 @@ class TestMinMaxNormalization:
         result_df = _run_df(df, "Min-Max Normalization", "score")
         assert (result_df["score"] == 0.0).all()
 
+    def test_constant_column_keeps_missing_values_missing(self):
+        df = pd.DataFrame({"score": [5.0, None, 5.0]})
+        result_df = _run_df(df, "Min-Max Normalization", "score")
+        assert result_df["score"].iloc[0] == 0.0
+        assert pd.isna(result_df["score"].iloc[1])
+        assert result_df["score"].iloc[2] == 0.0
+
 
 class TestZscoreStandardization:
     def test_returns_200(self):
@@ -90,6 +97,13 @@ class TestZscoreStandardization:
         df = pd.DataFrame({"val": [3.0, 3.0, 3.0]})
         result_df = _run_df(df, "Z-score Standardization", "val")
         assert (result_df["val"] == 0.0).all()
+
+    def test_constant_column_keeps_missing_values_missing(self):
+        df = pd.DataFrame({"val": [3.0, None, 3.0]})
+        result_df = _run_df(df, "Z-score Standardization", "val")
+        assert result_df["val"].iloc[0] == 0.0
+        assert pd.isna(result_df["val"].iloc[1])
+        assert result_df["val"].iloc[2] == 0.0
 
 
 class TestLogTransform:

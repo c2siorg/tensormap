@@ -1,6 +1,25 @@
 import PropTypes from "prop-types";
 import { Button } from "@/components/ui/button";
 
+function formatTransformationParams(params) {
+  if (!params) return "";
+  if (params.strategy) {
+    return params.strategy === "constant" && params.fill_value !== undefined
+      ? ` (${params.strategy}: ${params.fill_value})`
+      : ` (${params.strategy})`;
+  }
+  if (params.method === "iqr") {
+    return ` (iqr: factor=${params.factor ?? 1.5})`;
+  }
+  if (params.method === "zscore") {
+    return ` (zscore: threshold=${params.threshold ?? 3.0})`;
+  }
+  if (params.method === "percentile") {
+    return ` (percentile: ${params.lower_percentile ?? 1}–${params.upper_percentile ?? 99}%)`;
+  }
+  return "";
+}
+
 function TransformationList({ transformations, onDelete }) {
   return (
     <div className="my-4 overflow-auto">
@@ -18,12 +37,7 @@ function TransformationList({ transformations, onDelete }) {
               <td className="border px-3 py-2">{transformation.feature}</td>
               <td className="border px-3 py-2">
                 {transformation.transformation}
-                {transformation.params?.strategy
-                  ? transformation.params.strategy === "constant" &&
-                    transformation.params.fill_value !== undefined
-                    ? ` (${transformation.params.strategy}: ${transformation.params.fill_value})`
-                    : ` (${transformation.params.strategy})`
-                  : ""}
+                {formatTransformationParams(transformation.params)}
               </td>
               <td className="border px-3 py-2 text-center">
                 <Button variant="destructive" size="sm" onClick={() => onDelete(index)}>

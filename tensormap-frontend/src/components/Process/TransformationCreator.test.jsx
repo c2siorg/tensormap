@@ -144,4 +144,106 @@ describe("TransformationCreator", () => {
     );
     expect(screen.getByText("Fill Missing Values (constant: 42)")).toBeInTheDocument();
   });
+
+  it("handles Clip Outliers with default iqr method and factor", async () => {
+    const user = userEvent.setup();
+    const handleAdd = vi.fn();
+    render(<TransformationCreator features={sampleFeatures} onAdd={handleAdd} />);
+
+    const triggers = screen.getAllByRole("combobox");
+    await user.click(triggers[1]);
+    await user.click(await screen.findByRole("option", { name: "Clip Outliers" }));
+
+    const button = screen.getByRole("button", { name: /add transformation/i });
+    expect(button).not.toBeDisabled();
+    await user.click(button);
+
+    expect(handleAdd).toHaveBeenCalledWith({
+      feature: "sepal_length",
+      transformation: "Clip Outliers",
+      params: { method: "iqr", factor: 1.5 },
+    });
+  });
+
+  it("validates Clip Outliers zscore threshold and submits custom value", async () => {
+    const user = userEvent.setup();
+    const handleAdd = vi.fn();
+    render(<TransformationCreator features={sampleFeatures} onAdd={handleAdd} />);
+
+    const triggers = screen.getAllByRole("combobox");
+    await user.click(triggers[1]);
+    await user.click(await screen.findByRole("option", { name: "Clip Outliers" }));
+
+    await user.click(screen.getByLabelText("Clip Method"));
+    await user.click(await screen.findByRole("option", { name: "Z-Score" }));
+
+    const thresholdInput = screen.getByLabelText("Z-Score Threshold");
+    const button = screen.getByRole("button", { name: /add transformation/i });
+
+    await user.clear(thresholdInput);
+    await user.type(thresholdInput, "0");
+    expect(button).toBeDisabled();
+    expect(screen.getByText(/z-score threshold must be > 0/i)).toBeInTheDocument();
+
+    await user.clear(thresholdInput);
+    await user.type(thresholdInput, "2.5");
+    expect(button).not.toBeDisabled();
+
+    await user.click(button);
+    expect(handleAdd).toHaveBeenCalledWith({
+      feature: "sepal_length",
+      transformation: "Clip Outliers",
+      params: { method: "zscore", threshold: 2.5 },
+    });
+  });
+
+  it("validates Clip Outliers percentile bounds and displays params in TransformationList", async () => {
+    const user = userEvent.setup();
+    const handleAdd = vi.fn();
+    render(<TransformationCreator features={sampleFeatures} onAdd={handleAdd} />);
+
+    const triggers = screen.getAllByRole("combobox");
+    await user.click(triggers[1]);
+    await user.click(await screen.findByRole("option", { name: "Clip Outliers" }));
+
+    await user.click(screen.getByLabelText("Clip Method"));
+    await user.click(await screen.findByRole("option", { name: "Percentile" }));
+
+    const lowInput = screen.getByLabelText("Lower Percentile");
+    const highInput = screen.getByLabelText("Upper Percentile");
+    const button = screen.getByRole("button", { name: /add transformation/i });
+
+    await user.clear(lowInput);
+    await user.type(lowInput, "95");
+    await user.clear(highInput);
+    await user.type(highInput, "90");
+    expect(button).toBeDisabled();
+
+    await user.clear(lowInput);
+    await user.type(lowInput, "5");
+    await user.clear(highInput);
+    await user.type(highInput, "95");
+    expect(button).not.toBeDisabled();
+
+    await user.click(button);
+    expect(handleAdd).toHaveBeenCalledWith({
+      feature: "sepal_length",
+      transformation: "Clip Outliers",
+      params: { method: "percentile", lower_percentile: 5, upper_percentile: 95 },
+    });
+
+    render(
+      <TransformationList
+        transformations={[
+          {
+            feature: "sepal_length",
+            transformation: "Clip Outliers",
+            params: { method: "percentile", lower_percentile: 5, upper_percentile: 95 },
+          },
+        ]}
+        onDelete={vi.fn()}
+      />,
+    );
+    expect(screen.getByText("Clip Outliers (percentile: 5–95%)")).toBeInTheDocument();
+  });
 });

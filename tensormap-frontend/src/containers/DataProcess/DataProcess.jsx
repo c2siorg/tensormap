@@ -26,6 +26,7 @@ function DataProcess() {
   const [files, setFiles] = useRecoilState(projectFiles);
   const [selectedFileId, setSelectedFileId] = useState(null);
   const [isLoading, setIsLoading] = useState(true);
+  const [datasetVersion, setDatasetVersion] = useState(0);
 
   useEffect(() => {
     if (files.length === 0) {
@@ -41,6 +42,7 @@ function DataProcess() {
   }, [files, selectedFileId]);
 
   const refreshFiles = () => {
+    setDatasetVersion((v) => v + 1);
     getAllFiles(projectId)
       .then((response) => {
         setFiles(response);
@@ -136,7 +138,10 @@ function DataProcess() {
                       />
                     </CardHeader>
                     <CardContent>
-                      <DisplayDataset fileId={selectedFileId} />
+                      <DisplayDataset
+                        key={`preview-${selectedFileId}-${datasetVersion}`}
+                        fileId={selectedFileId}
+                      />
                     </CardContent>
                   </Card>
                   <Card>
@@ -150,12 +155,18 @@ function DataProcess() {
                 </div>
                 <Card>
                   <CardContent className="pt-4">
-                    <ColumnStatsPanel fileId={selectedFileId} />
+                    <ColumnStatsPanel
+                      key={`stats-${selectedFileId}-${datasetVersion}`}
+                      fileId={selectedFileId}
+                    />
                   </CardContent>
                 </Card>
                 <Card>
                   <CardContent className="pt-4">
-                    <FeatureDistributionPanel fileId={selectedFileId} />
+                    <FeatureDistributionPanel
+                      key={`dist-${selectedFileId}-${datasetVersion}`}
+                      fileId={selectedFileId}
+                    />
                   </CardContent>
                 </Card>
                 {selectedFile?.file_type === "csv" && (
@@ -173,16 +184,26 @@ function DataProcess() {
                     <CardTitle>Correlation Heatmap</CardTitle>
                   </CardHeader>
                   <CardContent>
-                    <CorrelationHeatmap fileId={selectedFileId} />
+                    <CorrelationHeatmap
+                      key={`corr-${selectedFileId}-${datasetVersion}`}
+                      fileId={selectedFileId}
+                    />
                   </CardContent>
                 </Card>
-                <DatasetDriftPanel fileId={selectedFileId} files={files} />
+                <DatasetDriftPanel
+                  key={`drift-${selectedFileId}-${datasetVersion}`}
+                  fileId={selectedFileId}
+                  files={files}
+                />
                 <Card>
                   <CardHeader>
                     <CardTitle>Multicollinearity & VIF Analysis</CardTitle>
                   </CardHeader>
                   <CardContent>
-                    <VIFMulticollinearityPanel fileId={selectedFileId} />
+                    <VIFMulticollinearityPanel
+                      key={`vif-${selectedFileId}-${datasetVersion}`}
+                      fileId={selectedFileId}
+                    />
                   </CardContent>
                 </Card>
               </div>

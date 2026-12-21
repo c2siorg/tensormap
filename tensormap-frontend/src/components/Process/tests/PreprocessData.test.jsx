@@ -3,11 +3,18 @@ import userEvent from "@testing-library/user-event";
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { RecoilRoot, useSetRecoilState } from "recoil";
 import PreprocessData from "../PreprocessData";
-import { getCovMatrix, transformData } from "../../../services/FileServices";
+import {
+  getBackupStatus,
+  getCovMatrix,
+  revertDataset,
+  transformData,
+} from "../../../services/FileServices";
 import { projectFiles } from "../../../shared/atoms";
 
 vi.mock("../../../services/FileServices", () => ({
+  getBackupStatus: vi.fn(),
   getCovMatrix: vi.fn(),
+  revertDataset: vi.fn(),
   transformData: vi.fn(),
 }));
 
@@ -66,6 +73,7 @@ function renderPreprocessData({ fileId, updateFileList = vi.fn(), initialFiles =
 describe("PreprocessData Component", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    getBackupStatus.mockResolvedValue({ has_backup: false, backup_size_bytes: null });
   });
 
   it("passes empty features and never calls getCovMatrix when fileId is null or empty", () => {
@@ -238,5 +246,64 @@ describe("PreprocessData Component", () => {
       expect(screen.getByText("Dataset transformed successfully")).toBeInTheDocument();
     });
     expect(updateFileList).toHaveBeenCalledTimes(1);
+  });
+
+  it("disables Revert to Backup when no backup exists and reverts after confirmation", async () => {
+    const user = userEvent.setup();
+    const updateFileList = vi.fn();
+    getCovMatrix.mockResolvedValue({
+      data_types: { colA: "int64", colB: "float64" },
+    });
+    getBackupStatus
+      .mockResolvedValueOnce({ has_backup: true, backup_size_bytes: 512 })
+      .mockResolvedValueOnce({ has_backup: false, backup_size_bytes: null });
+    revertDataset.mockResolvedValueOnce({
+      success: true,
+      message: "Dataset reverted to pre-processed state successfully",
+    });
+
+    renderPreprocessData({
+      fileId: "file-1",
+      updateFileList,
+      initialFiles: [FILE_1],
+    });
+
+    const revertBtn = await screen.findByRole("button", { name: /revert to backup/i });
+    await waitFor(() => {
+      expect(revertBtn).toBeEnabled();
+    });
+
+    await user.click(revertBtn);
+    expect(screen.getByText(/revert dataset to backup\?/i)).toBeInTheDocument();
+
+    const confirmBtn = screen.getByRole("button", { name: /^revert$/i });
+    await user.click(confirmBtn);
+
+    await waitFor(() => {
+      expect(revertDataset).toHaveBeenCalledWith("file-1");
+      expect(updateFileList).toHaveBeenCalledTimes(1);
+    });
+    expect(
+      await screen.findByText("Dataset reverted to pre-processed state successfully"),
+    ).toBeInTheDocument();
+  }, 15000);
+
+  it("keeps Revert to Backup disabled when backup-status reports has_backup false", async () => {
+    getCovMatrix.mockResolvedValueOnce({
+      data_types: { colA: "int64" },
+    });
+    getBackupStatus.mockResolvedValueOnce({ has_backup: false, backup_size_bytes: null });
+
+    renderPreprocessData({
+      fileId: "file-1",
+      updateFileList: vi.fn(),
+      initialFiles: [FILE_1],
+    });
+
+    const revertBtn = await screen.findByRole("button", { name: /revert to backup/i });
+    await waitFor(() => {
+      expect(getBackupStatus).toHaveBeenCalledWith("file-1");
+    });
+    expect(revertBtn).toBeDisabled();
   });
 });

@@ -823,7 +823,12 @@ def _min_max_normalize(df: pd.DataFrame, col: str, _params: dict | None) -> pd.D
     col_max = df[col].max()
     if pd.isna(col_min) or pd.isna(col_max):
         raise ValueError(f"Cannot normalize column '{col}' because it contains only missing values.")
-    df[col] = 0.0 if np.isclose(col_min, col_max) else (df[col] - col_min) / (col_max - col_min)
+    # A scalar 0.0 would also fill missing cells; keep them missing.
+    df[col] = (
+        np.where(df[col].isna(), np.nan, 0.0)
+        if np.isclose(col_min, col_max)
+        else (df[col] - col_min) / (col_max - col_min)
+    )
     return df
 
 
@@ -833,7 +838,8 @@ def _zscore_standardize(df: pd.DataFrame, col: str, _params: dict | None) -> pd.
     std = df[col].std()
     if pd.isna(mean) or pd.isna(std):
         raise ValueError(f"Cannot standardize column '{col}' because it contains only missing values.")
-    df[col] = 0.0 if np.isclose(std, 0) else (df[col] - mean) / std
+    # A scalar 0.0 would also fill missing cells; keep them missing.
+    df[col] = np.where(df[col].isna(), np.nan, 0.0) if np.isclose(std, 0) else (df[col] - mean) / std
     return df
 
 

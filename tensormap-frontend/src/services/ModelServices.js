@@ -240,3 +240,13 @@ export const resumeModelTraining = async (jobId) => {
     }
   }
 };
+
+/**
+ * Permanently deletes a finished training job and its export artifacts.
+ *
+ * @param {string} jobId
+ * @returns {Promise<void>}
+ */
+export const deleteTrainingJob = async (jobId) => {
+  await axios.delete(`${urls.BACKEND_TRAINING_JOB}/${jobId}/purge`);
+};

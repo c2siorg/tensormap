@@ -28,6 +28,7 @@ from app.services.training_resume import mark_resume_launch_failed, prepare_resu
 from app.services.training_service import (
     check_concurrency_limit,
     create_training_job,
+    delete_training_job,
     get_job_metrics_grouped,
     get_latest_metrics,
     launch_training_job,
@@ -241,6 +242,14 @@ async def cancel_training_job(job: TrainingJob = Depends(get_job_or_404), db: Se
             )
         except Exception:
             logger.warning("Failed to emit cancellation event to room for job %s", job.id)
+    return Response(status_code=204)
+
+
+@router.delete("/training-job/{job_id}/purge", status_code=204)
+def purge_training_job(job: TrainingJob = Depends(get_job_or_404), db: Session = Depends(get_db)) -> Response:
+    """Permanently delete a finished training job, its metrics, and its artifacts."""
+    delete_training_job(job.id, db)
+    logger.info("Deleted training job %s and its artifacts", job.id)
     return Response(status_code=204)
 
 

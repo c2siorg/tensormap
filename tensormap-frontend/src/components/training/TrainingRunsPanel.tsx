@@ -1,6 +1,15 @@
+import { useState } from "react";
 import { Link } from "react-router-dom";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
 
 export interface TrainingRunSummary {
   job_id: string;
@@ -22,6 +31,7 @@ interface TrainingRunsPanelProps {
   modelName: string;
   onResume: (run: TrainingRunSummary) => void;
   onCancel: (run: TrainingRunSummary) => void;
+  onDelete?: (run: TrainingRunSummary) => void;
 }
 
 function formatStartedAt(value: string | null): string {
@@ -49,8 +59,17 @@ export default function TrainingRunsPanel({
   modelName,
   onResume,
   onCancel,
+  onDelete,
 }: TrainingRunsPanelProps) {
+  const [confirmDeleteRun, setConfirmDeleteRun] = useState<TrainingRunSummary | null>(null);
   const analysisBase = `/workspace/${projectId}/analysis?model=${encodeURIComponent(modelName)}`;
+
+  const handleConfirmDelete = () => {
+    if (!confirmDeleteRun) return;
+    const target = confirmDeleteRun;
+    setConfirmDeleteRun(null);
+    onDelete?.(target);
+  };
 
   return (
     <Card>
@@ -143,6 +162,16 @@ export default function TrainingRunsPanel({
                               Analysis
                             </Link>
                           )}
+                          {onDelete && run.status !== "pending" && run.status !== "running" && (
+                            <Button
+                              size="sm"
+                              variant="outline"
+                              disabled={busy}
+                              onClick={() => setConfirmDeleteRun(run)}
+                            >
+                              {busy ? "Deleting..." : "Delete"}
+                            </Button>
+                          )}
                         </div>
                       </td>
                     </tr>
@@ -153,6 +182,31 @@ export default function TrainingRunsPanel({
           </div>
         )}
       </CardContent>
+      <Dialog
+        open={confirmDeleteRun !== null}
+        onOpenChange={(open) => {
+          if (!open) setConfirmDeleteRun(null);
+        }}
+      >
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>Delete Training Run?</DialogTitle>
+            <DialogDescription>
+              This will permanently delete run{" "}
+              <span className="font-mono">{confirmDeleteRun?.job_id.slice(0, 8)}</span>, its
+              recorded metrics, and its saved model/export artifacts.
+            </DialogDescription>
+          </DialogHeader>
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setConfirmDeleteRun(null)}>
+              Cancel
+            </Button>
+            <Button variant="destructive" onClick={handleConfirmDelete}>
+              Delete Run
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
     </Card>
   );
 }

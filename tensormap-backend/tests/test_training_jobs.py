@@ -396,3 +396,49 @@ def test_parse_max_concurrent_jobs_handles_invalid_and_non_positive():
     assert _parse_max_concurrent_jobs("0") == 1
     assert _parse_max_concurrent_jobs("-2") == 1
     assert _parse_max_concurrent_jobs("invalid") == 3
+
+
+def test_purge_training_job_deletes_finished_job_and_exports(client, db_session: Session, tmp_path):
+    from unittest.mock import patch
+
+    from app.models.training_metric import TrainingMetric
+
+    model = ModelBasic(model_name="purge_test_model")
+    db_session.add(model)
+    db_session.commit()
+    db_session.refresh(model)
+
+    job = TrainingJob(model_id=model.id, status=TrainingStatus.COMPLETED)
+    db_session.add(job)
+    db_session.commit()
+    db_session.refresh(job)
+
+    db_session.add(TrainingMetric(job_id=job.id, epoch=1, metric_name="loss", metric_value=0.4))
+    db_session.commit()
+
+    exports_base = tmp_path / "exports"
+    job_export_dir = exports_base / job.id
+    job_export_dir.mkdir(parents=True)
+    (job_export_dir / "model.keras").write_text("weights")
+
+    with patch("app.services.model_export.EXPORTS_BASE", exports_base):
+        resp = client.delete(f"{BASE}/training-job/{job.id}/purge")
+
+    assert resp.status_code == 204
+    assert db_session.get(TrainingJob, job.id) is None
+    assert not job_export_dir.exists()
+
+
+def test_purge_training_job_rejects_active_and_missing(client, db_session: Session):
+    model = ModelBasic(model_name="purge_active_model")
+    db_session.add(model)
+    db_session.commit()
+    db_session.refresh(model)
+
+    running = TrainingJob(model_id=model.id, status=TrainingStatus.RUNNING)
+    db_session.add(running)
+    db_session.commit()
+    db_session.refresh(running)
+
+    assert client.delete(f"{BASE}/training-job/{running.id}/purge").status_code == 409
+    assert client.delete(f"{BASE}/training-job/nonexistent-id/purge").status_code == 404

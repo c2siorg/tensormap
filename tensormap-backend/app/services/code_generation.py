@@ -42,11 +42,27 @@ class CodeGenerationError(Exception):
         self.status_code = status_code
 
 
+def _resolve_safe_model_json_path(model_name: str) -> str:
+    """Resolve model JSON path inside MODEL_GENERATION_LOCATION, rejecting traversal and symlinks."""
+    base_dir = os.path.realpath(MODEL_GENERATION_LOCATION)
+    candidate = os.path.join(base_dir, model_name + MODEL_GENERATION_TYPE)
+    if os.path.islink(candidate):
+        raise CodeGenerationError("Invalid model path: symlinks are not allowed", status_code=400)
+    json_path = os.path.realpath(candidate)
+    try:
+        contained = os.path.commonpath([base_dir, json_path]) == base_dir and json_path != base_dir
+    except ValueError:
+        contained = False
+    if not contained:
+        raise CodeGenerationError("Invalid model path: escapes model directory", status_code=400)
+    return json_path
+
+
 def _model_emits_logits(model_name: str, model_configs: ModelBasic) -> bool:
     """Determine whether the model's output layer emits logits (True) or probabilities (False)."""
-    json_path = os.path.realpath(os.path.join(MODEL_GENERATION_LOCATION, model_name + MODEL_GENERATION_TYPE))
+    json_path = _resolve_safe_model_json_path(model_name)
     json_str: str | None = None
-    if os.path.exists(json_path):
+    if os.path.isfile(json_path):
         try:
             with open(json_path) as f:
                 json_str = f.read()

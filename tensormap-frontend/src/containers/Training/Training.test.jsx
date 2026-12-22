@@ -25,15 +25,17 @@ vi.mock("../../services/comparisonService", () => ({
   getTrainingJobs: vi.fn(),
 }));
 
+const mockSocket = vi.hoisted(() => ({
+  connected: true,
+  on: vi.fn(),
+  off: vi.fn(),
+  connect: vi.fn(),
+  disconnect: vi.fn(),
+}));
+
 vi.mock("../../services/socketService", () => ({
   cancelJob: vi.fn(),
-  getTrainingSocket: () => ({
-    connected: true,
-    on: vi.fn(),
-    off: vi.fn(),
-    connect: vi.fn(),
-    disconnect: vi.fn(),
-  }),
+  getTrainingSocket: () => mockSocket,
 }));
 
 vi.mock("@/components/training/TrainingMetricsChart", () => ({
@@ -512,5 +514,18 @@ describe("Training page dataset quality gating", () => {
     expect(
       screen.getByText(/Image classification requires a ZIP image archive/i),
     ).toBeInTheDocument();
+  });
+
+  it("detaches socket listeners on unmount without disconnecting the shared socket", () => {
+    mockSocket.off.mockClear();
+    mockSocket.disconnect.mockClear();
+
+    const { unmount } = renderTraining();
+    unmount();
+
+    expect(mockSocket.off).toHaveBeenCalledWith("connect", expect.any(Function));
+    expect(mockSocket.off).toHaveBeenCalledWith("connect_error", expect.any(Function));
+    expect(mockSocket.off).toHaveBeenCalledWith("disconnect", expect.any(Function));
+    expect(mockSocket.disconnect).not.toHaveBeenCalled();
   });
 });

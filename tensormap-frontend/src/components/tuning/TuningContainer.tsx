@@ -4,7 +4,7 @@
  * @module
  */
 
-import { useState, useCallback } from "react";
+import { useState, useCallback, useEffect } from "react";
 import TuningConfigForm from "./TuningConfigForm";
 import TuningProgressPanel from "./TuningProgressPanel";
 import ApplyBestBanner from "./ApplyBestBanner";
@@ -32,6 +32,16 @@ export default function TuningContainer({ modelName }: TuningContainerProps) {
   const [sessionDetail, setSessionDetail] = useState<TuningSessionDetail | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [isCompleted, setIsCompleted] = useState(false);
+
+  useEffect(() => {
+    setTuningId(null);
+    setTotalTrials(0);
+    setMetric("val_accuracy");
+    setDirection("maximize");
+    setSessionDetail(null);
+    setError(null);
+    setIsCompleted(false);
+  }, [modelName]);
 
   const handleStart = useCallback(
     async (config: {

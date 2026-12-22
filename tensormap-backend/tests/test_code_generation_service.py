@@ -899,3 +899,21 @@ class TestDatasetLinkAndFilenameSanitization:
 
         assert _file_location(_make_file(file_type="csv", file_name="../../etc/passwd")) == "passwd.csv"
         assert _file_location(_make_file(file_type="zip", file_name="..\\..\\images.zip")) == "images"
+
+    def test_model_emits_logits_rejects_path_traversal(self, tmp_path):
+        from app.services.code_generation import _model_emits_logits
+
+        model_dir = tmp_path / "json-model"
+        model_dir.mkdir()
+        outside_file = tmp_path / "secret.json"
+        outside_file.write_text('{"config": {"layers": []}}', encoding="utf-8")
+
+        model = _make_model(ProblemType.CLASSIFICATION)
+        with (
+            patch("app.services.code_generation.MODEL_GENERATION_LOCATION", str(model_dir) + "/"),
+            pytest.raises(CodeGenerationError) as exc_info,
+        ):
+            _model_emits_logits("../secret", model)
+
+        assert exc_info.value.status_code == 400
+        assert "escapes model directory" in str(exc_info.value)

@@ -5,7 +5,7 @@
  * Generates form fields dynamically based on ParamSpec from the registry.
  */
 
-import { useMemo, useState } from "react";
+import { useEffect, useState } from "react";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -215,6 +215,10 @@ function NodePropertiesPanel({
   onNodeUpdate,
 }: NodePropertiesPanelProps) {
   const [validationErrors, setValidationErrors] = useState<Record<string, string>>({});
+
+  useEffect(() => {
+    setValidationErrors({});
+  }, [selectedNode?.id]);
 
   // If no node selected, show the model save panel
   if (!selectedNode) {

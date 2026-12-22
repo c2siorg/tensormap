@@ -233,6 +233,21 @@ class AnalysisCache:
         logger.info(f"Cleared {analysis_type} from analysis cache for job {job_id}")
 
 
+def _extract_layer_bias(layer: Any) -> np.ndarray | None:
+    """Return the layer's actual bias tensor as a numpy array, if present.
+
+    Checks ``layer.bias`` (and ``layer.cell.bias`` for RNN wrappers such as
+    LSTM/GRU) rather than assuming ``weights[1]`` is always a bias tensor.
+    """
+    for target in (layer, getattr(layer, "cell", None)):
+        if target is None or not getattr(target, "use_bias", True):
+            continue
+        bias_var = getattr(target, "bias", None)
+        if bias_var is not None:
+            return bias_var.numpy() if hasattr(bias_var, "numpy") else np.asarray(bias_var)
+    return None
+
+
 class InterpretabilityService:
     """Computes interpretability analyses for trained models.
 
@@ -1539,8 +1554,9 @@ class InterpretabilityService:
                 "histogram": histogram,
             }
 
-            if len(weights) > 1:
-                b = weights[1].flatten()
+            bias_tensor = _extract_layer_bias(layer)
+            if bias_tensor is not None:
+                b = bias_tensor.flatten()
                 bias_has_non_finite = np.any(np.isnan(b)) or np.any(np.isinf(b))
                 layer_info["bias_l2_norm"] = round(float(np.linalg.norm(b)), 4) if not bias_has_non_finite else None
                 layer_info["bias_mean"] = round(float(np.mean(b)), 4) if not bias_has_non_finite else None

@@ -204,6 +204,19 @@ class TestTransformationCorrectness:
         assert status_code == 422
         assert "Unknown fill strategy" in result["message"]
 
+    @pytest.mark.parametrize("strategy", [["mean"], {"strategy": "mean"}, [], {}, 0, False])
+    def test_fill_missing_non_string_strategy_rejected(self, strategy):
+        df = pd.DataFrame({"col": [1.0, None, 3.0]})
+        result, status_code = _run(df, "Fill Missing Values", "col", params={"strategy": strategy})
+        assert status_code == 422
+        assert "Unknown fill strategy" in result["message"]
+
+    @pytest.mark.parametrize("strategy", [None, ""])
+    def test_fill_missing_empty_strategy_still_defaults_to_auto(self, strategy):
+        df = pd.DataFrame({"col": [1.0, None, 3.0]})
+        result_df = _run_df(df, "Fill Missing Values", "col", params={"strategy": strategy})
+        assert result_df["col"].tolist() == [1.0, 2.0, 3.0]
+
     def test_fill_missing_auto_uses_mode_for_bool_column(self):
         df = pd.DataFrame({"flag": pd.Series([True, None, True, False], dtype="boolean")})
         result_df = _run_df(df, "Fill Missing Values", "flag", params={"strategy": "auto"})

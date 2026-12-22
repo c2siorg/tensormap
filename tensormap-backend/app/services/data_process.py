@@ -914,6 +914,8 @@ def _drop_missing_rows(df: pd.DataFrame, col: str, _params: dict | None) -> pd.D
 
 def _fill_missing(df: pd.DataFrame, col: str, params: dict | None) -> pd.DataFrame:
     strategy = (params or {}).get("strategy")
+    if strategy is not None and not isinstance(strategy, str):
+        raise ValueError(f"Unknown fill strategy '{strategy}'. Valid: 'auto', 'mean', 'median', 'mode', 'constant'")
     # bool counts as numeric in pandas, but mean/median on it is meaningless, so auto picks mode.
     is_numeric = pd.api.types.is_numeric_dtype(df[col]) and not pd.api.types.is_bool_dtype(df[col])
     if not strategy or strategy == "auto":

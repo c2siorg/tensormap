@@ -11,6 +11,7 @@ import tensorflow as tf
 from sqlmodel import Session, select
 
 from app.callbacks import CancellationCheckCallback, MetricsCallback
+from app.callbacks.non_finite_loss import NonFiniteLossCallback
 from app.callbacks.resume_checkpoint import LatestCheckpointCallback, clear_checkpoints, latest_checkpoint
 from app.config import get_settings
 from app.models.data import DataFile, ImageProperties
@@ -752,6 +753,7 @@ def _run(model_name: str, db: Session, job_id: str | None = None, resume: bool =
     if model_configs.model_type == ProblemType.IMAGE_CLASSIFICATION:
         callbacks = _build_training_callbacks(job_id, hyperparams=hyperparams, has_validation=True)
         if job_id is not None:
+            callbacks.append(NonFiniteLossCallback())
             callbacks.append(LatestCheckpointCallback(job_id))
         model.fit(
             train_data,
@@ -786,6 +788,7 @@ def _run(model_name: str, db: Session, job_id: str | None = None, resume: bool =
             has_validation=validation_data is not None,
         )
         if job_id is not None:
+            callbacks.append(NonFiniteLossCallback())
             callbacks.append(LatestCheckpointCallback(job_id))
         model.fit(
             x_training,

@@ -348,4 +348,51 @@ describe("NodePropertiesPanel", () => {
       shape: "224, 224, 3",
     });
   });
+
+  it("clears validationErrors when selecting a different node", () => {
+    const nodeA = {
+      id: "node-dense-a",
+      type: "genericlayer",
+      data: {
+        layerType: "dense",
+        params: { units: 64, activation: "relu" },
+      },
+    };
+    const nodeB = {
+      id: "node-dense-b",
+      type: "genericlayer",
+      data: {
+        layerType: "dense",
+        params: { units: 128, activation: "relu" },
+      },
+    };
+
+    const { rerender } = render(
+      <NodePropertiesPanel
+        selectedNode={nodeA}
+        modelName="test-model"
+        onModelNameChange={mockOnModelNameChange}
+        onSave={mockOnSave}
+        canSave={true}
+        onNodeUpdate={mockOnNodeUpdate}
+      />,
+    );
+
+    const unitsInput = screen.getByDisplayValue("64");
+    fireEvent.change(unitsInput, { target: { value: "0" } });
+    expect(screen.getByText(/units must be >= 1/i)).toBeInTheDocument();
+
+    rerender(
+      <NodePropertiesPanel
+        selectedNode={nodeB}
+        modelName="test-model"
+        onModelNameChange={mockOnModelNameChange}
+        onSave={mockOnSave}
+        canSave={true}
+        onNodeUpdate={mockOnNodeUpdate}
+      />,
+    );
+
+    expect(screen.queryByText(/units must be >= 1/i)).not.toBeInTheDocument();
+  });
 });

@@ -296,7 +296,6 @@ export default function Training() {
       socket.off("connect", onConnect);
       socket.off("connect_error", onConnectError);
       socket.off("disconnect", onDisconnect);
-      socket.disconnect();
     };
   }, [projectId, fetchModels, fetchFiles, setModelList]);
 

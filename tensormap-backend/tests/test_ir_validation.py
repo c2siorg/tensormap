@@ -252,3 +252,32 @@ def test_blocking_ir_errors_accepts_multi_input():
         ],
     )
     assert _blocking_ir_errors(graph) == []
+
+
+def test_validate_ir_graph_rejects_duplicate_node_ids():
+    graph = IRGraph(
+        version="1.0",
+        nodes=[
+            IRNode(id="dup", node_params=InputParams(layer_type="input", shape=8), name="in1"),
+            IRNode(id="dup", node_params=DenseParams(layer_type="dense", units=4), name="d1"),
+        ],
+        edges=[],
+    )
+    errs = validate_ir_graph(graph)
+    assert any("Duplicate node ID: dup" in e.message for e in errs)
+
+
+def test_validate_ir_graph_rejects_malformed_reshape_target_shape():
+    from app.ir.schema import ReshapeParams
+
+    for bad_shape in ("abc, 2", "0, 4", "-1, -1, 4"):
+        graph = IRGraph(
+            version="1.0",
+            nodes=[
+                IRNode(id="in1", node_params=InputParams(layer_type="input", shape=8), name="in1"),
+                IRNode(id="r1", node_params=ReshapeParams(layer_type="reshape", target_shape=bad_shape), name="r1"),
+            ],
+            edges=[IREdge(id="e1", source_id="in1", target_id="r1")],
+        )
+        errs = validate_ir_graph(graph)
+        assert any(e.field_name == "target_shape" for e in errs)

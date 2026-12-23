@@ -50,7 +50,7 @@ def compute_file_fingerprint(
     and contents in strictly sorted order, bounded by max_files and max_bytes.
     Returns None if the path does not exist or cannot be read.
     """
-    if not path or not os.path.exists(path):
+    if not path or os.path.islink(path) or not os.path.exists(path):
         return None
 
     try:

@@ -362,3 +362,16 @@ def test_resolve_dataset_snapshot_blocks_traversal(db_session: Session, tmp_path
     assert snapshot is not None
     assert snapshot["fingerprint"] is None
     assert snapshot["file_size_bytes"] is None
+
+
+def test_compute_file_fingerprint_rejects_symlink_target(tmp_path, monkeypatch):
+    """Single-file fingerprinting returns None for symlinked paths."""
+    import os
+
+    from app.services.reproducibility import compute_file_fingerprint
+
+    target = tmp_path / "data.csv"
+    target.write_text("a,b\n1,2\n")
+    orig_islink = os.path.islink
+    monkeypatch.setattr(os.path, "islink", lambda p: str(p).endswith("data.csv") or orig_islink(p))
+    assert compute_file_fingerprint(str(target)) is None

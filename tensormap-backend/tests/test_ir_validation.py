@@ -252,3 +252,44 @@ def test_blocking_ir_errors_accepts_multi_input():
         ],
     )
     assert _blocking_ir_errors(graph) == []
+
+
+def test_reactflow_to_ir_handles_null_edges_position_and_name():
+    from app.ir.translator import reactflow_to_ir
+
+    canvas = {
+        "nodes": [
+            {
+                "id": "n1",
+                "type": "flattenNode",
+                "position": None,
+                "data": {"name": None, "params": None},
+            }
+        ],
+        "edges": None,
+    }
+    graph = reactflow_to_ir(canvas)
+    assert len(graph.nodes) == 1
+    assert graph.nodes[0].name == "flatten"
+    assert graph.edges == []
+
+
+def test_reactflow_to_ir_rejects_malformed_containers():
+    from app.ir.translator import TranslationError, reactflow_to_ir
+
+    for bad in ([], {"nodes": "bad"}, {"nodes": [], "edges": "bad"}, {"nodes": ["bad"], "edges": []}):
+        with pytest.raises(TranslationError):
+            reactflow_to_ir(bad)  # type: ignore[arg-type]
+
+
+def test_ir_to_keras_build_args_reshape_validation():
+    from app.ir.schema import ReshapeParams
+    from app.ir.translator import TranslationError, ir_to_keras_build_args
+
+    node_ok = IRNode(id="r1", node_params=ReshapeParams(layer_type="reshape", target_shape="7, 7, 64"))
+    assert ir_to_keras_build_args(node_ok)["target_shape"] == (7, 7, 64)
+
+    for bad_shape in ("", "abc, 2"):
+        node_bad = IRNode(id="r2", node_params=ReshapeParams(layer_type="reshape", target_shape=bad_shape))
+        with pytest.raises(TranslationError):
+            ir_to_keras_build_args(node_bad)

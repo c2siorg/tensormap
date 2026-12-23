@@ -452,6 +452,26 @@ class TestAddFileService:
         record = db.add.call_args.args[0]
         assert record.disk_name.startswith("escaped_")
 
+    @pytest.mark.parametrize("bad_filename", ["data.csv/../../evil", "notes.txt", "archive.tar.gz"])
+    def test_rejects_disallowed_or_traversal_extension(self, tmp_path, bad_filename):
+        db = MagicMock()
+        fw = MagicMock()
+        fw.filename = bad_filename
+        fw.file.seek = MagicMock()
+        fw.file.tell = MagicMock(return_value=100)
+        fw.save = MagicMock()
+
+        with patch("app.services.data_upload.get_settings") as ms:
+            ms.return_value.max_content_length = 200 * 1024 * 1024
+            ms.return_value.upload_folder = str(tmp_path)
+            body, status = add_file_service(db, fw)
+
+        assert status == 400
+        assert body["success"] is False
+        assert "Only CSV and ZIP" in body["message"]
+        fw.save.assert_not_called()
+        db.add.assert_not_called()
+
     def test_zip_happy_path_creates_db_record_and_image_properties(self, tmp_path):
         db = MagicMock()
         fw = MagicMock()

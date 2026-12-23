@@ -60,10 +60,19 @@ def add_file_service(db: Session, file_wrapper: Any, project_id: uuid_pkg.UUID |
         return _resp(400, False, "Invalid filename: missing file extension.")
     base_part, ext_part = raw_filename.rsplit(".", 1)
     original_name = secure_filename(base_part.lower()) or "file"
-    original_ext = ext_part.lower()
+    original_ext = secure_filename(ext_part.lower())
+    if original_ext not in {"csv", "zip"}:
+        return _resp(400, False, "Only CSV and ZIP files are supported.")
     unique_id = uuid_pkg.uuid4().hex[:8]
     safe_filename = f"{original_name}_{unique_id}.{original_ext}"
-    file_path = os.path.join(upload_folder, safe_filename)
+    upload_root = os.path.realpath(upload_folder)
+    file_path = os.path.realpath(os.path.join(upload_root, safe_filename))
+    try:
+        contained = os.path.commonpath([upload_root, file_path]) == upload_root and file_path != upload_root
+    except ValueError:
+        contained = False
+    if not contained:
+        return _resp(400, False, "Invalid filename: escapes upload directory.")
 
     file_wrapper.save(file_path)
 

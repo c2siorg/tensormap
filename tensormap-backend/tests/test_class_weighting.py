@@ -12,6 +12,12 @@ from app.services.model_run import compute_balanced_class_weights
 from app.shared.enums import LossFunction, Metric, Optimizer, ProblemType
 
 
+@pytest.fixture()
+def stub_model_json(monkeypatch):
+    """generate_code() embeds the saved model JSON; these tests have no file on disk."""
+    monkeypatch.setattr("app.services.code_generation._read_model_json", lambda _name: {"class_name": "Sequential"})
+
+
 def test_compute_balanced_class_weights_balanced_binary():
     """Equal class counts yield unit weights (1.0 for each class)."""
     y = np.array([0] * 50 + [1] * 50)
@@ -102,7 +108,7 @@ def test_update_training_config_saves_class_weight_mode(db_session: Session):
     assert model.epochs == 15
 
 
-def test_code_generation_includes_class_weights_when_balanced(db_session: Session):
+def test_code_generation_includes_class_weights_when_balanced(db_session: Session, stub_model_json):
     """Generated script includes balanced class weight calculation for classification template."""
     data_file = DataFile(
         file_name="imbalanced.csv",
@@ -134,7 +140,7 @@ def test_code_generation_includes_class_weights_when_balanced(db_session: Sessio
     assert "class_weight=class_weights" in code
 
 
-def test_code_generation_omits_class_weights_when_unweighted(db_session: Session):
+def test_code_generation_omits_class_weights_when_unweighted(db_session: Session, stub_model_json):
     """Generated script sets class_weight_mode to None when unweighted."""
     data_file = DataFile(
         file_name="balanced.csv",

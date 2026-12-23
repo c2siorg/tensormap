@@ -1326,3 +1326,17 @@ class TestTensorFlowGeneratorAddAndDanglingInput:
             match=r"Model contains layers that are not connected to any input layer: c1, c2",
         ):
             TensorFlowGenerator().build_model(graph)
+
+    def test_duplicate_node_id_raises_generator_error(self):
+        from app.generators.tensorflow_generator import TensorFlowGenerator, TensorFlowGeneratorError
+        from app.ir.schema import DenseParams, InputParams, IREdge, IRGraph, IRNode
+
+        graph = IRGraph(
+            nodes=[
+                IRNode(id="dup", node_params=InputParams(layer_type="input", shape=8)),
+                IRNode(id="dup", node_params=DenseParams(layer_type="dense", units=4)),
+            ],
+            edges=[IREdge(id="e1", source_id="dup", target_id="dup")],
+        )
+        with pytest.raises(TensorFlowGeneratorError, match="Duplicate node id in graph: dup"):
+            TensorFlowGenerator().build_model(graph)

@@ -77,7 +77,11 @@ class TensorFlowGenerator:
             source_to_targets[edge.source_id].append(edge.target_id)
             target_to_sources[edge.target_id].append(edge.source_id)
 
-        nodes_by_id = {node.id: node for node in graph.nodes}
+        nodes_by_id: dict[str, IRNode] = {}
+        for node in graph.nodes:
+            if node.id in nodes_by_id:
+                raise TensorFlowGeneratorError(f"Duplicate node id in graph: {node.id}")
+            nodes_by_id[node.id] = node
 
         # An edge may reference a source or target node that is not in the
         # graph. Reject both endpoints up front (mirroring validate_ir_graph in

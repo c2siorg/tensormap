@@ -24,9 +24,13 @@ class CancellationCheckCallback(tf.keras.callbacks.Callback):
 
     def __init__(self, job_id, session_factory, check_interval_batches: int = 5) -> None:
         super().__init__()
+        if isinstance(check_interval_batches, bool) or not isinstance(check_interval_batches, int):
+            raise ValueError(f"check_interval_batches must be an int >= 1, got {check_interval_batches!r}")
+        if check_interval_batches < 1:
+            raise ValueError(f"check_interval_batches must be >= 1, got {check_interval_batches}")
         self.job_id = job_id
         self.session_factory = session_factory
-        self.check_interval_batches = max(1, check_interval_batches)
+        self.check_interval_batches = check_interval_batches
         # Side-effect flag so callers and evaluation phases can confirm a cancellation fired.
         self.cancelled = False
         self._batch_counter = 0
@@ -47,8 +51,9 @@ class CancellationCheckCallback(tf.keras.callbacks.Callback):
                 return True
         return False
 
-    def on_train_begin(self, logs: dict = None) -> None:
+    def on_train_begin(self, logs: dict | None = None) -> None:
         """Halt immediately if job was already cancelled before training started."""
+        self._batch_counter = 0
         if self.check_cancelled():
             logger.info("Cancellation detected for job %s before training started", self.job_id)
 

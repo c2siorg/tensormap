@@ -7,6 +7,8 @@ from datetime import UTC, datetime
 from unittest.mock import MagicMock, patch
 from uuid import uuid4
 
+import pytest
+
 from app.callbacks.cancellation_callback import CancellationCheckCallback
 from app.callbacks.metrics_callback import MetricsCallback
 from app.models.training_job import TrainingJob, TrainingStatus
@@ -336,3 +338,9 @@ def test_cancel_training_job_endpoint_emits_room_event(client, db_session):
     event_payload = mock_sio_emit.call_args[0][1]
     assert event_payload["type"] == "status"
     assert event_payload["status"] == "cancelled"
+
+
+def test_cancellation_callback_rejects_invalid_check_interval(training_session_factory):
+    for bad_interval in (0, -3, False, True, 1.5):
+        with pytest.raises(ValueError, match="check_interval_batches"):
+            CancellationCheckCallback("job-1", training_session_factory, check_interval_batches=bad_interval)  # type: ignore[arg-type]

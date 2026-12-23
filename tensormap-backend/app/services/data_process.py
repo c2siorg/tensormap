@@ -359,7 +359,15 @@ def get_feature_distribution_service(db: Session, file_id: uuid_pkg.UUID) -> tup
                         )
                     else:
                         num_bins = min(12, max(5, int(np.ceil(np.sqrt(n_finite)))))
-                        counts, bin_edges = np.histogram(finite_series, bins=num_bins)
+                        values = finite_series.to_numpy(dtype=float)
+                        # A range such as -1e308..1e308 overflows to inf, which
+                        # makes np.histogram raise instead of binning. Bin in
+                        # scaled units and scale the edges back.
+                        scale = 1.0
+                        if not math.isfinite(float(values.max()) - float(values.min())):
+                            scale = float(np.max(np.abs(values)))
+                        counts, bin_edges = np.histogram(values / scale, bins=num_bins)
+                        bin_edges = bin_edges * scale
                         for i in range(len(counts)):
                             b_start = _safe_float(bin_edges[i])
                             b_end = _safe_float(bin_edges[i + 1])

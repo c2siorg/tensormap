@@ -217,3 +217,14 @@ def test_distribution_api_endpoint(tmp_path):
             assert "columns" in data["data"]
     finally:
         app.dependency_overrides.pop(get_db, None)
+
+
+def test_histogram_extreme_finite_range(tmp_path):
+    """Finite values whose range overflows a float still produce a histogram."""
+    body, status = _run(tmp_path, "x\n1e308\n-1e308\n0\n1e308\n")
+
+    assert status == 200
+    col = body["data"]["columns"][0]
+    assert sum(b["count"] for b in col["histogram"]) == 4
+    assert col["histogram"][0]["bin_start"] == -1e308
+    assert col["histogram"][-1]["bin_end"] == 1e308

@@ -31,8 +31,8 @@ def schedule_room_emit(sio_instance, loop, job_id: str, data: dict) -> None:
     Shared by the per-epoch metrics emit and the terminal status emit (and the
     failure path in ``model_run``). A dropped event must never crash training.
     """
-    if loop is None or not loop.is_running():
-        logger.warning("No running event loop for room emit (job %s)", job_id)
+    if sio_instance is None or loop is None or not loop.is_running():
+        logger.warning("No Socket.IO instance or running event loop for room emit (job %s)", job_id)
         return
     future = asyncio.run_coroutine_threadsafe(
         sio_instance.emit(SOCKETIO_LISTENER, data, room=job_id, namespace=SOCKETIO_DL_NAMESPACE),

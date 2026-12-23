@@ -367,3 +367,11 @@ def test_as_float_helper():
     assert _as_float("not_a_number") is None
     assert _as_float([1, 2, 3]) is None
     assert _as_float({"a": 1}) is None
+
+
+def test_schedule_room_emit_handles_none_sio_safely():
+    from app.callbacks.metrics_callback import schedule_room_emit
+
+    loop = MagicMock()
+    loop.is_running.return_value = True
+    schedule_room_emit(None, loop, "job-1", {"type": "status"})

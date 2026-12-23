@@ -146,18 +146,36 @@ def resolve_layer_type(node: dict) -> str:
 
 
 def reactflow_to_ir(canvas_json: dict) -> IRGraph:
+    if not isinstance(canvas_json, dict):
+        raise TranslationError("Canvas payload must be a JSON object")
+
+    raw_nodes = canvas_json.get("nodes")
+    if raw_nodes is None:
+        raw_nodes = []
+    if not isinstance(raw_nodes, list):
+        raise TranslationError("Canvas 'nodes' must be a list")
+
+    raw_edges = canvas_json.get("edges")
+    if raw_edges is None:
+        raw_edges = []
+    if not isinstance(raw_edges, list):
+        raise TranslationError("Canvas 'edges' must be a list")
+
     nodes = []
     edges = []
 
-    rf_edges = canvas_json.get("edges", [])
     # Build incoming edges map for Concatenate order
     in_edges_map = defaultdict(list)
-    for e in rf_edges:
+    for e in raw_edges:
+        if not isinstance(e, dict):
+            raise TranslationError("Each edge entry must be a JSON object")
         in_edges_map[e.get("target")].append(e)
 
-    for n in canvas_json.get("nodes", []):
-        ndata = n.get("data", {})
-        nparams = ndata.get("params", {})
+    for n in raw_nodes:
+        if not isinstance(n, dict):
+            raise TranslationError("Each node entry must be a JSON object")
+        ndata = n.get("data") if isinstance(n.get("data"), dict) else {}
+        nparams = ndata.get("params") if isinstance(ndata.get("params"), dict) else {}
         ntype = resolve_layer_type(n)
 
         try:
@@ -166,7 +184,7 @@ def reactflow_to_ir(canvas_json: dict) -> IRGraph:
             # Re-raise with node context for better error messages
             raise TranslationError(f"Node {n.get('id')}: {e}", field_name=e.field_name) from e
 
-        pos = n.get("position", {"x": 0, "y": 0})
+        pos = n.get("position") if isinstance(n.get("position"), dict) else {"x": 0, "y": 0}
 
         # Determine input node ids
         in_nodes = [e.get("source") for e in in_edges_map.get(n.get("id"), [])]
@@ -174,16 +192,16 @@ def reactflow_to_ir(canvas_json: dict) -> IRGraph:
         ir_n = IRNode(
             id=n.get("id"),
             node_params=typed_params,
-            name=ndata.get("name", ntype),
+            name=ndata.get("name") or ntype,
             position=pos,
             input_node_ids=in_nodes,
         )
         nodes.append(ir_n)
 
-    for e in rf_edges:
+    for e in raw_edges:
         edges.append(
             IREdge(
-                id=e.get("id", f"{e.get('source')}-{e.get('target')}"),
+                id=e.get("id") or f"{e.get('source')}-{e.get('target')}",
                 source_id=e.get("source"),
                 target_id=e.get("target"),
                 source_handle=e.get("sourceHandle"),
@@ -205,11 +223,26 @@ def ir_to_keras_build_args(node: IRNode) -> dict:
         raw_shape = params["shape"]
         params["shape"] = (raw_shape,) if isinstance(raw_shape, int) else tuple(raw_shape)
 
-    # Special handling for Reshape layer: convert target_shape string to tuple
+    # Special handling for Reshape layer: convert target_shape string or list to tuple
     if node.node_params.layer_type == "reshape" and "target_shape" in params:
-        # Convert "7,7,64" or "(7, 7, 64)" → (7, 7, 64)
-        shape_str = str(params["target_shape"]).strip().strip("()[] ")
-        params["target_shape"] = tuple(int(x.strip()) for x in shape_str.split(",") if x.strip())
+        raw_target = params["target_shape"]
+        if isinstance(raw_target, (list, tuple)):
+            parsed_dims = tuple(int(x) for x in raw_target)
+        else:
+            shape_str = str(raw_target).strip().strip("()[] ")
+            parts = [x.strip() for x in shape_str.split(",") if x.strip()]
+            if not parts:
+                raise TranslationError("Reshape node requires a non-empty target_shape", field_name="target_shape")
+            try:
+                parsed_dims = tuple(int(x) for x in parts)
+            except ValueError as exc:
+                raise TranslationError(
+                    f"Invalid Reshape target_shape: {raw_target!r}",
+                    field_name="target_shape",
+                ) from exc
+        if not parsed_dims:
+            raise TranslationError("Reshape node requires a non-empty target_shape", field_name="target_shape")
+        params["target_shape"] = parsed_dims
 
     if node.node_params.layer_type == "dropout" and "rate" in params:
         # test_ir_build_args_dropout expects {"rate": 0.5}

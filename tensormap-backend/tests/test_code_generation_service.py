@@ -6,6 +6,8 @@ _map_template() enum-to-path mapping, and confirms _file_location()/dataset
 context data is assembled correctly before being handed to Jinja2.
 """
 
+import ast
+import json
 import sys
 from unittest.mock import MagicMock, patch
 
@@ -23,6 +25,8 @@ from app.services.code_generation import (  # noqa: E402
     _file_location,
     _loss_expression,
     _map_template,
+    _model_json_literal,
+    _read_model_json,
     generate_code,
 )
 from app.shared.constants import (  # noqa: E402
@@ -36,7 +40,7 @@ from app.shared.constants import (  # noqa: E402
     LABEL_MODE,
     LEARNING_MODEL,
     MODEL_EPOCHS,
-    MODEL_JSON_FILE,
+    MODEL_JSON,
     MODEL_LOSS,
     MODEL_LOSS_EXPRESSION,
     MODEL_METRIC,
@@ -59,13 +63,19 @@ def mock_db():
     return db
 
 
+@pytest.fixture(autouse=True)
+def stub_model_json():
+    """generate_code() embeds the saved model JSON; tests have no file on disk, so stub the reader."""
+    with patch("app.services.code_generation._read_model_json", return_value={"class_name": "Sequential"}) as stub:
+        yield stub
+
+
 def _make_model(
     model_type,
     file_id=1,
     target_field="label",
     training_split=0.8,
     loss=None,
-    graph_json=None,
     batch_size=None,
 ):
     model = MagicMock()
@@ -77,7 +87,6 @@ def _make_model(
     model.metric = "accuracy"
     model.epochs = 10
     model.loss = loss
-    model.graph_json = graph_json
     model.batch_size = batch_size
     return model
 
@@ -334,13 +343,13 @@ class TestGenerateCodeLossContext:
 
     @patch("app.services.code_generation.Environment")
     @patch("app.services.code_generation.FileSystemLoader")
-    def test_classification_with_softmax_activation_sets_from_logits_false(self, mock_loader, mock_env, mock_db):
-        softmax_graph = {"config": {"layers": [{"class_name": "Dense", "config": {"activation": "softmax"}}]}}
-        model = _make_model(
-            ProblemType.CLASSIFICATION,
-            loss=LossFunction.CATEGORICAL_CROSSENTROPY,
-            graph_json=softmax_graph,
-        )
+    def test_classification_with_softmax_activation_sets_from_logits_false(
+        self, mock_loader, mock_env, mock_db, stub_model_json
+    ):
+        stub_model_json.return_value = {
+            "config": {"layers": [{"class_name": "Dense", "config": {"activation": "softmax"}}]}
+        }
+        model = _make_model(ProblemType.CLASSIFICATION, loss=LossFunction.CATEGORICAL_CROSSENTROPY)
         file = _make_file(file_type="csv", file_name="data.csv")
         mock_db.exec.return_value.first.side_effect = [model, file]
 
@@ -357,13 +366,13 @@ class TestGenerateCodeLossContext:
 
     @patch("app.services.code_generation.Environment")
     @patch("app.services.code_generation.FileSystemLoader")
-    def test_classification_with_sigmoid_activation_sets_from_logits_false(self, mock_loader, mock_env, mock_db):
-        sigmoid_graph = {"config": {"layers": [{"class_name": "Dense", "config": {"activation": "sigmoid"}}]}}
-        model = _make_model(
-            ProblemType.CLASSIFICATION,
-            loss=LossFunction.BINARY_CROSSENTROPY,
-            graph_json=sigmoid_graph,
-        )
+    def test_classification_with_sigmoid_activation_sets_from_logits_false(
+        self, mock_loader, mock_env, mock_db, stub_model_json
+    ):
+        stub_model_json.return_value = {
+            "config": {"layers": [{"class_name": "Dense", "config": {"activation": "sigmoid"}}]}
+        }
+        model = _make_model(ProblemType.CLASSIFICATION, loss=LossFunction.BINARY_CROSSENTROPY)
         file = _make_file(file_type="csv", file_name="data.csv")
         mock_db.exec.return_value.first.side_effect = [model, file]
 
@@ -470,7 +479,7 @@ class TestTemplateRenderLoss:
         data = {
             DATASET: {FILE_NAME: "data.csv", FILE_TARGET: "label", MODEL_TRAINING_SPLIT: 80},
             LEARNING_MODEL: {
-                MODEL_JSON_FILE: "model.json",
+                MODEL_JSON: "r'''{}'''",
                 MODEL_OPTIMIZER: "adam",
                 MODEL_METRIC: "accuracy",
                 MODEL_EPOCHS: 5,
@@ -494,7 +503,7 @@ class TestTemplateRenderLoss:
         data = {
             DATASET: {FILE_NAME: "data.csv", FILE_TARGET: "target", MODEL_TRAINING_SPLIT: 80},
             LEARNING_MODEL: {
-                MODEL_JSON_FILE: "model.json",
+                MODEL_JSON: "r'''{}'''",
                 MODEL_OPTIMIZER: "adam",
                 MODEL_METRIC: "mae",
                 MODEL_EPOCHS: 5,
@@ -517,7 +526,7 @@ class TestTemplateRenderLoss:
                 LABEL_MODE: "categorical",
             },
             LEARNING_MODEL: {
-                MODEL_JSON_FILE: "model.json",
+                MODEL_JSON: "r'''{}'''",
                 MODEL_OPTIMIZER: "adam",
                 MODEL_METRIC: "accuracy",
                 MODEL_EPOCHS: 10,
@@ -530,129 +539,40 @@ class TestTemplateRenderLoss:
 
 
 # ---------------------------------------------------------------------------
-# _emits_logits and _model_emits_logits edge cases
+# _emits_logits edge cases
 # ---------------------------------------------------------------------------
 
 
-class TestModelEmitsLogitsEdgeCases:
-    def test_activation_layer_relu_emits_logits(self):
-        """A final Activation layer with relu emits raw logits, not probabilities."""
-        graph = {"config": {"layers": [{"class_name": "Activation", "config": {"activation": "relu"}}]}}
-        model = _make_model(ProblemType.CLASSIFICATION, graph_json=graph)
-        from app.services.code_generation import _model_emits_logits
-
-        assert _model_emits_logits("relu_act_model", model) is True
-
-    def test_activation_layer_tanh_emits_logits(self):
-        """A final Activation layer with tanh emits raw values, not probabilities."""
-        graph = {"config": {"layers": [{"class_name": "Activation", "config": {"activation": "tanh"}}]}}
-        model = _make_model(ProblemType.CLASSIFICATION, graph_json=graph)
-        from app.services.code_generation import _model_emits_logits
-
-        assert _model_emits_logits("tanh_act_model", model) is True
-
-    def test_activation_layer_softmax_emits_probabilities(self):
-        """A final Activation layer with softmax emits probabilities (from_logits=False)."""
-        graph = {"config": {"layers": [{"class_name": "Activation", "config": {"activation": "softmax"}}]}}
-        model = _make_model(ProblemType.CLASSIFICATION, graph_json=graph)
-        from app.services.code_generation import _model_emits_logits
-
-        assert _model_emits_logits("softmax_act_model", model) is False
-
-    def test_softmax_class_layer_emits_probabilities(self):
-        """A final Softmax layer emits probabilities (from_logits=False)."""
-        graph = {"config": {"layers": [{"class_name": "Softmax", "config": {}}]}}
-        model = _make_model(ProblemType.CLASSIFICATION, graph_json=graph)
-        from app.services.code_generation import _model_emits_logits
-
-        assert _model_emits_logits("softmax_class_model", model) is False
-
-    def test_dense_linear_or_relu_emits_logits(self):
-        """A final Dense layer with linear or relu activation emits logits."""
-        graph_linear = {"config": {"layers": [{"class_name": "Dense", "config": {"activation": "linear"}}]}}
-        model_linear = _make_model(ProblemType.CLASSIFICATION, graph_json=graph_linear)
-        from app.services.code_generation import _model_emits_logits
-
-        assert _model_emits_logits("linear_model", model_linear) is True
-
-        graph_relu = {"config": {"layers": [{"class_name": "Dense", "config": {"activation": "relu"}}]}}
-        model_relu = _make_model(ProblemType.CLASSIFICATION, graph_json=graph_relu)
-        assert _model_emits_logits("relu_model", model_relu) is True
-
-    def test_functional_model_resolves_output_layer_by_name(self):
-        """Functional models specify output_layers; resolution must find that layer."""
-        graph = {
-            "config": {
-                "layers": [
-                    {"class_name": "Dense", "config": {"name": "final_out", "activation": "softmax"}},
-                    {"class_name": "Dense", "config": {"name": "aux_dense", "activation": "relu"}},
-                ],
-                "output_layers": [["final_out", 0, 0]],
-            }
-        }
-        model = _make_model(ProblemType.CLASSIFICATION, graph_json=graph)
-        from app.services.code_generation import _model_emits_logits
-
-        assert _model_emits_logits("functional_model", model) is False
-
-    def test_malformed_graph_json_logs_warning_and_defaults_to_true(self, caplog):
-        """Malformed JSON string logs a warning and falls back to from_logits=True."""
-        model = _make_model(ProblemType.CLASSIFICATION, graph_json="{invalid json syntax")
-        from app.services.code_generation import _model_emits_logits
-
-        with caplog.at_level("WARNING"):
-            result = _model_emits_logits("bad_json_model", model)
-        assert result is True
-        assert any("Failed to parse model JSON" in r.message for r in caplog.records)
-
-    def test_empty_graph_json_defaults_to_true(self):
-        """Empty or layerless model config defaults to from_logits=True."""
-        model = _make_model(ProblemType.CLASSIFICATION, graph_json={})
-        from app.services.code_generation import _model_emits_logits
-
-        assert _model_emits_logits("empty_model", model) is True
-
-    def test_reads_model_json_from_disk_file(self, tmp_path, monkeypatch):
-        """When the JSON file exists on disk, it is read and evaluated."""
-        import json
-
-        from app.services import code_generation
-
-        model_file = tmp_path / "disk_model.json"
-        model_file.write_text(
-            json.dumps({"config": {"layers": [{"class_name": "Dense", "config": {"activation": "softmax"}}]}})
-        )
-        monkeypatch.setattr(code_generation, "MODEL_GENERATION_LOCATION", str(tmp_path) + "/")
-
-        model = _make_model(ProblemType.CLASSIFICATION, graph_json=None)
-        assert code_generation._model_emits_logits("disk_model", model) is False
-
-    def test_disk_file_oserror_logs_warning_and_falls_back(self, monkeypatch, caplog):
-        import os
-
-        """An OSError reading the disk file logs a warning and falls back to graph_json."""
-        from app.services import code_generation
-
-        monkeypatch.setattr(os.path, "isfile", lambda p: True)
-
-        def mock_open(*args, **kwargs):
-            raise OSError("Permission denied")
-
-        model = _make_model(
-            ProblemType.CLASSIFICATION,
-            graph_json={"config": {"layers": [{"class_name": "Dense", "config": {"activation": "sigmoid"}}]}},
-        )
-
-        with monkeypatch.context() as m:
-            m.setattr("builtins.open", mock_open)
-            with caplog.at_level("WARNING"):
-                result = code_generation._model_emits_logits("oserror_model", model)
-
-        assert result is False
-        assert any("Failed to read model JSON file" in r.message for r in caplog.records)
-
-
 class TestEmitsLogitsSharedHelper:
+    @pytest.mark.parametrize(
+        ("config", "expected"),
+        [
+            ({"layers": [{"class_name": "Activation", "config": {"activation": "relu"}}]}, True),
+            ({"layers": [{"class_name": "Activation", "config": {"activation": "tanh"}}]}, True),
+            ({"layers": [{"class_name": "Activation", "config": {"activation": "softmax"}}]}, False),
+            ({"layers": [{"class_name": "Softmax", "config": {}}]}, False),
+            ({"layers": [{"class_name": "Dense", "config": {"activation": "linear"}}]}, True),
+            ({"layers": [{"class_name": "Dense", "config": {"activation": "relu"}}]}, True),
+            # Functional models name their output layer, which may not be the last one.
+            (
+                {
+                    "layers": [
+                        {"class_name": "Dense", "config": {"name": "final_out", "activation": "softmax"}},
+                        {"class_name": "Dense", "config": {"name": "aux_dense", "activation": "relu"}},
+                    ],
+                    "output_layers": [["final_out", 0, 0]],
+                },
+                False,
+            ),
+            ({}, True),
+        ],
+    )
+    def test_emits_logits_with_model_json(self, config, expected):
+        """_emits_logits works with a parsed model JSON."""
+        from app.services.model_run import _emits_logits
+
+        assert _emits_logits({"config": config}) is expected
+
     def test_emits_logits_with_keras_model_mock_softmax(self):
         """_emits_logits works with genuine/mock Model instances ending in softmax."""
         from app.services.model_run import _emits_logits
@@ -702,7 +622,7 @@ class TestTemplateOneHotEncoding:
         data = {
             DATASET: {FILE_NAME: "data.csv", FILE_TARGET: "label", MODEL_TRAINING_SPLIT: 80},
             LEARNING_MODEL: {
-                MODEL_JSON_FILE: "model.json",
+                MODEL_JSON: "r'''{}'''",
                 MODEL_OPTIMIZER: "adam",
                 MODEL_METRIC: "accuracy",
                 MODEL_EPOCHS: 5,
@@ -721,7 +641,7 @@ class TestTemplateOneHotEncoding:
         data = {
             DATASET: {FILE_NAME: "data.csv", FILE_TARGET: "label", MODEL_TRAINING_SPLIT: 80},
             LEARNING_MODEL: {
-                MODEL_JSON_FILE: "model.json",
+                MODEL_JSON: "r'''{}'''",
                 MODEL_OPTIMIZER: "adam",
                 MODEL_METRIC: "accuracy",
                 MODEL_EPOCHS: 5,
@@ -906,20 +826,90 @@ class TestDatasetLinkAndFilenameSanitization:
         assert _file_location(_make_file(file_type="csv", file_name="../../etc/passwd")) == "passwd.csv"
         assert _file_location(_make_file(file_type="zip", file_name="..\\..\\images.zip")) == "images"
 
-    def test_model_emits_logits_rejects_path_traversal(self, tmp_path):
-        from app.services.code_generation import _model_emits_logits
 
+# ---------------------------------------------------------------------------
+# Model JSON embedded in the downloaded script (issue #868)
+# ---------------------------------------------------------------------------
+
+
+class TestEmbeddedModelJson:
+    def test_read_model_json_returns_parsed_file(self, tmp_path, monkeypatch):
+        monkeypatch.setattr("app.services.code_generation.MODEL_GENERATION_LOCATION", str(tmp_path))
+        (tmp_path / "iris.json").write_text('{"class_name": "Sequential"}')
+
+        assert _read_model_json("iris") == {"class_name": "Sequential"}
+
+    def test_read_model_json_missing_file_raises_404(self, tmp_path, monkeypatch):
+        monkeypatch.setattr("app.services.code_generation.MODEL_GENERATION_LOCATION", str(tmp_path))
+
+        with pytest.raises(CodeGenerationError, match="save the model again") as exc_info:
+            _read_model_json("iris")
+        assert exc_info.value.status_code == 404
+
+    @pytest.mark.parametrize("content", ["{not json", "[]"])
+    def test_read_model_json_corrupt_file_raises(self, content, tmp_path, monkeypatch, caplog):
+        monkeypatch.setattr("app.services.code_generation.MODEL_GENERATION_LOCATION", str(tmp_path))
+        (tmp_path / "iris.json").write_text(content)
+
+        with caplog.at_level("WARNING"), pytest.raises(CodeGenerationError, match="save the model again"):
+            _read_model_json("iris")
+        assert "Model JSON for 'iris' not readable" in caplog.text
+
+    def test_read_model_json_rejects_path_traversal(self, tmp_path, monkeypatch):
         model_dir = tmp_path / "json-model"
         model_dir.mkdir()
-        outside_file = tmp_path / "secret.json"
-        outside_file.write_text('{"config": {"layers": []}}', encoding="utf-8")
+        (tmp_path / "secret.json").write_text('{"config": {"layers": []}}', encoding="utf-8")
+        monkeypatch.setattr("app.services.code_generation.MODEL_GENERATION_LOCATION", str(model_dir) + "/")
 
-        model = _make_model(ProblemType.CLASSIFICATION)
-        with (
-            patch("app.services.code_generation.MODEL_GENERATION_LOCATION", str(model_dir) + "/"),
-            pytest.raises(CodeGenerationError) as exc_info,
-        ):
-            _model_emits_logits("../secret", model)
-
+        with pytest.raises(CodeGenerationError, match="escapes model directory") as exc_info:
+            _read_model_json("../secret")
         assert exc_info.value.status_code == 400
-        assert "escapes model directory" in str(exc_info.value)
+
+    def test_read_model_json_rejects_symlink(self, tmp_path, monkeypatch):
+        (tmp_path / "iris.json").write_text('{"class_name": "Sequential"}')
+        monkeypatch.setattr("app.services.code_generation.MODEL_GENERATION_LOCATION", str(tmp_path))
+        monkeypatch.setattr("os.path.islink", lambda _path: True)  # creating a symlink needs admin rights on Windows
+
+        with pytest.raises(CodeGenerationError, match="symlinks are not allowed") as exc_info:
+            _read_model_json("iris")
+        assert exc_info.value.status_code == 400
+
+    @pytest.mark.parametrize(
+        "model_json",
+        [
+            {"class_name": "Sequential", "config": {"name": "iris"}},
+            {"config": {"name": 'quote " and back\\slash'}},
+            {"config": {"name": "has ''' inside"}},
+        ],
+    )
+    def test_model_json_literal_round_trips(self, model_json):
+        assert json.loads(ast.literal_eval(_model_json_literal(model_json))) == model_json
+
+    @pytest.mark.parametrize(
+        ("problem_type", "file_type", "file_name", "target_field"),
+        [
+            (ProblemType.CLASSIFICATION, "csv", "iris.csv", "species"),
+            (ProblemType.REGRESSION, "csv", "housing.csv", "price"),
+            (ProblemType.IMAGE_CLASSIFICATION, "zip", "images.zip", None),
+        ],
+    )
+    def test_rendered_script_embeds_model_json_and_opens_no_json_file(
+        self, mock_db, problem_type, file_type, file_name, target_field
+    ):
+        model_json = {"class_name": "Sequential", "config": {"name": "iris", "layers": []}}
+        model = _make_model(problem_type, target_field=target_field, batch_size=4)
+        image_props = MagicMock(image_size=64, batch_size=4, color_mode="rgb", label_mode="categorical")
+        mock_db.exec.return_value.first.side_effect = [model, _make_file(file_type, file_name), image_props]
+
+        with patch("app.services.code_generation._read_model_json", return_value=model_json):
+            code = generate_code("iris", mock_db)
+
+        tree = ast.parse(code)  # the script must be valid Python
+        assert ".json" not in code
+        assigns = [
+            n.value.value
+            for n in ast.walk(tree)
+            if isinstance(n, ast.Assign) and getattr(n.targets[0], "id", None) == "json_string"
+        ]
+        assert len(assigns) == 1
+        assert json.loads(assigns[0]) == model_json

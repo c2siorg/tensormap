@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import contextlib
 import logging
+import math
 from typing import Any
 
 import numpy as np
@@ -96,7 +97,7 @@ class ReduceLROnPlateauCallback(tf.keras.callbacks.ReduceLROnPlateau):
         if hasattr(self.model, "optimizer"):
             current_lr = _extract_lr(self.model.optimizer)
 
-        if current_lr is not None:
+        if current_lr is not None and math.isfinite(current_lr):
             self._last_lr = current_lr
             logs["lr"] = current_lr
 
@@ -141,13 +142,28 @@ def create_lr_scheduler_callback(
 
     raw_factor = hp.get("reduce_lr_factor")
     factor = float(raw_factor) if raw_factor is not None else 0.2
+    if not math.isfinite(factor) or not (0.0 < factor < 1.0):
+        raise ValueError(f"reduce_lr_factor must be strictly between 0 and 1, got {factor!r}")
+
     raw_patience = hp.get("reduce_lr_patience")
     patience = int(raw_patience) if raw_patience is not None else 5
+    if patience < 1:
+        raise ValueError(f"reduce_lr_patience must be >= 1, got {patience!r}")
+
     raw_min_lr = hp.get("reduce_lr_min_lr")
     min_lr = float(raw_min_lr) if raw_min_lr is not None else 1e-6
+    if not math.isfinite(min_lr) or min_lr < 0.0:
+        raise ValueError(f"reduce_lr_min_lr must be finite and >= 0, got {min_lr!r}")
+
     raw_min_delta = hp.get("reduce_lr_min_delta")
     min_delta = float(raw_min_delta) if raw_min_delta is not None else 1e-4
-    mode = str(hp.get("reduce_lr_mode", "auto"))
+    if not math.isfinite(min_delta) or min_delta < 0.0:
+        raise ValueError(f"reduce_lr_min_delta must be finite and >= 0, got {min_delta!r}")
+
+    raw_mode = hp.get("reduce_lr_mode")
+    mode = str(raw_mode).strip().lower() if raw_mode is not None else "auto"
+    if mode not in ("auto", "min", "max"):
+        raise ValueError(f"reduce_lr_mode must be 'auto', 'min', or 'max', got {raw_mode!r}")
 
     return ReduceLROnPlateauCallback(
         job_id=job_id,

@@ -227,3 +227,34 @@ def test_training_start_request_schema_validation():
 
     with pytest.raises(ValidationError):
         TrainingStartRequest(model_name="my_model", reduce_lr_patience=0)
+
+
+def test_create_lr_scheduler_handles_none_mode_and_validates_bounds():
+    cb = create_lr_scheduler_callback(
+        job_id="j1",
+        hyperparams={"reduce_lr_on_plateau": True, "reduce_lr_mode": None},
+    )
+    assert cb is not None
+    assert cb.mode == "auto"
+
+    for bad_hp in [
+        {"reduce_lr_on_plateau": True, "reduce_lr_mode": "invalid"},
+        {"reduce_lr_on_plateau": True, "reduce_lr_factor": 1.0},
+        {"reduce_lr_on_plateau": True, "reduce_lr_factor": float("nan")},
+        {"reduce_lr_on_plateau": True, "reduce_lr_patience": 0},
+        {"reduce_lr_on_plateau": True, "reduce_lr_min_lr": -1.0},
+        {"reduce_lr_on_plateau": True, "reduce_lr_min_delta": float("inf")},
+    ]:
+        with pytest.raises(ValueError):
+            create_lr_scheduler_callback(job_id="j1", hyperparams=bad_hp)
+
+
+def test_lr_scheduler_skips_non_finite_lr_in_logs():
+    cb = ReduceLROnPlateauCallback(job_id="j1")
+    model = MagicMock()
+    model.stop_training = False
+    model.optimizer.learning_rate = float("nan")
+    cb.set_model(model)
+    logs = {"val_loss": 0.5}
+    cb.on_epoch_end(0, logs)
+    assert "lr" not in logs

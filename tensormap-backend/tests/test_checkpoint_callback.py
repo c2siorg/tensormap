@@ -425,3 +425,21 @@ def test_checkpoint_absent_custom_monitor_does_not_switch_to_loss(test_job: str,
     cb.on_epoch_end(0, logs={"loss": 0.5, "accuracy": 0.8})
     assert cb.resolved_metric is None
     assert cb.best_weights is None
+
+
+def test_checkpoint_callback_rejects_invalid_mode_and_non_finite_min_delta(test_job: str, db_session: Session):
+    for bad_mode in ("minimum", "", "invalid"):
+        with pytest.raises(ValueError, match="mode"):
+            BestModelCheckpointCallback(
+                job_id=test_job,
+                session_factory=lambda: _session_scope(db_session),
+                mode=bad_mode,
+            )
+
+    for bad_delta in (float("nan"), float("inf")):
+        with pytest.raises(ValueError, match="min_delta"):
+            BestModelCheckpointCallback(
+                job_id=test_job,
+                session_factory=lambda: _session_scope(db_session),
+                min_delta=bad_delta,
+            )

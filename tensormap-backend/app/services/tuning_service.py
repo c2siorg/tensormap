@@ -166,16 +166,33 @@ class TuningService:
                         400,
                         f"search_space['{key}'] must be a non-empty list",
                     )
+                if any(isinstance(v, float) and not math.isfinite(v) for v in spec):
+                    raise AppException(
+                        400,
+                        f"search_space['{key}'] cannot contain non-finite float values",
+                    )
                 has_discrete = True
             elif isinstance(spec, dict) and spec.get("type") in ("uniform", "log_uniform"):
+                raw_min = spec.get("min")
+                raw_max = spec.get("max")
+                if isinstance(raw_min, bool) or isinstance(raw_max, bool):
+                    raise AppException(
+                        400,
+                        f"search_space['{key}'] must define numeric 'min' and 'max'",
+                    )
                 try:
-                    min_val = float(spec["min"])
-                    max_val = float(spec["max"])
+                    min_val = float(raw_min)
+                    max_val = float(raw_max)
                 except (KeyError, TypeError, ValueError):
                     raise AppException(
                         400,
                         f"search_space['{key}'] must define numeric 'min' and 'max'",
                     ) from None
+                if not (math.isfinite(min_val) and math.isfinite(max_val)):
+                    raise AppException(
+                        400,
+                        f"search_space['{key}'] bounds 'min' and 'max' must be finite numbers",
+                    )
                 if min_val >= max_val:
                     raise AppException(
                         400,
@@ -185,6 +202,11 @@ class TuningService:
                     raise AppException(
                         400,
                         f"search_space['{key}'] must have 'min' > 0 for log_uniform",
+                    )
+                if spec.get("type") == "uniform" and not math.isfinite(max_val - min_val):
+                    raise AppException(
+                        400,
+                        f"search_space['{key}'] range exceeds finite float bounds",
                     )
             else:
                 raise AppException(

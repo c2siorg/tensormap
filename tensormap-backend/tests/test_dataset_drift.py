@@ -400,3 +400,45 @@ def test_drift_endpoint_unifies_numeric_and_text_category_labels(client: TestCli
     counts = [(row["category"], row["baseline_count"], row["target_count"]) for row in feature["distribution"]]
     assert sorted(counts) == [("1", 6, 4), ("2", 6, 4), ("a", 0, 4)]
     assert feature["unseen_categories"] == ["a"]
+
+
+def test_drift_extreme_finite_values_do_not_overflow_json(client: TestClient, tmp_path, db_session):
+    """Extreme finite floats (e.g. +-1e200, +-1e308) must not overflow std/mean/percentile into HTTP 500."""
+    baseline_df = pd.DataFrame({"extreme": [1e200, -1e200, 1e200, -1e200, 1e200, -1e200]})
+    target_df = pd.DataFrame({"extreme": [1e308, -1e308, 1e308, -1e308, 1e308, -1e308]})
+
+    baseline_path = tmp_path / "base_ext.csv"
+    target_path = tmp_path / "target_ext.csv"
+    baseline_path.write_text(baseline_df.to_csv(index=False), encoding="utf-8")
+    target_path.write_text(target_df.to_csv(index=False), encoding="utf-8")
+
+    base_rec = DataFile(
+        file_name="base_ext.csv", disk_name=baseline_path.name, file_type="csv", row_count=6, columns=["extreme"]
+    )
+    target_rec = DataFile(
+        file_name="target_ext.csv", disk_name=target_path.name, file_type="csv", row_count=6, columns=["extreme"]
+    )
+    db_session.add_all([base_rec, target_rec])
+    db_session.commit()
+    db_session.refresh(base_rec)
+    db_session.refresh(target_rec)
+
+    with patch("app.services.dataset_drift.get_settings") as settings:
+        settings.return_value.upload_folder = str(tmp_path)
+        response = client.get(
+            f"/api/v1/data/process/drift/{target_rec.id}", params={"baseline_file_id": str(base_rec.id)}
+        )
+
+    assert response.status_code == 200
+    payload = response.json()
+    assert payload["success"] is True
+    feat = payload["data"]["features"][0]
+    assert np.isfinite(feat["stats"]["baseline"]["std"])
+    assert np.isfinite(feat["stats"]["target"]["std"])
+    assert np.isfinite(feat["stats"]["baseline"]["mean"])
+    assert np.isfinite(feat["stats"]["target"]["mean"])
+    assert feat["stats"]["baseline"]["std"] == 1e200
+    assert feat["stats"]["target"]["std"] == 1e308
+    assert feat["normalized_wasserstein"] is not None
+    assert np.isfinite(feat["normalized_wasserstein"])
+    assert feat["normalized_wasserstein"] > 0.0

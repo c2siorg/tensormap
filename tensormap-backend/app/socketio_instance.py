@@ -17,9 +17,12 @@ from app.shared.training_events import training_event
 
 logger = get_logger(__name__)
 
+_settings = get_settings()
+
 sio = socketio.AsyncServer(
     async_mode="asgi",
-    cors_allowed_origins=get_settings().cors_allowed_origins_list,
+    cors_allowed_origins=_settings.cors_allowed_origins_list,
+    cors_credentials=_settings.cors_allow_credentials,
 )
 
 

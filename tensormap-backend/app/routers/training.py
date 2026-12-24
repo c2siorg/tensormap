@@ -11,6 +11,7 @@ jobs; there is no per-user authorization to enforce.
 
 import asyncio
 import math
+import uuid as uuid_pkg
 
 from fastapi import APIRouter, Depends, Query
 from fastapi.concurrency import run_in_threadpool
@@ -153,10 +154,16 @@ async def start_training(request: TrainingStartRequest, db: Session = Depends(ge
 @router.get("/training-jobs")
 def list_training_jobs(
     model_name: str = Query(...),
+    project_id: uuid_pkg.UUID | None = Query(None),
+    offset: int = Query(0, ge=0),
+    limit: int = Query(50, ge=1, le=100),
     db: Session = Depends(get_db),
 ) -> JSONResponse:
-    """List all jobs for a model, most recently started first."""
-    model = db.exec(select(ModelBasic).where(ModelBasic.model_name == model_name)).first()
+    """List jobs for a model with pagination and optional project scoping, most recently started first."""
+    model_stmt = select(ModelBasic).where(ModelBasic.model_name == model_name)
+    if project_id is not None:
+        model_stmt = model_stmt.where(ModelBasic.project_id == project_id)
+    model = db.exec(model_stmt).first()
     if model is None:
         raise AppException(404, "Model not found")
 
@@ -164,6 +171,8 @@ def list_training_jobs(
         select(TrainingJob)
         .where(TrainingJob.model_id == model.id)
         .order_by(TrainingJob.started_at.desc(), TrainingJob.id.desc())
+        .offset(offset)
+        .limit(limit)
     ).all()
     data = [
         {

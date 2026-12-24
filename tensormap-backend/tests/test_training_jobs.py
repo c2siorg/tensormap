@@ -396,3 +396,46 @@ def test_parse_max_concurrent_jobs_handles_invalid_and_non_positive():
     assert _parse_max_concurrent_jobs("0") == 1
     assert _parse_max_concurrent_jobs("-2") == 1
     assert _parse_max_concurrent_jobs("invalid") == 3
+
+
+def test_list_jobs_pagination_and_bounds(client, db_session):
+    model = _seed_model(db_session, "paged_m")
+    now = datetime.now(UTC)
+    jobs = [
+        _seed_job(db_session, model.id, TrainingStatus.COMPLETED, started_at=now - timedelta(minutes=i))
+        for i in range(5)
+    ]
+
+    resp = client.get(f"{BASE}/training-jobs", params={"model_name": "paged_m", "offset": 1, "limit": 2})
+    assert resp.status_code == 200
+    data = resp.json()["data"]
+    assert [row["job_id"] for row in data] == [jobs[1].id, jobs[2].id]
+
+    assert client.get(f"{BASE}/training-jobs", params={"model_name": "paged_m", "offset": -1}).status_code == 422
+    assert client.get(f"{BASE}/training-jobs", params={"model_name": "paged_m", "limit": 0}).status_code == 422
+    assert client.get(f"{BASE}/training-jobs", params={"model_name": "paged_m", "limit": 101}).status_code == 422
+
+
+def test_list_jobs_project_id_filtering(client, db_session):
+    from app.models.project import Project
+
+    project_a = Project(name="proj-a")
+    project_b = Project(name="proj-b")
+    db_session.add(project_a)
+    db_session.add(project_b)
+    db_session.commit()
+    db_session.refresh(project_a)
+    db_session.refresh(project_b)
+
+    model = _seed_model(db_session, "proj_m")
+    model.project_id = project_a.id
+    db_session.add(model)
+    db_session.commit()
+    job = _seed_job(db_session, model.id, TrainingStatus.COMPLETED)
+
+    resp_ok = client.get(f"{BASE}/training-jobs", params={"model_name": "proj_m", "project_id": str(project_a.id)})
+    assert resp_ok.status_code == 200
+    assert [row["job_id"] for row in resp_ok.json()["data"]] == [job.id]
+
+    resp_wrong = client.get(f"{BASE}/training-jobs", params={"model_name": "proj_m", "project_id": str(project_b.id)})
+    assert resp_wrong.status_code == 404

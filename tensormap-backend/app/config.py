@@ -51,6 +51,11 @@ class Settings(BaseSettings):
         """Parse the comma-separated CORS origins string into a list."""
         return [o.strip() for o in self.cors_allowed_origins.split(",") if o.strip()]
 
+    @property
+    def cors_allow_credentials(self) -> bool:
+        """Disable credentials when wildcard '*' is present to comply with the CORS spec."""
+        return "*" not in self.cors_allowed_origins_list
+
 
 @lru_cache
 def get_settings() -> Settings:

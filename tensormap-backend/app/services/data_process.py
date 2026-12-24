@@ -837,9 +837,17 @@ def _zscore_standardize(df: pd.DataFrame, col: str, _params: dict | None) -> pd.
     return df
 
 
+def _reject_infinite_values(s: pd.Series, col: str, op_name: str) -> None:
+    """Reject columns containing +inf or -inf before applying non-finite-preserving math."""
+    inf_count = int(np.isinf(s).sum())
+    if inf_count:
+        raise ValueError(f"{op_name}: {inf_count} infinite (inf/-inf) value(s) in column '{col}'.")
+
+
 def _log_transform(df: pd.DataFrame, col: str, _params: dict | None) -> pd.DataFrame:
     _require_numeric_column(df[col], col, "Log Transform")
     s = df[col]
+    _reject_infinite_values(s, col, "Log Transform")
     # log(1+x) is non-finite for x <= -1: at x == -1 it evaluates to -inf
     # (log 0), so reject those values instead of silently corrupting the CSV.
     invalid = int((s <= -1).sum())
@@ -855,6 +863,7 @@ def _log_transform(df: pd.DataFrame, col: str, _params: dict | None) -> pd.DataF
 def _sqrt_transform(df: pd.DataFrame, col: str, _params: dict | None) -> pd.DataFrame:
     _require_numeric_column(df[col], col, "Square Root Transform")
     s = df[col]
+    _reject_infinite_values(s, col, "Square Root Transform")
     invalid = int((s < 0).sum())
     if invalid:
         raise ValueError(

@@ -408,7 +408,11 @@ function Canvas() {
   const handleNodesChange = useCallback(
     (changes) => {
       const hasRemoval = changes.some((c) => c.type === "remove");
-      const hasKeyboardMove = changes.some((c) => c.type === "position" && !c.dragging);
+      // ReactFlow also ends every mouse drag and plain click with a position change, but
+      // without a `position`. onNodeDragStop records those, with the state before the drag.
+      const hasKeyboardMove = changes.some(
+        (c) => c.type === "position" && c.position && !c.dragging,
+      );
       if (hasRemoval || hasKeyboardMove) {
         takeSnapshotAndUpdate(nodesRef.current, edgesRef.current);
       }
@@ -814,6 +818,8 @@ function Canvas() {
                 onNodeMouseMove={onNodeMouseMove}
                 onNodeDragStart={onNodeDragStart}
                 onNodeDragStop={onNodeDragStop}
+                onSelectionDragStart={(event, dragged) => onNodeDragStart(event, dragged[0])}
+                onSelectionDragStop={(event, dragged) => onNodeDragStop(event, dragged[0])}
                 nodeTypes={nodeTypes}
                 defaultViewport={defaultViewport}
               >

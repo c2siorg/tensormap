@@ -233,6 +233,101 @@ describe("Canvas MiniMap", () => {
   });
 });
 
+describe("Canvas undo for moved layers", () => {
+  const DRAFT_KEY = "tensormap_draft_default";
+  const START = { x: 0, y: 0 };
+  const MOVED = { x: 120, y: 80 };
+  const layer = (id) => ({
+    id,
+    type: "genericlayer",
+    position: START,
+    data: { layerType: "dense", params: {}, label: "dense" },
+  });
+
+  const renderCanvas = () => {
+    localStorage.setItem(
+      DRAFT_KEY,
+      JSON.stringify({ modelName: "", nodes: [layer("n1"), layer("n2")], edges: [] }),
+    );
+    render(
+      <RecoilRoot>
+        <MemoryRouter>
+          <Canvas />
+        </MemoryRouter>
+      </RecoilRoot>,
+    );
+  };
+
+  const positions = () => reactFlowProps.current.nodes.map((n) => n.position);
+  const change = (changes) => act(() => reactFlowProps.current.onNodesChange(changes));
+
+  // Replays what ReactFlow sends for a mouse gesture on the given layers. It ends every
+  // gesture, also a plain click, with a position change that has no `position`.
+  const mouseGesture = (ids, position, { box = false } = {}) => {
+    const [startEvent, stopEvent] = box
+      ? ["onSelectionDragStart", "onSelectionDragStop"]
+      : ["onNodeDragStart", "onNodeDragStop"];
+    const fire = (name) => {
+      const dragged = reactFlowProps.current.nodes.filter((n) => ids.includes(n.id));
+      act(() => reactFlowProps.current[name]?.({}, box ? dragged : dragged[0], dragged));
+    };
+
+    fire(startEvent);
+    if (position) {
+      change(ids.map((id) => ({ id, type: "position", dragging: true, position })));
+    }
+    change(ids.map((id) => ({ id, type: "position", dragging: false })));
+    fire(stopEvent);
+  };
+
+  afterEach(() => {
+    localStorage.removeItem(DRAFT_KEY);
+    vi.clearAllMocks();
+  });
+
+  it("puts a dragged layer back in its old position", () => {
+    renderCanvas();
+    mouseGesture(["n1"], MOVED);
+    expect(positions()).toEqual([MOVED, START]);
+
+    fireEvent.click(screen.getByTitle(/^Undo/));
+    expect(positions()).toEqual([START, START]);
+
+    fireEvent.click(screen.getByTitle(/^Redo/));
+    expect(positions()).toEqual([MOVED, START]);
+  });
+
+  it("puts box-selected layers back in their old positions", () => {
+    renderCanvas();
+    mouseGesture(["n1", "n2"], MOVED, { box: true });
+    expect(positions()).toEqual([MOVED, MOVED]);
+
+    fireEvent.click(screen.getByTitle(/^Undo/));
+    expect(positions()).toEqual([START, START]);
+  });
+
+  it("puts a layer moved with the arrow keys back in its old position", () => {
+    renderCanvas();
+    change([{ id: "n1", type: "position", dragging: false, position: { x: 5, y: 0 } }]);
+
+    fireEvent.click(screen.getByTitle(/^Undo/));
+    expect(positions()).toEqual([START, START]);
+  });
+
+  it("keeps the undo and redo history when a layer is only clicked", () => {
+    renderCanvas();
+    act(() => reactFlowProps.current.onConnect({ source: "n1", target: "n2" }));
+    fireEvent.click(screen.getByTitle(/^Undo/));
+    expect(reactFlowProps.current.edges).toHaveLength(0);
+
+    mouseGesture(["n1"], null);
+
+    expect(screen.getByTitle(/^Undo/)).toBeDisabled();
+    fireEvent.click(screen.getByTitle(/^Redo/));
+    expect(reactFlowProps.current.edges).toHaveLength(1);
+  });
+});
+
 describe("Canvas connection guard", () => {
   // Canvas restores this draft on mount (no projectId in MemoryRouter).
   const DRAFT_KEY = "tensormap_draft_default";

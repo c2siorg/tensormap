@@ -1464,3 +1464,27 @@ def test_delete_job_exports_blocks_traversal(tmp_path):
         with pytest.raises(ValueError, match="Invalid job_id"):
             delete_job_exports(".")
         assert outside.exists()
+
+
+def test_export_keras_avoids_source_model_keras_collision(tmp_path):
+    """When model_name sanitizes to 'model', export_keras and get_export_formats avoid model.keras."""
+    from app.services.model_export import export_keras, get_export_formats
+
+    job_id = str(uuid4())
+    exports_base = tmp_path / "exports"
+    export_dir = exports_base / job_id
+    export_dir.mkdir(parents=True)
+    source_file = export_dir / "model.keras"
+    source_file.write_bytes(b"source-model-bytes")
+
+    with patch("app.services.model_export.EXPORTS_BASE", exports_base):
+        formats_before = get_export_formats(job_id, "model", None)
+        assert formats_before["keras"]["available"] is False
+
+        exported = export_keras(job_id, "model")
+        assert exported == export_dir / "model-export.keras"
+        assert exported != source_file
+        assert exported.read_bytes() == b"source-model-bytes"
+
+        formats_after = get_export_formats(job_id, "model", None)
+        assert formats_after["keras"]["available"] is True

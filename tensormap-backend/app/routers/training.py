@@ -14,6 +14,7 @@ import csv
 import io
 import json
 import math
+import uuid as uuid_pkg
 from typing import Literal
 
 from fastapi import APIRouter, Depends, Query
@@ -160,17 +161,25 @@ async def start_training(request: TrainingStartRequest, db: Session = Depends(ge
 def list_training_jobs(
     model_name: str = Query(...),
     status: TrainingStatus | None = Query(None),
+    project_id: uuid_pkg.UUID | None = Query(None),
+    offset: int = Query(0, ge=0),
+    limit: int = Query(50, ge=1, le=100),
     db: Session = Depends(get_db),
 ) -> JSONResponse:
-    """List jobs for a model with optional status filtering, most recently started first."""
-    model = db.exec(select(ModelBasic).where(ModelBasic.model_name == model_name)).first()
+    """List jobs for a model with status filtering, pagination, and optional project scoping."""
+    model_stmt = select(ModelBasic).where(ModelBasic.model_name == model_name)
+    if project_id is not None:
+        model_stmt = model_stmt.where(ModelBasic.project_id == project_id)
+    model = db.exec(model_stmt).first()
     if model is None:
         raise AppException(404, "Model not found")
 
     stmt = select(TrainingJob).where(TrainingJob.model_id == model.id)
     if status is not None:
         stmt = stmt.where(TrainingJob.status == status)
-    jobs = db.exec(stmt.order_by(TrainingJob.started_at.desc(), TrainingJob.id.desc())).all()
+    jobs = db.exec(
+        stmt.order_by(TrainingJob.started_at.desc(), TrainingJob.id.desc()).offset(offset).limit(limit)
+    ).all()
     data = [
         {
             "job_id": j.id,

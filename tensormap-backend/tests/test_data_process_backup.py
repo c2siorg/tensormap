@@ -175,6 +175,42 @@ class TestRevertPreprocessService:
         assert target_record.target is None
         mock_db.add.assert_any_call(target_record)
 
+    def test_revert_clears_stale_model_target_field_when_not_in_reverted_columns(self, mock_db, sample_file, tmp_path):
+        """Revert clears ModelBasic.target_field if that column is no longer in restored columns."""
+        from app.models import ModelBasic
+
+        file_path = tmp_path / "data.csv"
+        bak_path = tmp_path / "data.csv.bak"
+        sample_file.disk_name = "data.csv"
+        pd.DataFrame({"ohe_col": [1]}).to_csv(file_path, index=False)
+        pd.DataFrame({"colA": [1], "colB": [2]}).to_csv(bak_path, index=False)
+
+        stale_model = ModelBasic(model_name="m_stale", file_id=sample_file.id, target_field="ohe_col")
+        valid_model = ModelBasic(model_name="m_valid", file_id=sample_file.id, target_field="colA")
+
+        def side_effect_exec(stmt):
+            mock_res = MagicMock()
+            table_name = str(stmt).lower()
+            if "data_file" in table_name:
+                mock_res.first.return_value = sample_file
+            elif "data_process" in table_name:
+                mock_res.first.return_value = None
+            else:
+                mock_res.all.return_value = [stale_model, valid_model]
+            return mock_res
+
+        mock_db.exec.side_effect = side_effect_exec
+
+        with patch("app.services.data_process.get_settings") as mock_settings:
+            mock_settings.return_value.upload_folder = str(tmp_path)
+            body, status = revert_data_process_service(mock_db, sample_file.id)
+
+        assert status == 200
+        assert body["success"] is True
+        assert stale_model.target_field is None
+        assert valid_model.target_field == "colA"
+        mock_db.add.assert_any_call(stale_model)
+
 
 class TestGetDatasetBackupStatusService:
     def test_backup_status_when_bak_exists(self, mock_db, sample_file, tmp_path):

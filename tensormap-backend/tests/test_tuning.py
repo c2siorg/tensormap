@@ -490,6 +490,21 @@ class TestStartTuning:
         )
         assert resp.status_code == 422
 
+    @pytest.mark.parametrize("bad_threshold", [True, False])
+    def test_bool_early_stop_threshold_rejected(self, client, db_session, bad_threshold):
+        """POST rejects boolean early_stop_threshold instead of coercing to 1.0 / 0.0."""
+        _seed_model(db_session, "tuning_model")
+        resp = client.post(
+            f"{BASE}/tuning/tuning_model",
+            json={
+                "model_name": "tuning_model",
+                "strategy": "random",
+                "search_space": {"optimizer": ["adam", "sgd"]},
+                "early_stop_threshold": bad_threshold,
+            },
+        )
+        assert resp.status_code == 422
+
     def test_infinite_search_space_bound_rejected_400(self, client, db_session):
         """POST rejects infinite continuous bounds with 400 instead of failing in background."""
         _seed_model(db_session, "tuning_model")

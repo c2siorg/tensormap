@@ -1145,6 +1145,21 @@ def revert_data_process_service(db: Session, file_id: uuid_pkg.UUID) -> tuple:
         target_record.target = None
         db.add(target_record)
 
+    # Synchronize target_field on any ModelBasic rows referencing this dataset
+    if file.columns:
+        linked_models = db.exec(select(ModelBasic).where(ModelBasic.file_id == file_id)).all()
+        for model in linked_models:
+            if isinstance(model, ModelBasic) and model.target_field and model.target_field not in file.columns:
+                logger.info(
+                    "Clearing invalid target_field '%s' on model '%s' after revert for file %s (available: %s)",
+                    model.target_field,
+                    model.model_name,
+                    file_id,
+                    file.columns,
+                )
+                model.target_field = None
+                db.add(model)
+
     db.commit()
 
     return _resp(

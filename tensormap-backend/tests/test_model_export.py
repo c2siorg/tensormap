@@ -309,7 +309,7 @@ def test_export_keras_success(tmp_path):
 
 
 def test_export_keras_same_name(tmp_path):
-    """export_keras returns model.keras directly when model_name is 'model'."""
+    """export_keras uses model-export.keras when model_name sanitizes to 'model'."""
     job_id = str(uuid4())
     model_name = "model"
 
@@ -321,7 +321,8 @@ def test_export_keras_same_name(tmp_path):
     with patch("app.services.model_export.EXPORTS_BASE", tmp_path / "exports"):
         result = export_keras(job_id, model_name)
 
-        assert result == source_file
+        assert result == export_dir / "model-export.keras"
+        assert result != source_file
         assert result.read_bytes() == b"model bytes"
 
 
@@ -1505,3 +1506,27 @@ def test_export_download_sanitizes_content_disposition_filename(client: TestClie
             assert "\r" not in cd
             assert "\n" not in cd
             assert f"evil_name.{ext}" in cd
+
+
+def test_export_keras_avoids_source_model_keras_collision(tmp_path):
+    """When model_name sanitizes to 'model', export_keras and get_export_formats avoid model.keras."""
+    from app.services.model_export import export_keras, get_export_formats
+
+    job_id = str(uuid4())
+    exports_base = tmp_path / "exports"
+    export_dir = exports_base / job_id
+    export_dir.mkdir(parents=True)
+    source_file = export_dir / "model.keras"
+    source_file.write_bytes(b"source-model-bytes")
+
+    with patch("app.services.model_export.EXPORTS_BASE", exports_base):
+        formats_before = get_export_formats(job_id, "model", None)
+        assert formats_before["keras"]["available"] is False
+
+        exported = export_keras(job_id, "model")
+        assert exported == export_dir / "model-export.keras"
+        assert exported != source_file
+        assert exported.read_bytes() == b"source-model-bytes"
+
+        formats_after = get_export_formats(job_id, "model", None)
+        assert formats_after["keras"]["available"] is True

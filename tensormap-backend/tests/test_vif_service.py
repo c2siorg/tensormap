@@ -248,6 +248,49 @@ class TestVIFService:
 
     @patch(_FILE_PATH_PATCH, return_value=_FAKE_PATH)
     @patch("app.services.data_process.pd.read_csv")
+    def test_extreme_scale_columns_match_unscaled_vif(self, mock_read, _mock_path):
+        # VIF is scale-invariant: multiplying both columns by 1e200 or
+        # 1e-200 must not change the result. Unscaled, the squared terms
+        # overflow (false PERFECT_COLLINEARITY) or underflow (varying
+        # columns reported as constant).
+        base_a = [1.0, 2.0, 3.0, 4.0, 5.0, 6.0]
+        base_b = [3.0, 1.0, 4.0, 2.0, 5.0, 3.0]
+        for scale in (1.0, 1e200, 1e-200):
+            mock_read.return_value = pd.DataFrame(
+                {
+                    "a": [v * scale for v in base_a],
+                    "b": [v * scale for v in base_b],
+                }
+            )
+            db = _make_db(_fake_file())
+            body, status = get_vif_metrics(db, file_id=FILE_ID)
+            assert status == 200
+            assert body["data"]["constant_columns"] == []
+            assert body["data"]["summary"]["total_features_evaluated"] == 2
+            for score in body["data"]["vif_scores"]:
+                assert score["severity"] == "LOW"
+                assert score["vif"] == 1.17
+                assert score["r_squared"] == 0.1429
+
+    @patch(_FILE_PATH_PATCH, return_value=_FAKE_PATH)
+    @patch("app.services.data_process.pd.read_csv")
+    def test_extreme_scale_collinear_columns_still_detected(self, mock_read, _mock_path):
+        for scale in (1e200, 1e-200):
+            mock_read.return_value = pd.DataFrame(
+                {
+                    "a": [v * scale for v in [1.0, 2.0, 3.0, 4.0, 5.0, 6.0]],
+                    "b": [v * scale for v in [2.0, 4.0, 6.0, 8.0, 10.0, 12.0]],
+                }
+            )
+            db = _make_db(_fake_file())
+            body, status = get_vif_metrics(db, file_id=FILE_ID)
+            assert status == 200
+            assert body["data"]["constant_columns"] == []
+            for score in body["data"]["vif_scores"]:
+                assert score["severity"] == "PERFECT_COLLINEARITY"
+
+    @patch(_FILE_PATH_PATCH, return_value=_FAKE_PATH)
+    @patch("app.services.data_process.pd.read_csv")
     def test_not_enough_rows_guard(self, mock_read, _mock_path):
         # 3 rows, 2 features -> n_samples (3) <= n_features + 1 (3)
         mock_read.return_value = pd.DataFrame(

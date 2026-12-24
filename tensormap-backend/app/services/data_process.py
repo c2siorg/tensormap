@@ -549,8 +549,18 @@ def get_vif_metrics(db: Session, file_id: uuid_pkg.UUID) -> tuple:
     numeric_df = numeric_df.replace([np.inf, -np.inf], np.nan)
     has_missing_values = bool(numeric_df.isna().any().any())
 
+    # VIF is scale-invariant, so divide each column by its largest absolute
+    # value first. Without this, squared terms overflow to inf for columns
+    # around 1e200 (non-collinear features then report perfect collinearity)
+    # and underflow to 0 for columns around 1e-200 (varying features then
+    # look constant). Scaling before imputation also keeps the column mean
+    # finite for values near the float range limit.
+    scales = numeric_df.abs().max()
+    scales = scales.where((scales > 0) & np.isfinite(scales), 1.0)
+    scaled_numeric = numeric_df / scales
+
     # Impute missing values with column mean rather than dropping rows across sparse NaNs
-    clean_numeric = numeric_df.fillna(numeric_df.mean())
+    clean_numeric = scaled_numeric.fillna(scaled_numeric.mean())
     clean_numeric = clean_numeric.dropna(axis=1, how="all")
     clean_numeric = clean_numeric.fillna(0.0)
 

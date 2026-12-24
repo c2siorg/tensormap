@@ -827,6 +827,29 @@ class TestPreprocessData:
         assert list_body["data"][0]["fields"] == ["sepal_length", "sepal_width"]
 
     @patch("app.services.data_process.get_settings")
+    def test_untouched_columns_keep_their_original_text(self, mock_settings, mock_db, file_id, sample_file, tmp_path):
+        """Scaling one column and dropping rows on another must not rewrite any other value."""
+        mock_settings.return_value.upload_folder = str(tmp_path)
+        mock_db.exec.return_value.first.return_value = sample_file
+        (tmp_path / "iris.csv").write_text(
+            "customer_id,country,children,order_id,income\n"
+            "000001,NA,3,890571324751830420,10\n"
+            ",US,1,890636646553588911,20\n"
+            "000003,None,,,30\n"
+        )
+        drop_missing = MagicMock(transformation="Drop Missing Rows", feature="customer_id")
+        scale = MagicMock(transformation="Min-Max Normalization", feature="income")
+
+        _, status = preprocess_data(mock_db, file_id, [drop_missing, scale])
+
+        assert status == 200
+        assert (tmp_path / "iris.csv").read_text().splitlines() == [
+            "customer_id,country,children,order_id,income",
+            "000001,NA,3,890571324751830420,0.0",
+            "000003,None,,,1.0",
+        ]
+
+    @patch("app.services.data_process.get_settings")
     def test_categorical_to_numerical(self, mock_settings, mock_db, file_id, sample_file, classification_csv):
         mock_settings.return_value.upload_folder = str(classification_csv)
         mock_db.exec.return_value.first.return_value = sample_file

@@ -134,6 +134,13 @@ class TestLogTransform:
         assert np.isfinite(result_df["price"]).all()
         assert result_df["price"].iloc[0] == pytest.approx(np.log1p(-0.999))
 
+    @pytest.mark.parametrize("bad_val", [np.inf, -np.inf])
+    def test_rejects_infinite_values(self, bad_val):
+        df = pd.DataFrame({"price": [1.0, bad_val, 3.0]})
+        result, status_code = _run(df, "Log Transform", "price")
+        assert status_code == 422
+        assert "infinite" in result["message"]
+
 
 class TestFillMissingValues:
     def test_returns_200(self):
@@ -292,6 +299,13 @@ class TestSquareRootTransform:
         result, status_code = _run(df, "Square Root Transform", "val")
         assert status_code == 422
         assert "not numeric" in result["message"]
+
+    @pytest.mark.parametrize("bad_val", [np.inf, -np.inf])
+    def test_rejects_infinite_values(self, bad_val):
+        df = pd.DataFrame({"val": [4.0, bad_val, 9.0]})
+        result, status_code = _run(df, "Square Root Transform", "val")
+        assert status_code == 422
+        assert "infinite" in result["message"]
 
 
 class TestNumericAndClipGuards:

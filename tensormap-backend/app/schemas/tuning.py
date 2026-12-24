@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
+import math
 from datetime import datetime
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 
 class TuningStartRequest(BaseModel):
@@ -27,6 +28,20 @@ class TuningStartRequest(BaseModel):
     metric: str = Field(default="val_accuracy", min_length=1)
     direction: str = Field(default="maximize", pattern="^(maximize|minimize)$")
     early_stop_threshold: float | None = None
+
+    @field_validator("early_stop_threshold", mode="before")
+    @classmethod
+    def _reject_bool_threshold(cls, value: object) -> object:
+        if isinstance(value, bool):
+            raise ValueError("early_stop_threshold must be a finite number, not a boolean")
+        return value
+
+    @field_validator("early_stop_threshold")
+    @classmethod
+    def _check_finite_threshold(cls, value: float | None) -> float | None:
+        if value is not None and not math.isfinite(value):
+            raise ValueError("early_stop_threshold must be a finite number")
+        return value
 
 
 class TuningSessionResponse(BaseModel):

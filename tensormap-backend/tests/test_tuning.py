@@ -312,6 +312,59 @@ class TestSearchSpaceValidation:
         assert exc_info.value.status_code == 400
         assert "at least one discrete" in str(exc_info.value.detail)
 
+    @pytest.mark.parametrize(
+        "spec",
+        [
+            {"type": "uniform", "min": "nan", "max": 1.0},
+            {"type": "uniform", "min": 0.0, "max": "inf"},
+            {"type": "uniform", "min": "-inf", "max": 1.0},
+            {"type": "log_uniform", "min": "nan", "max": 1.0},
+            {"type": "log_uniform", "min": 1e-5, "max": "inf"},
+        ],
+    )
+    def test_non_finite_bounds_rejected(self, spec):
+        """NaN and Inf bounds must be rejected with 400 before sampling."""
+        from app.exceptions import AppException
+
+        svc = TuningService()
+        with pytest.raises(AppException) as exc_info:
+            svc.validate_search_space({"learning_rate": spec}, TuningStrategy.RANDOM)
+        assert exc_info.value.status_code == 400
+
+    def test_bool_bounds_rejected(self):
+        """Boolean bounds must not be coerced to 0.0 / 1.0."""
+        from app.exceptions import AppException
+
+        svc = TuningService()
+        with pytest.raises(AppException) as exc_info:
+            svc.validate_search_space(
+                {"dropout": {"type": "uniform", "min": False, "max": True}},
+                TuningStrategy.RANDOM,
+            )
+        assert exc_info.value.status_code == 400
+
+    def test_overflowing_uniform_range_rejected(self):
+        """Uniform range exceeding finite float span (max - min = inf) must be rejected."""
+        from app.exceptions import AppException
+
+        svc = TuningService()
+        with pytest.raises(AppException) as exc_info:
+            svc.validate_search_space(
+                {"dropout": {"type": "uniform", "min": -1e308, "max": 1e308}},
+                TuningStrategy.RANDOM,
+            )
+        assert exc_info.value.status_code == 400
+
+    @pytest.mark.parametrize("bad_val", [float("nan"), float("inf"), float("-inf")])
+    def test_non_finite_discrete_value_rejected(self, bad_val):
+        """Discrete lists containing NaN or Inf must be rejected."""
+        from app.exceptions import AppException
+
+        svc = TuningService()
+        with pytest.raises(AppException) as exc_info:
+            svc.validate_search_space({"learning_rate": [0.001, bad_val]}, TuningStrategy.RANDOM)
+        assert exc_info.value.status_code == 400
+
 
 # ---------------------------------------------------------------------------
 # HTTP endpoint tests
@@ -418,6 +471,49 @@ class TestStartTuning:
                 "strategy": "random",
                 "search_space": {},
                 "max_trials": 5,
+            },
+        )
+        assert resp.status_code == 400
+
+    @pytest.mark.parametrize("bad_threshold", ["nan", "inf", "-inf"])
+    def test_non_finite_early_stop_threshold_rejected(self, client, db_session, bad_threshold):
+        """POST rejects non-finite early_stop_threshold before persisting non-JSON float values."""
+        _seed_model(db_session, "tuning_model")
+        resp = client.post(
+            f"{BASE}/tuning/tuning_model",
+            json={
+                "model_name": "tuning_model",
+                "strategy": "random",
+                "search_space": {"optimizer": ["adam", "sgd"]},
+                "early_stop_threshold": bad_threshold,
+            },
+        )
+        assert resp.status_code == 422
+
+    @pytest.mark.parametrize("bad_threshold", [True, False])
+    def test_bool_early_stop_threshold_rejected(self, client, db_session, bad_threshold):
+        """POST rejects boolean early_stop_threshold instead of coercing to 1.0 / 0.0."""
+        _seed_model(db_session, "tuning_model")
+        resp = client.post(
+            f"{BASE}/tuning/tuning_model",
+            json={
+                "model_name": "tuning_model",
+                "strategy": "random",
+                "search_space": {"optimizer": ["adam", "sgd"]},
+                "early_stop_threshold": bad_threshold,
+            },
+        )
+        assert resp.status_code == 422
+
+    def test_infinite_search_space_bound_rejected_400(self, client, db_session):
+        """POST rejects infinite continuous bounds with 400 instead of failing in background."""
+        _seed_model(db_session, "tuning_model")
+        resp = client.post(
+            f"{BASE}/tuning/tuning_model",
+            json={
+                "model_name": "tuning_model",
+                "strategy": "random",
+                "search_space": {"dropout": {"type": "uniform", "min": 0.0, "max": "inf"}},
             },
         )
         assert resp.status_code == 400

@@ -66,6 +66,24 @@ def _safe_float(v: Any) -> float | None:
         return None
 
 
+def _correlation_matrix(frame: pd.DataFrame) -> pd.DataFrame:
+    """Pearson correlation for numeric/bool columns, safe at extreme scales.
+
+    Correlation is scale-invariant, but pandas squares the deviations:
+    columns around 1e200 overflow to inf and columns around 1e-200
+    underflow to 0, so every entry (including the diagonal) comes back
+    NaN. Dividing each column by its largest absolute value first keeps
+    the result identical for ordinary data and finite at extreme scales.
+    Non-finite values are treated as missing, as in the other profilers.
+    """
+    scaled = frame.replace([np.inf, -np.inf], np.nan).astype(float)
+    for col in scaled.columns:
+        peak = scaled[col].abs().max(skipna=True)
+        if pd.notna(peak) and peak > 0:
+            scaled[col] = scaled[col] / peak
+    return scaled.corr()
+
+
 def _require_csv_file(file: DataFile, operation: str = "tabular data processing") -> tuple | None:
     """Validate that the file has a 'csv' file_type for tabular operations."""
     if file.file_type != "csv":
@@ -215,7 +233,7 @@ def get_data_metrics(db: Session, file_id: uuid_pkg.UUID) -> tuple:
 
     metrics = {
         "data_types": df.dtypes.apply(str).to_dict(),
-        "correlation_matrix": _clean_str_dict(df.corr(numeric_only=True)),
+        "correlation_matrix": _clean_str_dict(_correlation_matrix(df.select_dtypes(include=["number", "bool"]))),
         "metric": _clean_str_dict(df.describe()),
     }
     return _resp(200, True, "Dataset metrics generated successfully", metrics)
@@ -474,7 +492,7 @@ def get_correlation_matrix(db: Session, file_id: uuid_pkg.UUID) -> tuple:
     if numeric_df.empty:
         return _resp(200, True, "No numeric columns found", {"columns": [], "matrix": []})
 
-    corr = numeric_df.corr()
+    corr = _correlation_matrix(numeric_df)
     # Convert the DataFrame to a plain list-of-lists; NaN and non-finite values become None (JSON null)
     columns = corr.columns.tolist()
     matrix = [[round(val, 6) if (val := _safe_float(v)) is not None else None for v in row] for row in corr.to_numpy()]

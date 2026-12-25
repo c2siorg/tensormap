@@ -184,13 +184,28 @@ def add_file_service(db: Session, file_wrapper: Any, project_id: uuid_pkg.UUID |
     row_count: int | None = None
     if file_type_db == "csv":
         columns_list = read_csv_columns(file_path)
+        unparseable = columns_list is None
         if columns_list is None:
             logger.warning("Could not extract columns from %s", file_path)
         else:
             try:
                 row_count = sum(chunk.shape[0] for chunk in pd.read_csv(file_path, chunksize=10_000))
-            except (pd.errors.ParserError, OSError, UnicodeDecodeError, MemoryError):
+            except (pd.errors.ParserError, UnicodeDecodeError):
+                unparseable = True
+                logger.warning("Could not parse %s", file_path)
+            except (OSError, MemoryError):
                 logger.warning("Could not extract row_count from %s", file_path)
+
+        # Every dataset view reads the whole file with pandas, so a file it cannot parse is unusable.
+        if unparseable:
+            with contextlib.suppress(OSError):
+                os.remove(file_path)
+            return _resp(
+                400,
+                False,
+                "Could not parse CSV file. Check for rows with extra fields, unclosed quotes "
+                "or text that is not UTF-8. Upload rejected.",
+            )
 
     record = DataFile(
         id=file_id,

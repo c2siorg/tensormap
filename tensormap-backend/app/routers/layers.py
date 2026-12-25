@@ -7,6 +7,9 @@ from pydantic import ValidationError
 from app.ir.analysis import GraphAnalysis, analyze_canvas, analyze_graph
 from app.ir.schema import IRGraph, validate_ir_graph
 from app.layers.registry import LAYER_CATEGORIES, LAYER_REGISTRY, get_layers_by_category
+from app.shared.logging_config import get_logger
+
+logger = get_logger(__name__)
 
 router = APIRouter(prefix="/layers", tags=["layers"])
 
@@ -45,7 +48,8 @@ async def validate_graph_endpoint(body: dict[str, Any]):
             return JSONResponse(status_code=400, content={"valid": False, "errors": [err.to_dict() for err in errors]})
         return {"valid": True}
     except Exception as e:
-        raise HTTPException(status_code=400, detail=str(e)) from e
+        logger.exception("Unexpected error during graph validation")
+        raise HTTPException(status_code=500, detail="Graph validation failed.") from e
 
 
 @router.post("/analyze-graph", response_model=GraphAnalysis)

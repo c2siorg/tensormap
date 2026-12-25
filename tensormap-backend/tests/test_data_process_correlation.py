@@ -19,7 +19,7 @@ import pandas as pd
 import pytest
 from starlette.responses import JSONResponse
 
-from app.services.data_process import get_correlation_matrix
+from app.services.data_process import get_correlation_matrix, get_data_metrics
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -202,26 +202,21 @@ class TestGetCorrelationMatrix:
     @patch("app.services.data_process.pd.read_csv")
     def test_non_finite_values_serialised_as_none_and_json_compliant(self, mock_read_csv, _mock_path):
         """Infinite or non-finite correlation values are coerced to None and pass strict JSON serialization."""
-        fake_df = MagicMock()
-        fake_corr = pd.DataFrame(
+        # Column "a" is constant once the infinite value is treated as
+        # missing, so its correlations are undefined and serialise as None.
+        mock_read_csv.return_value = pd.DataFrame(
             {
-                "a": [1.0, float("inf")],
-                "b": [float("-inf"), 1.0],
-            },
-            index=["a", "b"],
+                "a": [1.0, float("inf"), 1.0],
+                "b": [2.0, 4.0, 6.0],
+            }
         )
-        fake_df.select_dtypes.return_value = fake_df
-        fake_df.empty = False
-        fake_df.corr.return_value = fake_corr
-
-        mock_read_csv.return_value = fake_df
         db = _make_db(_fake_file())
 
         body, status = get_correlation_matrix(db, file_id=FILE_ID)
         assert status == 200
         assert body["success"] is True
         matrix = body["data"]["matrix"]
-        assert matrix[0][0] == 1.0
+        assert matrix[0][0] is None
         assert matrix[0][1] is None
         assert matrix[1][0] is None
         assert matrix[1][1] == 1.0
@@ -231,3 +226,69 @@ class TestGetCorrelationMatrix:
         assert "null" in dumped
         rendered = JSONResponse(content=body).render(body)
         assert isinstance(rendered, bytes)
+
+    @pytest.mark.parametrize("scale", [1e200, 1e-200])
+    @patch(_FILE_PATH_PATCH, return_value=_FAKE_PATH)
+    @patch("app.services.data_process.pd.read_csv")
+    def test_extreme_scale_columns_still_correlate(self, mock_read_csv, _mock_path, scale):
+        """Columns at extreme scales must not come back as an all-null matrix.
+
+        Squaring the deviations overflows around 1e200 and underflows
+        around 1e-200, so the unscaled correlation is NaN everywhere,
+        including the diagonal. The expected value is the correlation of
+        the same columns at unit scale.
+        """
+        mock_read_csv.return_value = pd.DataFrame(
+            {
+                "x": [value * scale for value in (1, 2, 3, 4)],
+                "y": [value * scale for value in (2, 4, 5, 8)],
+            }
+        )
+        db = _make_db(_fake_file())
+
+        body, status = get_correlation_matrix(db, file_id=FILE_ID)
+
+        assert status == 200
+        matrix = body["data"]["matrix"]
+        assert matrix[0][0] == pytest.approx(1.0)
+        assert matrix[1][1] == pytest.approx(1.0)
+        assert matrix[0][1] == pytest.approx(0.981156, abs=1e-6)
+        assert matrix[1][0] == pytest.approx(0.981156, abs=1e-6)
+
+    @patch(_FILE_PATH_PATCH, return_value=_FAKE_PATH)
+    @patch("app.services.data_process.pd.read_csv")
+    def test_mixed_scale_columns_still_correlate(self, mock_read_csv, _mock_path):
+        """One extreme-scale column must not zero out its correlation with an ordinary one."""
+        mock_read_csv.return_value = pd.DataFrame(
+            {
+                "x": [1e200, 2e200, 3e200, 4e200],
+                "y": [2, 4, 5, 8],
+            }
+        )
+        db = _make_db(_fake_file())
+
+        body, status = get_correlation_matrix(db, file_id=FILE_ID)
+
+        assert status == 200
+        matrix = body["data"]["matrix"]
+        assert matrix[0][0] == pytest.approx(1.0)
+        assert matrix[0][1] == pytest.approx(0.981156, abs=1e-6)
+
+    @patch(_FILE_PATH_PATCH, return_value=_FAKE_PATH)
+    @patch("app.services.data_process.pd.read_csv")
+    def test_data_metrics_correlation_extreme_scale(self, mock_read_csv, _mock_path):
+        """The metrics endpoint shares the correlation computation and the same fix."""
+        mock_read_csv.return_value = pd.DataFrame(
+            {
+                "x": [1e-200, 2e-200, 3e-200, 4e-200],
+                "y": [2e-200, 4e-200, 5e-200, 8e-200],
+            }
+        )
+        db = _make_db(_fake_file())
+
+        body, status = get_data_metrics(db, file_id=FILE_ID)
+
+        assert status == 200
+        corr = body["data"]["correlation_matrix"]
+        assert float(corr["x"]["x"]) == pytest.approx(1.0)
+        assert float(corr["y"]["x"]) == pytest.approx(0.981156, abs=1e-6)

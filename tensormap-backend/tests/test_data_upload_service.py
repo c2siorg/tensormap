@@ -662,7 +662,7 @@ class TestAddFileService:
         fw = self._make_fw("corrupt_archive.zip", size=500)
         fw.save = MagicMock(side_effect=lambda path: self._write_file(path, "dummy archive data"))
 
-        def _fake_extractall(target_dir):
+        def _fake_extractall(target_dir, members=None):
             os.makedirs(target_dir, exist_ok=True)
             with open(os.path.join(target_dir, "partial.txt"), "w") as f:
                 f.write("partial content")
@@ -696,7 +696,7 @@ class TestAddFileService:
         fw = self._make_fw("dataset.zip", size=500)
         fw.save = MagicMock(side_effect=lambda path: self._write_file(path, "dummy zip bytes"))
 
-        def _fake_extractall(target_dir):
+        def _fake_extractall(target_dir, members=None):
             os.makedirs(target_dir, exist_ok=True)
             with open(os.path.join(target_dir, "partial.txt"), "w") as f:
                 f.write("partial content")
@@ -926,6 +926,42 @@ class TestDataUploadSecurityAndZipEdges:
         assert status == 400
         assert body["success"] is False
         assert "missing file extension" in body["message"]
+
+    def test_zip_skips_hidden_entries_and_macosx_metadata(self, tmp_path):
+        import io
+        import zipfile
+        from pathlib import Path
+
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w") as zf:
+            zf.writestr("cats/real.png", b"pngbytes")
+            zf.writestr("cats/._real.png", b"junk")
+            zf.writestr("cats/.thumbnails/thumb.png", b"junk")
+            zf.writestr(".hidden_cls/ignored.png", b"junk")
+            zf.writestr("__MACOSX/cats/._real.png", b"junk")
+            zf.writestr(".DS_Store", b"junk")
+        zip_bytes = buf.getvalue()
+
+        fw = MagicMock()
+        fw.filename = "images.zip"
+        fw.file = io.BytesIO(zip_bytes)
+        fw.save = lambda p: Path(p).write_bytes(zip_bytes)
+
+        db = MagicMock()
+        with patch("app.services.data_upload.get_settings") as ms:
+            ms.return_value.upload_folder = str(tmp_path)
+            ms.return_value.max_content_length = 10 * 1024 * 1024
+            body, status = add_file_service(db, fw)
+
+        assert status == 201
+        assert body["success"] is True
+
+        extract_dirs = [p for p in tmp_path.iterdir() if p.is_dir()]
+        assert len(extract_dirs) == 1
+        extracted_files = sorted(
+            str(p.relative_to(extract_dirs[0]).as_posix()) for p in extract_dirs[0].rglob("*") if p.is_file()
+        )
+        assert extracted_files == ["cats/real.png"]
 
     def test_zip_allows_root_directory_entry(self, tmp_path):
         import io

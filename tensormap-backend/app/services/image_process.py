@@ -63,6 +63,7 @@ def _scan_image_classes(image_dir: Path) -> tuple[list[dict[str, Any]], int, boo
             for item in child.rglob("*")
             if not item.is_symlink()
             and item.is_file()
+            and not any(part.startswith(".") for part in item.relative_to(child).parts)
             and item.suffix.lower() in ALLOWED_IMAGE_EXTENSIONS
             and item.resolve().is_relative_to(resolved_root)
         )

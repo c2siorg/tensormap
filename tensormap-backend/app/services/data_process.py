@@ -992,7 +992,13 @@ def preprocess_data(db: Session, file_id: uuid_pkg.UUID, transformations: list) 
         return _resp(400, False, str(e))
 
     try:
-        df = pd.read_csv(file_path)
+        # Infer types only for columns whose values will change. Inferring the others
+        # would rewrite them on save (02139 -> 2139, "NA" -> empty, 3 -> 3.0).
+        changed = {t.feature for t in transformations if t.transformation != "Drop Missing Rows"}
+        # Drop Missing Rows removes rows only: keep its column as text, but detect missing values.
+        filtered = {t.feature for t in transformations} - changed
+        untouched = [col for col in read_csv_columns(file_path) or [] if col not in changed | filtered]
+        df = pd.read_csv(file_path, dtype=dict.fromkeys(filtered, str), converters=dict.fromkeys(untouched, str))
 
         # Look up active target column protection across DataProcess and ModelBasic.
         target_sources: dict[str, list[str]] = {}

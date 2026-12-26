@@ -214,7 +214,15 @@ async def cancel_tuning(tuning_id: str, db: Session = Depends(get_db)) -> Respon
             )
         ).all()
         for job in running_jobs:
-            update_job_status(job.id, TrainingStatus.CANCELLED, db, error_message="Tuning session cancelled by user")
+            transitioned = update_job_status(
+                job.id,
+                TrainingStatus.CANCELLED,
+                db,
+                error_message="Tuning session cancelled by user",
+                allowed_statuses=(TrainingStatus.PENDING, TrainingStatus.RUNNING),
+            )
+            if not transitioned:
+                continue
             try:
                 await sio.emit(
                     SOCKETIO_LISTENER,

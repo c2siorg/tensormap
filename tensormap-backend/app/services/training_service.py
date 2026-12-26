@@ -12,6 +12,7 @@ import os
 import uuid as uuid_pkg
 from datetime import UTC, datetime
 
+from sqlalchemy import update
 from sqlmodel import Session, select
 
 from app.database import engine
@@ -81,21 +82,37 @@ def update_job_status(
     status: TrainingStatus,
     session: Session,
     error_message: str | None = None,
-) -> None:
+    *,
+    allowed_statuses: tuple[TrainingStatus, ...] | None = None,
+) -> bool:
     """Transition a job to ``status``, stamping timestamps and error as needed."""
-    job = session.get(TrainingJob, job_id)
-    if job is None:
-        logger.warning("update_job_status: job %s not found", job_id)
-        return
-    job.status = status
-    if status == TrainingStatus.RUNNING and job.started_at is None:
-        job.started_at = _utcnow()
+    values = {"status": status}
     if status in (TrainingStatus.COMPLETED, TrainingStatus.FAILED, TrainingStatus.CANCELLED):
-        job.completed_at = _utcnow()
+        values["completed_at"] = _utcnow()
+    if status == TrainingStatus.RUNNING:
+        job = session.get(TrainingJob, job_id)
+        if job is not None and job.started_at is None:
+            values["started_at"] = _utcnow()
     if error_message is not None:
-        job.error_message = error_message[:2000]
-    session.add(job)
+        values["error_message"] = error_message[:2000]
+
+    statement = update(TrainingJob).where(TrainingJob.id == job_id)
+    if allowed_statuses is not None:
+        statement = statement.where(TrainingJob.status.in_(allowed_statuses))
+    result = session.execute(statement.values(**values))
     session.commit()
+    if result.rowcount == 0:
+        logger.warning(
+            "update_job_status: transition %s -> %s for job %s did not apply",
+            allowed_statuses,
+            status,
+            job_id,
+        )
+        return False
+    if result.rowcount != 1:
+        logger.warning("update_job_status: job %s matched %s rows", job_id, result.rowcount)
+        return False
+    return True
 
 
 def get_job_metrics_grouped(job_id: str, session: Session) -> list[dict]:
@@ -204,26 +221,34 @@ def _train_in_thread(
         except Exception as e:  # noqa: BLE001 - last-resort guard for the background thread
             logger.exception("Background training failed for job %s: %s", job_id, e)
             try:
-                update_job_status(job_id, TrainingStatus.FAILED, session, error_message=str(e))
+                transitioned = update_job_status(
+                    job_id,
+                    TrainingStatus.FAILED,
+                    session,
+                    error_message=str(e),
+                    allowed_statuses=(TrainingStatus.RUNNING,),
+                )
             except Exception:  # noqa: BLE001
                 logger.exception("Failed to mark job %s as failed", job_id)
-            with contextlib.suppress(Exception):
-                schedule_room_emit(
-                    sio,
-                    loop,
-                    job_id,
-                    training_event(
-                        job_id,
-                        "status",
-                        status="failed",
-                        phase=None,
-                        epoch=None,
-                        batch=None,
-                        steps=None,
-                        error=str(e),
-                        error_message=str(e),
-                    ),
-                )
+            else:
+                if transitioned:
+                    with contextlib.suppress(Exception):
+                        schedule_room_emit(
+                            sio,
+                            loop,
+                            job_id,
+                            training_event(
+                                job_id,
+                                "status",
+                                status="failed",
+                                phase=None,
+                                epoch=None,
+                                batch=None,
+                                steps=None,
+                                error=str(e),
+                                error_message=str(e),
+                            ),
+                        )
 
 
 def is_training_active(job_id: str) -> bool:

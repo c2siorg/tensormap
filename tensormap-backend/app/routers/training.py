@@ -17,7 +17,7 @@ from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import JSONResponse, Response
 from sqlmodel import Session, select
 
-from app.database import get_db
+from app.database import get_db, get_session
 from app.exceptions import AppException
 from app.models.ml import ModelBasic
 from app.models.training_job import TrainingJob, TrainingStatus
@@ -245,20 +245,29 @@ async def cancel_training_job(job: TrainingJob = Depends(get_job_or_404), db: Se
 
 
 @router.post("/training-job/{job_id}/resume", status_code=202)
-async def resume_training_job(job_id: str, db: Session = Depends(get_db)) -> JSONResponse:
+async def resume_training_job(job_id: str) -> JSONResponse:
     """Continue a failed or cancelled job from its latest per-epoch checkpoint.
 
     The dataset fingerprint and effective training configuration must still match
     the job's reproducibility snapshot; otherwise resuming would silently train on
     different data. The job moves back to PENDING before the worker is launched.
     """
-    prepared = await run_in_threadpool(prepare_resume, db, job_id)
+
+    def _prepare_resume_in_thread() -> dict:
+        with get_session() as worker_db:
+            return prepare_resume(worker_db, job_id)
+
+    def _mark_resume_launch_failed_in_thread(reason: str) -> None:
+        with get_session() as worker_db:
+            mark_resume_launch_failed(worker_db, job_id, reason)
+
+    prepared = await run_in_threadpool(_prepare_resume_in_thread)
     loop = asyncio.get_running_loop()
     try:
         launch_training_job(prepared["model_name"], prepared["job_id"], loop, resume=True)
     except Exception as exc:  # noqa: BLE001 - surface a failed launch as a 500
         logger.exception("Failed to launch resumed training job %s", job_id)
-        await run_in_threadpool(mark_resume_launch_failed, db, job_id, str(exc))
+        await run_in_threadpool(_mark_resume_launch_failed_in_thread, str(exc))
         raise AppException(500, "Could not start the resumed training job") from exc
 
     return JSONResponse(

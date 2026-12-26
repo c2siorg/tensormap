@@ -268,23 +268,29 @@ class MetricsCallback(tf.keras.callbacks.Callback):
         if target_model is not None:
             save_model_artifact(target_model, self.job_id)
 
-        with self.session_factory() as session:
-            result = session.execute(
-                update(TrainingJob)
-                .where(TrainingJob.id == self.job_id, TrainingJob.status == TrainingStatus.RUNNING)
-                .values(status=TrainingStatus.COMPLETED, completed_at=_utcnow())
-            )
-            session.commit()
-            if result.rowcount == 1:
-                self._emit_terminal_status(TrainingStatus.COMPLETED.value)
-                return True
+        try:
+            with self.session_factory() as session:
+                result = session.execute(
+                    update(TrainingJob)
+                    .where(TrainingJob.id == self.job_id, TrainingJob.status == TrainingStatus.RUNNING)
+                    .values(status=TrainingStatus.COMPLETED, completed_at=_utcnow())
+                )
+                session.commit()
+                if result.rowcount == 1:
+                    self._emit_terminal_status(TrainingStatus.COMPLETED.value)
+                    return True
 
-            # Concurrent cancellation or failure happened while saving model.keras.
-            job = session.get(TrainingJob, self.job_id)
-            if job is not None and job.status in (TrainingStatus.CANCELLED, TrainingStatus.FAILED):
-                _remove_partial_artifact(self.job_id)
-                if not self.terminal_status_emitted:
-                    self._emit_terminal_status(job.status.value)
+                # Concurrent cancellation or failure happened while saving model.keras.
+                job = session.get(TrainingJob, self.job_id)
+                if job is not None and job.status in (TrainingStatus.CANCELLED, TrainingStatus.FAILED):
+                    _remove_partial_artifact(self.job_id)
+                    if not self.terminal_status_emitted:
+                        self._emit_terminal_status(job.status.value)
+        except Exception:
+            with contextlib.suppress(Exception):
+                session.rollback()
+            _remove_partial_artifact(self.job_id)
+            raise
         return False
 
     def on_train_end(self, logs: dict = None) -> None:

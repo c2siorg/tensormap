@@ -312,10 +312,19 @@ def get_feature_distribution_service(db: Session, file_id: uuid_pkg.UUID) -> tup
     total_cols = len(df.columns)
 
     def _safe_float(v: Any, ndigits: int = 4) -> float | None:
-        """Return float(v) rounded if v is a finite number, else None."""
+        """Return float(v) rounded if v is a finite number, else None.
+
+        Values too small to survive decimal rounding keep significant
+        digits instead of collapsing to 0.0, so tiny-scale columns do
+        not report zero quartiles, bounds, and histogram edges.
+        """
         if pd.isna(v) or not np.isfinite(v):
             return None
-        return round(float(v), ndigits)
+        value = float(v)
+        rounded = round(value, ndigits)
+        if rounded == 0.0 and value != 0.0:
+            return float(f"{value:.6g}")
+        return rounded
 
     numeric_cols = df.select_dtypes(include="number").columns
     columns = []
@@ -344,25 +353,26 @@ def get_feature_distribution_service(db: Session, file_id: uuid_pkg.UUID) -> tup
                 std_val = _safe_float(finite_series.std()) if n_finite > 1 else 0.0
                 min_val = _safe_float(finite_series.min())
                 max_val = _safe_float(finite_series.max())
-                q25_val = _safe_float(np.percentile(finite_series, 25))
+                q25_raw = float(np.percentile(finite_series, 25))
+                q75_raw = float(np.percentile(finite_series, 75))
+                q25_val = _safe_float(q25_raw)
                 median_val = _safe_float(np.percentile(finite_series, 50))
-                q75_val = _safe_float(np.percentile(finite_series, 75))
+                q75_val = _safe_float(q75_raw)
 
-                iqr_val = _safe_float(q75_val - q25_val) if (q25_val is not None and q75_val is not None) else 0.0
+                iqr_raw = q75_raw - q25_raw
+                iqr_val = _safe_float(iqr_raw)
                 skew_val = _safe_float(finite_series.skew()) if (n_finite > 2 and finite_series.std() > 0) else 0.0
 
-                lower_bound = (
-                    _safe_float(q25_val - 1.5 * iqr_val) if (q25_val is not None and iqr_val is not None) else None
-                )
-                upper_bound = (
-                    _safe_float(q75_val + 1.5 * iqr_val) if (q75_val is not None and iqr_val is not None) else None
-                )
+                # Fences and the outlier count use unrounded quartiles;
+                # rounded values would flag every row of a tiny-scale
+                # column whose quartiles round to the same number.
+                lower_raw = q25_raw - 1.5 * iqr_raw
+                upper_raw = q75_raw + 1.5 * iqr_raw
+                lower_bound = _safe_float(lower_raw)
+                upper_bound = _safe_float(upper_raw)
 
-                if lower_bound is not None and upper_bound is not None:
-                    outliers = finite_series[(finite_series < lower_bound) | (finite_series > upper_bound)]
-                    outlier_count = int(len(outliers))
-                else:
-                    outlier_count = 0
+                outliers = finite_series[(finite_series < lower_raw) | (finite_series > upper_raw)]
+                outlier_count = int(len(outliers))
 
                 outlier_pct = round((outlier_count / n_finite) * 100.0, 2)
 

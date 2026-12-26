@@ -141,3 +141,20 @@ def test_profile_dataset_outliers_blocks_symlinks(db_session: Session, tmp_path,
         body, status = profile_dataset_outliers(db_session, rec.id)
     assert status == 400
     assert body["success"] is False
+
+
+def test_profile_dataset_outliers_tiny_scale_bounds(db_session: Session, tmp_path):
+    """Tiny-scale columns report non-zero quartiles and fences."""
+    df = pd.DataFrame({"x": [1e-6, 2e-6, 3e-6, 1e-6, 2e-6, 1e-6, 3e-6, 100e-6]})
+    rec = _seed_csv(db_session, tmp_path, df)
+
+    with patch("app.services.outlier_profiler.get_settings", return_value=SimpleNamespace(upload_folder=str(tmp_path))):
+        body, status = profile_dataset_outliers(db_session, rec.id, method="iqr")
+
+    assert status == 200
+    col = body["data"]["columns"][0]
+    assert col["q1"] == 1e-6
+    assert col["median"] == 2e-6
+    assert col["upper_fence"] > 3e-6
+    assert col["iqr_outlier_count"] == 1
+    assert col["outlier_count"] == 1

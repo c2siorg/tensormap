@@ -64,7 +64,14 @@ def _profile_numeric_column(
 
     def original_units(value: float) -> float | None:
         result = value * scale
-        return round(result, 4) if np.isfinite(result) else None
+        if not np.isfinite(result):
+            return None
+        rounded = round(result, 4)
+        # Keep significant digits for tiny-scale columns instead of
+        # reporting zero quartiles and fences next to real counts.
+        if rounded == 0.0 and result != 0.0:
+            return float(f"{result:.6g}")
+        return rounded
 
     n = len(finite_vals)
     q1 = float(np.percentile(finite_vals, 25))

@@ -366,6 +366,33 @@ class TestGetAllProjectsService:
         assert body["pagination"]["offset"] == 10
         assert body["pagination"]["limit"] == 5
 
+    def test_search_and_sort_params_applied(self, mock_db):
+        mock_db.exec.side_effect = [
+            MagicMock(one=MagicMock(return_value=1)),
+            MagicMock(all=MagicMock(return_value=[self._make_row()])),
+        ]
+
+        body, status = get_all_projects_service(mock_db, q="Project", sort_by="name", order="asc")
+
+        assert status == 200
+        assert body["success"] is True
+        assert mock_db.exec.call_count == 2
+        count_stmt = str(mock_db.exec.call_args_list[0].args[0]).lower()
+        data_stmt = str(mock_db.exec.call_args_list[1].args[0]).lower()
+        assert "lower(project.name)" in count_stmt
+        assert "lower(project.name)" in data_stmt
+        assert "order by project.name asc" in data_stmt
+
+    def test_invalid_sort_by_returns_400(self, mock_db):
+        body, status = get_all_projects_service(mock_db, sort_by="unknown_field")
+        assert status == 400
+        assert body["success"] is False
+
+    def test_invalid_sort_order_returns_400(self, mock_db):
+        body, status = get_all_projects_service(mock_db, order="sideways")
+        assert status == 400
+        assert body["success"] is False
+
 
 class TestGetProjectByIdService:
     def _make_project(self):

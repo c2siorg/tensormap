@@ -1,4 +1,5 @@
 import uuid as uuid_pkg
+from typing import Literal
 
 from fastapi import APIRouter, Depends, Query
 from fastapi.responses import JSONResponse
@@ -32,10 +33,20 @@ def create_project(request: ProjectCreateRequest, db: Session = Depends(get_db))
 def get_all_projects(
     offset: int = Query(0, ge=0),
     limit: int = Query(50, ge=1, le=100),
+    q: str | None = Query(None, description="Case-insensitive search on project name or description"),
+    sort_by: Literal["name", "created_on", "updated_on"] = Query("updated_on"),
+    order: Literal["asc", "desc"] = Query("desc"),
     db: Session = Depends(get_db),
 ):
-    """List all projects with file and model counts."""
-    body, status_code = get_all_projects_service(db, offset=offset, limit=limit)
+    """List all projects with file and model counts, optional search, and sorting."""
+    body, status_code = get_all_projects_service(
+        db,
+        offset=offset,
+        limit=limit,
+        q=q,
+        sort_by=sort_by,
+        order=order,
+    )
     return JSONResponse(status_code=status_code, content=body)
 
 

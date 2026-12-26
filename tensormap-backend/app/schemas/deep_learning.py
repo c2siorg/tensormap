@@ -114,3 +114,15 @@ class TrainingConfigRequest(BaseModel):
     loss: LossFunction | None = None
     class_weight_mode: Literal["balanced"] | None = None
     project_id: uuid_pkg.UUID | None = None
+
+
+class ModelTemplateImportRequest(BaseModel):
+    """Request body for importing a portable model architecture template JSON."""
+
+    model_name: str = Field(min_length=1, max_length=100)
+    project_id: uuid_pkg.UUID | None = None
+    schema_version: str = Field(default="1.0")
+    model_type: int | None = Field(default=None, ge=1, le=3)
+    graph_json: dict[str, Any] | None = None
+    graph_ir: dict[str, Any] | None = None
+    training_config: dict[str, Any] | None = None

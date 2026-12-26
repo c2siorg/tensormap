@@ -1,4 +1,5 @@
 import io
+import json
 import uuid as uuid_pkg
 
 from fastapi import APIRouter, Depends, Query
@@ -7,16 +8,24 @@ from sqlmodel import Session
 
 from app.database import get_db
 from app.layers.registry import serialize_registry
-from app.schemas.deep_learning import ModelNameRequest, ModelSaveRequest, ModelValidateRequest, TrainingConfigRequest
+from app.schemas.deep_learning import (
+    ModelNameRequest,
+    ModelSaveRequest,
+    ModelTemplateImportRequest,
+    ModelValidateRequest,
+    TrainingConfigRequest,
+)
 from app.services.deep_learning import (
     check_model_name_service,
     delete_model_service,
+    export_model_template_service,
     get_available_model_list,
     get_code_service,
     get_model_architecture_service,
     get_model_count_service,
     get_model_graph_service,
     get_training_history_service,
+    import_model_template_service,
     model_save_service,
     model_validate_service,
     update_training_config_service,
@@ -116,6 +125,43 @@ def get_model_profile(
     """Profile model layer parameters, memory footprint, and architectural diagnostics."""
     logger.debug("Profiling model complexity: model_id=%s batch_size=%d", model_id, batch_size)
     body, status_code = profile_model_service(db, model_id=model_id, batch_size=batch_size)
+    return JSONResponse(status_code=status_code, content=body)
+
+
+@router.get("/model/{model_id}/export-template")
+def export_model_template(
+    model_id: int,
+    download: bool = Query(False),
+    db: Session = Depends(get_db),
+):
+    """Export a saved model architecture and portable training config as a versioned JSON template."""
+    body, status_code = export_model_template_service(db, model_id=model_id)
+    if status_code == 200 and download:
+        from werkzeug.utils import secure_filename
+
+        safe_name = secure_filename(body["data"]["model_name"]) or "model"
+        content = json.dumps(body["data"], indent=2).encode("utf-8")
+        return StreamingResponse(
+            io.BytesIO(content),
+            media_type="application/json",
+            headers={"Content-Disposition": f'attachment; filename="{safe_name}.tensormap.json"'},
+        )
+    return JSONResponse(status_code=status_code, content=body)
+
+
+@router.post("/model/import-template", status_code=201)
+def import_model_template(request: ModelTemplateImportRequest, db: Session = Depends(get_db)):
+    """Import a portable model architecture template JSON under a new model name."""
+    body, status_code = import_model_template_service(
+        db,
+        model_name=request.model_name,
+        project_id=request.project_id,
+        schema_version=request.schema_version,
+        model_type=request.model_type,
+        graph_json=request.graph_json,
+        graph_ir=request.graph_ir,
+        training_config=request.training_config,
+    )
     return JSONResponse(status_code=status_code, content=body)
 
 

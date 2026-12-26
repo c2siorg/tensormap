@@ -6,7 +6,7 @@ import os
 import re
 import uuid as uuid_pkg
 from collections import defaultdict, deque
-from datetime import UTC
+from datetime import UTC, datetime
 from importlib import import_module
 from typing import Any
 
@@ -942,6 +942,120 @@ def delete_model_service(db: Session, model_id: int) -> tuple:
 
     logger.info("Model '%s' (id=%s) deleted successfully", model_name, model_id)
     return _resp(200, True, f"Model '{model_name}' deleted successfully")
+
+
+MODEL_TEMPLATE_SCHEMA_VERSION = "1.0"
+_PORTABLE_TRAINING_FIELDS = ("optimizer", "metric", "epochs", "batch_size", "loss", "class_weight_mode")
+
+
+def export_model_template_service(db: Session, model_id: int) -> tuple:
+    """Export a saved model as a portable, project-independent architecture template JSON."""
+    model = db.get(ModelBasic, model_id)
+    if not model:
+        return _resp(404, False, "Model not found")
+
+    training_config = {
+        field: getattr(model, field) for field in _PORTABLE_TRAINING_FIELDS if getattr(model, field, None) is not None
+    }
+    template = {
+        "schema_version": MODEL_TEMPLATE_SCHEMA_VERSION,
+        "model_name": model.model_name,
+        "model_type": model.model_type,
+        "graph_json": copy.deepcopy(model.graph_json),
+        "graph_ir": copy.deepcopy(model.graph_ir),
+        "training_config": training_config,
+        "exported_at": datetime.now(UTC).isoformat(),
+    }
+    return _resp(200, True, f"Model template exported for '{model.model_name}'", template)
+
+
+def import_model_template_service(
+    db: Session,
+    *,
+    model_name: str,
+    project_id: uuid_pkg.UUID | None = None,
+    schema_version: str = MODEL_TEMPLATE_SCHEMA_VERSION,
+    model_type: int | None = None,
+    graph_json: dict[str, Any] | None = None,
+    graph_ir: dict[str, Any] | None = None,
+    training_config: dict[str, Any] | None = None,
+) -> tuple:
+    """Import a portable model architecture template into the database under a new name."""
+    from pydantic import ValidationError
+
+    from app.ir.schema import IRGraph
+    from app.models.project import Project
+
+    if schema_version != MODEL_TEMPLATE_SCHEMA_VERSION:
+        return _resp(
+            400,
+            False,
+            f"Unsupported template schema_version {schema_version!r}. Expected {MODEL_TEMPLATE_SCHEMA_VERSION!r}.",
+        )
+
+    try:
+        clean_name = _sanitize_model_name(model_name)
+    except ValueError as e:
+        return _resp(400, False, str(e))
+
+    if graph_json is None and graph_ir is None:
+        return _resp(400, False, "Template must include at least one of 'graph_json' or 'graph_ir'.")
+
+    if graph_ir is not None:
+        try:
+            validated_ir = IRGraph.model_validate(graph_ir).model_dump()
+        except ValidationError as e:
+            return _resp(400, False, f"Invalid graph_ir in template: {e.error_count()} validation error(s).")
+    else:
+        validated_ir = None
+
+    if graph_json is not None and not isinstance(graph_json, dict):
+        return _resp(400, False, "graph_json must be a JSON object.")
+
+    existing = db.exec(select(ModelBasic).where(ModelBasic.model_name == clean_name)).first()
+    if existing:
+        return _resp(409, False, f"Model name '{clean_name}' is already in use")
+
+    if project_id is not None and not db.get(Project, project_id):
+        return _resp(404, False, "Target project not found")
+
+    imported = ModelBasic(
+        model_name=clean_name,
+        project_id=project_id,
+        model_type=model_type,
+        graph_json=copy.deepcopy(graph_json),
+        graph_ir=validated_ir,
+    )
+    if isinstance(training_config, dict):
+        for field in _PORTABLE_TRAINING_FIELDS:
+            if field in training_config and training_config[field] is not None:
+                setattr(imported, field, training_config[field])
+
+    try:
+        db.add(imported)
+        db.commit()
+        db.refresh(imported)
+    except IntegrityError:
+        db.rollback()
+        return _resp(409, False, f"Model name '{clean_name}' is already in use")
+    except SQLAlchemyError:
+        db.rollback()
+        logger.exception("Failed to import model template '%s'", clean_name)
+        return _resp(500, False, "Failed to import model template")
+
+    logger.info("Imported model template '%s' (id=%s)", imported.model_name, imported.id)
+    return _resp(
+        201,
+        True,
+        f"Model template imported as '{imported.model_name}'",
+        {
+            "id": imported.id,
+            "model_name": imported.model_name,
+            "project_id": str(imported.project_id) if imported.project_id else None,
+            "model_type": imported.model_type,
+            "schema_version": MODEL_TEMPLATE_SCHEMA_VERSION,
+        },
+    )
 
 
 def _validate_model_path(model_name: str) -> str:

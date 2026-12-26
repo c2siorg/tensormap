@@ -890,6 +890,32 @@ class TestGetAllFilesService:
         assert body["message"] == "Project not found"
         db.get.assert_called_once_with(Project, non_existent_id)
 
+    def test_applies_file_type_and_search_filters(self):
+        db = MagicMock()
+        db.exec.side_effect = [
+            MagicMock(one=MagicMock(return_value=0)),
+            MagicMock(all=MagicMock(return_value=[])),
+        ]
+
+        with patch("app.services.data_upload.get_settings") as ms:
+            ms.return_value.upload_folder = "/tmp"
+            body, status = get_all_files_service(db, file_type="csv", q="Iris")
+
+        assert status == 200
+        assert body["data"] == []
+        count_stmt = str(db.exec.call_args_list[0].args[0]).lower()
+        data_stmt = str(db.exec.call_args_list[1].args[0]).lower()
+        assert "lower(data_file.file_type)" in count_stmt
+        assert "lower(data_file.file_name)" in count_stmt
+        assert "lower(data_file.file_type)" in data_stmt
+        assert "lower(data_file.file_name)" in data_stmt
+
+    def test_invalid_file_type_returns_400(self):
+        db = MagicMock()
+        body, status = get_all_files_service(db, file_type="parquet")
+        assert status == 400
+        assert body["success"] is False
+
 
 class TestDataUploadSecurityAndZipEdges:
     def test_rejects_filename_without_extension(self, tmp_path):

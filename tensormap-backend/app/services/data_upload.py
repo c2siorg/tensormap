@@ -214,13 +214,20 @@ def add_file_service(db: Session, file_wrapper: Any, project_id: uuid_pkg.UUID |
 
 
 def get_all_files_service(
-    db: Session, project_id: uuid_pkg.UUID | None = None, offset: int = 0, limit: int = 50
+    db: Session,
+    project_id: uuid_pkg.UUID | None = None,
+    offset: int = 0,
+    limit: int = 50,
+    file_type: str | None = None,
+    q: str | None = None,
 ) -> tuple:
-    """Return a paginated list of uploaded files with their CSV column names."""
+    """Return a paginated list of uploaded files with optional filtering and search."""
     if project_id is not None:
         project = db.get(Project, project_id)
         if not project:
             return _resp(404, False, "Project not found")
+    if file_type is not None and file_type not in ("csv", "image"):
+        return _resp(400, False, f"Invalid file_type: {file_type}")
 
     settings = get_settings()
     upload_folder = settings.upload_folder
@@ -229,6 +236,11 @@ def get_all_files_service(
         base_filter = select(DataFile)
         if project_id is not None:
             base_filter = base_filter.where(DataFile.project_id == project_id)
+        if file_type is not None:
+            base_filter = base_filter.where(func.lower(DataFile.file_type) == file_type.lower())
+        search_term = q.strip().lower() if q else ""
+        if search_term:
+            base_filter = base_filter.where(func.lower(DataFile.file_name).contains(search_term))
 
         total = db.exec(select(func.count()).select_from(base_filter.subquery())).one()
 

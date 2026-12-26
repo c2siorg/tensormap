@@ -5,7 +5,7 @@ import uuid as uuid_pkg
 from datetime import UTC, datetime
 from typing import Any
 
-from sqlalchemy import func
+from sqlalchemy import func, or_
 from sqlalchemy.exc import SQLAlchemyError
 from sqlmodel import Session, select
 
@@ -52,13 +52,30 @@ def create_project_service(db: Session, data: ProjectCreateRequest) -> tuple:
         return _resp(500, False, "An error occurred while creating the project")
 
 
-def get_all_projects_service(db: Session, offset: int = 0, limit: int = 50) -> tuple:
+_PROJECT_SORT_COLUMNS = {
+    "name": Project.name,
+    "created_on": Project.created_on,
+    "updated_on": Project.updated_on,
+}
+
+
+def get_all_projects_service(
+    db: Session,
+    offset: int = 0,
+    limit: int = 50,
+    q: str | None = None,
+    sort_by: str = "updated_on",
+    order: str = "desc",
+) -> tuple:
     """Return a paginated list of projects with aggregated file and model counts."""
     if offset < 0 or not (1 <= limit <= 200):
         return _resp(400, False, "Invalid pagination parameters: offset must be >= 0 and limit between 1 and 200")
+    if sort_by not in _PROJECT_SORT_COLUMNS:
+        return _resp(400, False, f"Invalid sort_by field: {sort_by}")
+    if order not in ("asc", "desc"):
+        return _resp(400, False, f"Invalid sort order: {order}")
     try:
-        total = db.exec(select(func.count()).select_from(Project)).one()
-
+        count_stmt = select(func.count()).select_from(Project)
         stmt = (
             select(
                 Project.id,
@@ -71,11 +88,22 @@ def get_all_projects_service(db: Session, offset: int = 0, limit: int = 50) -> t
             )
             .outerjoin(DataFile, DataFile.project_id == Project.id)
             .outerjoin(ModelBasic, ModelBasic.project_id == Project.id)
-            .group_by(Project.id)
-            .order_by(Project.updated_on.desc())
-            .offset(offset)
-            .limit(limit)
         )
+
+        search_term = q.strip().lower() if q else ""
+        if search_term:
+            search_filter = or_(
+                func.lower(Project.name).contains(search_term),
+                func.lower(func.coalesce(Project.description, "")).contains(search_term),
+            )
+            count_stmt = count_stmt.where(search_filter)
+            stmt = stmt.where(search_filter)
+
+        total = db.exec(count_stmt).one()
+
+        sort_col = _PROJECT_SORT_COLUMNS[sort_by]
+        order_clause = sort_col.asc() if order == "asc" else sort_col.desc()
+        stmt = stmt.group_by(Project.id).order_by(order_clause).offset(offset).limit(limit)
         rows = db.exec(stmt).all()
         data = [
             {

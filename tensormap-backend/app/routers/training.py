@@ -153,18 +153,18 @@ async def start_training(request: TrainingStartRequest, db: Session = Depends(ge
 @router.get("/training-jobs")
 def list_training_jobs(
     model_name: str = Query(...),
+    status: TrainingStatus | None = Query(None),
     db: Session = Depends(get_db),
 ) -> JSONResponse:
-    """List all jobs for a model, most recently started first."""
+    """List jobs for a model with optional status filtering, most recently started first."""
     model = db.exec(select(ModelBasic).where(ModelBasic.model_name == model_name)).first()
     if model is None:
         raise AppException(404, "Model not found")
 
-    jobs = db.exec(
-        select(TrainingJob)
-        .where(TrainingJob.model_id == model.id)
-        .order_by(TrainingJob.started_at.desc(), TrainingJob.id.desc())
-    ).all()
+    stmt = select(TrainingJob).where(TrainingJob.model_id == model.id)
+    if status is not None:
+        stmt = stmt.where(TrainingJob.status == status)
+    jobs = db.exec(stmt.order_by(TrainingJob.started_at.desc(), TrainingJob.id.desc())).all()
     data = [
         {
             "job_id": j.id,

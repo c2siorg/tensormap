@@ -1,5 +1,6 @@
 import uuid as uuid_pkg
 from pathlib import Path
+from typing import Literal
 
 from fastapi import APIRouter, Depends, Form, Query, UploadFile
 from fastapi.responses import FileResponse, JSONResponse
@@ -99,10 +100,19 @@ def get_all_files(
     project_id: uuid_pkg.UUID | None = Query(None),
     offset: int = Query(0, ge=0),
     limit: int = Query(50, ge=1, le=100),
+    file_type: Literal["csv", "image"] | None = Query(None),
+    q: str | None = Query(None, description="Case-insensitive search on dataset filename"),
     db: Session = Depends(get_db),
 ):
-    """List uploaded files, optionally filtered by project."""
-    body, status_code = get_all_files_service(db, project_id=project_id, offset=offset, limit=limit)
+    """List uploaded files, optionally filtered by project, file type, or filename search."""
+    body, status_code = get_all_files_service(
+        db,
+        project_id=project_id,
+        offset=offset,
+        limit=limit,
+        file_type=file_type,
+        q=q,
+    )
     return JSONResponse(status_code=status_code, content=body)
 
 

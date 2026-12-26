@@ -11,6 +11,7 @@ from app.services.project import (
     delete_project_service,
     get_all_projects_service,
     get_project_by_id_service,
+    get_project_summary_service,
     update_project_service,
 )
 from app.shared.logging_config import get_logger
@@ -43,6 +44,13 @@ def get_all_projects(
 def get_project(project_id: uuid_pkg.UUID, db: Session = Depends(get_db)):
     """Retrieve a single project by its ID."""
     body, status_code = get_project_by_id_service(db, project_id=project_id)
+    return JSONResponse(status_code=status_code, content=body)
+
+
+@router.get("/project/{project_id}/summary")
+def get_project_summary(project_id: uuid_pkg.UUID, db: Session = Depends(get_db)):
+    """Retrieve an aggregated summary of a project's datasets, models, and training jobs."""
+    body, status_code = get_project_summary_service(db, project_id=project_id)
     return JSONResponse(status_code=status_code, content=body)
 
 

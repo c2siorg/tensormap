@@ -300,6 +300,19 @@ describe("TrainingMetricsChart Integration", () => {
     vi.clearAllMocks();
   });
 
+  it.each(["failed", "cancelled"] as const)(
+    "notifies the runs list when training is %s",
+    (status) => {
+      const onInterrupted = vi.fn();
+      const initial = vi.mocked(useTrainingMetrics).getMockImplementation()!("test-job", 50);
+      vi.mocked(useTrainingMetrics).mockReturnValue({ ...initial, status });
+      render(
+        <TrainingMetricsChart jobId="test-job" totalEpochs={50} onInterrupted={onInterrupted} />,
+      );
+      expect(onInterrupted).toHaveBeenCalledTimes(1);
+    },
+  );
+
   it("catchup event populates chart data", () => {
     const mockMetrics: EpochMetric[] = Array.from({ length: 10 }, (_, i) => ({
       epoch: i + 1,

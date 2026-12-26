@@ -367,3 +367,29 @@ def test_infinite_values_in_regression_target_are_blocking(tmp_path):
     assert issue["blocking"] is True
     assert issue["columns"] == ["target"]
     assert issue["count"] == 1
+
+
+def test_invalid_training_split_is_blocking(tmp_path):
+    for bad_split in (0.0, 100.0, -10.0, float("nan"), float("inf")):
+        body, status = _analyze(
+            tmp_path,
+            "x,y\n1,0\n2,1\n3,0\n4,1\n",
+            target="y",
+            problem_type=1,
+            training_split=bad_split,
+        )
+        assert status == 200
+        report = body["data"]
+        assert report["can_train"] is False
+        assert "invalid_training_split" in _issues(report)
+
+
+def test_boolean_and_nullable_numeric_columns_do_not_crash_isinf(tmp_path):
+    body, status = _analyze(
+        tmp_path,
+        "flag,score,y\ntrue,1.5,0\nfalse,,1\ntrue,2.5,0\nfalse,3.0,1\n",
+        target="y",
+        problem_type=1,
+    )
+    assert status == 200
+    assert body["data"]["summary"]["infinite_values"] == 0

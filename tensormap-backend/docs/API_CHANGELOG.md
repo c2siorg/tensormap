@@ -17,6 +17,8 @@
 | GET | /api/v1/data/process/class-imbalance/{file_id} | Target class distribution and imbalance analysis |
 | GET | /api/v1/data/process/stats/{file_id} | Column statistics |
 | GET | /api/v1/data/process/distribution/{file_id} | Feature distribution profiles and outlier statistics |
+| GET | /api/v1/data/process/{file_id}/outliers | Set `method` to `iqr`, `mad` or `both` (default). The thresholds default to `iqr_multiplier=1.5` and `z_threshold=3.5`. |
+| GET | /api/v1/data/process/drift/{file_id} | Compare a CSV with `baseline_file_id` or split one CSV into two samples. The default split uses the first 80% as the baseline. |
 | GET | /api/v1/data/process/correlation/{file_id} | Pairwise numeric correlation matrix |
 | GET | /api/v1/data/process/data_metrics/{file_id} | Data metrics and summary |
 | POST | /api/v1/data/process/target | Set target column |
@@ -55,13 +57,17 @@
 | Method | Endpoint | Description |
 |--------|----------|-------------|
 | POST | /api/v1/model/run | Start training job in background (returns 202 Accepted) |
-| GET | /api/v1/model/training-jobs | List training jobs for a model |
+| GET | /api/v1/model/training-jobs | Pass `model_name` to list runs, newest first. Each run includes `hyperparams`, `resumable` and `checkpoint_epoch`. |
 | GET | /api/v1/model/training-job/{job_id} | Get job status, hyperparams, and latest metrics |
 | GET | /api/v1/model/training-job/{job_id}/metrics | Full per-epoch metric history |
 | GET | /api/v1/model/training-job/{job_id}/reproducibility | Reproducibility metadata and snapshot details |
 | DELETE | /api/v1/model/training-job/{job_id} | Request job cancellation (204 No Content) |
 | POST | /api/v1/model/training-job/{job_id}/resume | Resume a failed or cancelled job from its latest checkpoint (202 Accepted) |
 | GET | /api/v1/model/compare | Compare training metrics across multiple jobs (max 5) |
+
+Use `accuracy` for classification (including images) and `mse` for regression. Before creating a job, `POST /api/v1/model/run` returns 400 if the saved metric is incompatible or a single flat input expects a different number of features from the CSV after excluding the target column.
+
+The run request accepts a learning rate override (`lr`) and the optional flags `early_stopping` and `reduce_lr_on_plateau`. The training screen offers loss and the selected metric as monitors, plus their validation counterparts when a validation split is available.
 
 ### Hyperparameter Tuning
 | Method | Endpoint | Description |
@@ -131,7 +137,8 @@ and 422 when `graph_ir` does not parse. It does not use the `{success, message, 
 
 ## Pagination
 
-Use `page` and `page_size` query params. Default page_size: 50, max page_size: 1000.
+- CSV previews use `page` (starting at 1) and `page_size` (default 50, maximum 1000).
+- Project lists use `offset` (starting at 0) and `limit` (default 50, range 1 to 100).
 
 ## WebSocket Events
 

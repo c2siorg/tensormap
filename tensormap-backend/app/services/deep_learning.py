@@ -12,11 +12,11 @@ from typing import Any
 
 from flatten_json import flatten
 from sqlalchemy import func
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlmodel import Session, select
 
 import app.shared.errors as errors
-from app.models import DataFile, ModelBasic, ModelConfigs
+from app.models import DataFile, ModelBasic, ModelConfigs, TrainingJob
 from app.services.code_generation import CodeGenerationError, generate_code
 from app.services.model_generation import model_generation
 from app.services.model_run import ModelRunError, model_run
@@ -39,7 +39,6 @@ from app.shared.constants import (
 from app.shared.enums import (
     CLASSIFICATION_LOSSES,
     LossFunction,
-    Metric,
     Optimizer,
     ProblemType,
     losses_for_problem_type,
@@ -467,11 +466,11 @@ def update_training_config_service(
         valid_opts = ", ".join(sorted(o.value for o in Optimizer))
         return _resp(400, False, f"Optimizer {config['optimizer']!r} is not supported. Choose one of: {valid_opts}.")
 
-    try:
-        Metric(config["metric"])
-    except ValueError:
-        valid_metrics = ", ".join(sorted(m.value for m in Metric))
-        return _resp(400, False, f"Metric {config['metric']!r} is not supported. Choose one of: {valid_metrics}.")
+    from app.shared.enums import validate_metric_for_problem_type
+
+    metric_err = validate_metric_for_problem_type(config["metric"], problem_type_id)
+    if metric_err is not None:
+        return _resp(400, False, metric_err)
 
     try:
         loss_enum = LossFunction(loss)
@@ -778,6 +777,8 @@ def get_available_model_list(
     db: Session, project_id: uuid_pkg.UUID | None = None, offset: int = 0, limit: int = 50
 ) -> tuple:
     """Return a paginated list of saved models with basic info (backward compatible)."""
+    if offset < 0 or not (1 <= limit <= 200):
+        return _resp(400, False, "Invalid pagination parameters: offset must be >= 0 and limit between 1 and 200")
     base_filter = select(ModelBasic).order_by(ModelBasic.created_on.desc())
     if project_id is not None:
         base_filter = base_filter.where(ModelBasic.project_id == project_id)
@@ -875,6 +876,8 @@ def get_training_history_service(
     db: Session, project_id: uuid_pkg.UUID | None = None, offset: int = 0, limit: int = 50
 ) -> tuple:
     """Return a paginated list of models with enriched metadata for training history view."""
+    if offset < 0 or not (1 <= limit <= 200):
+        return _resp(400, False, "Invalid pagination parameters: offset must be >= 0 and limit between 1 and 200")
     base_filter = select(ModelBasic).order_by(ModelBasic.created_on.desc())
     if project_id is not None:
         base_filter = base_filter.where(ModelBasic.project_id == project_id)
@@ -909,31 +912,28 @@ def delete_model_service(db: Session, model_id: int) -> tuple:
     Also deletes all export directories for this model's training jobs.
     Training jobs are automatically deleted via CASCADE DELETE on the FK constraint.
     """
-    model = db.get(ModelBasic, model_id)
-    if not model:
-        return _resp(404, False, "Model not found")
-
-    model_name = model.model_name
-
-    # Delete all exports for this model's training jobs before cascade deletion
     try:
-        from app.services.model_export import delete_model_exports
+        model = db.get(ModelBasic, model_id)
+        if not model:
+            return _resp(404, False, "Model not found")
+        model_name = model.model_name
+        # Collect IDs before the cascade so cleanup can wait for a successful commit.
+        job_ids = list(db.exec(select(TrainingJob.id).where(TrainingJob.model_id == model_id)).all())
+        db.delete(model)
+        db.commit()
+    except SQLAlchemyError:
+        db.rollback()
+        logger.exception("Failed to delete model id=%s", model_id)
+        return _resp(500, False, "Failed to delete model")
 
-        deleted_count = delete_model_exports(model_id, db)
+    try:
+        from app.services.model_export import delete_exports_for_job_ids
+
+        deleted_count = delete_exports_for_job_ids(job_ids)
         if deleted_count > 0:
             logger.info(f"Deleted {deleted_count} export directories for model {model_id}")
     except Exception as e:
         logger.warning(f"Failed to delete exports for model {model_id}: {e}")
-        # Continue with model deletion even if export cleanup fails
-
-    # Delete the model - CASCADE will automatically delete training_job and training_metric records
-    try:
-        db.delete(model)
-        db.commit()
-    except IntegrityError:
-        db.rollback()
-        logger.exception("Failed to delete model id=%s", model_id)
-        return _resp(500, False, "Failed to delete model")
 
     # Best-effort removal of the JSON file — do not fail if already gone
     model_path = _validate_model_path(model_name)
@@ -952,7 +952,11 @@ def _validate_model_path(model_name: str) -> str:
     """
     path = os.path.realpath(os.path.join(MODEL_GENERATION_LOCATION, model_name + MODEL_GENERATION_TYPE))
     base_dir = os.path.realpath(MODEL_GENERATION_LOCATION)
-    if not path.startswith(base_dir + os.sep) and path != base_dir:
+    try:
+        contained = os.path.commonpath([base_dir, path]) == base_dir and path != base_dir
+    except ValueError:
+        contained = False
+    if not contained:
         raise ValueError("Invalid model path: escapes model directory")
     return path
 

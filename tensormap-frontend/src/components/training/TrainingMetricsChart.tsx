@@ -23,6 +23,7 @@ export default function TrainingMetricsChart({
   jobId,
   totalEpochs,
   onComplete,
+  onInterrupted,
   onResumed,
 }: TrainingMetricsChartProps) {
   const {
@@ -45,6 +46,10 @@ export default function TrainingMetricsChart({
       onComplete(jobId);
     }
   }, [isCompleted, jobId, onComplete]);
+
+  useEffect(() => {
+    if (status === "failed" || status === "cancelled") onInterrupted?.();
+  }, [status, onInterrupted]);
 
   // Calculate elapsed time
   const elapsedTime = useMemo(() => {

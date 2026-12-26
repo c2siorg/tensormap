@@ -2,7 +2,7 @@
 name = "tensormap-backend"
 version = "0.1.0"
 description = "TensorMap Python Server"
-requires-python = ">=3.12"
+requires-python = ">=3.12,<3.13"
 dependencies = [
     "fastapi>=0.115",
     "uvicorn[standard]>=0.34",
@@ -22,7 +22,10 @@ dependencies = [
     "Jinja2>=3.1",
     "python-multipart>=0.0.9",
     "Werkzeug>=3.0",
+    # onnx 1.19.0 needs ml-dtypes>=0.5, but tensorflow 2.16 requires 0.3.x
+    # https://github.com/onnx/tensorflow-onnx/issues/2504
     "tf2onnx>=1.16",
+    "onnx>=1.17,<1.19",
     "scikit-learn>=1.4",
     "scipy>=1.11",
 ]

@@ -7,6 +7,7 @@ the request/persistence behaviour without spinning up a real Keras run.
 import asyncio
 import threading
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from unittest.mock import Mock
 
 import pytest
@@ -22,14 +23,26 @@ from app.services.training_service import orphan_recovery
 BASE = "/api/v1/model"
 
 
-def _seed_model(session: Session, name: str = "m1") -> ModelBasic:
+def _seed_model(
+    session: Session,
+    name: str = "m1",
+    *,
+    columns: list[str] | None = None,
+    graph_ir: dict | None = None,
+) -> ModelBasic:
     """Create a fully-configured model (with project + dataset) ready to train."""
     project = Project(name="proj")
     session.add(project)
     session.commit()
     session.refresh(project)
 
-    data_file = DataFile(file_name="d.csv", file_type="csv", disk_name="d.csv", project_id=project.id)
+    data_file = DataFile(
+        file_name="d.csv",
+        file_type="csv",
+        disk_name="d.csv",
+        project_id=project.id,
+        columns=columns,
+    )
     session.add(data_file)
     session.commit()
     session.refresh(data_file)
@@ -46,6 +59,7 @@ def _seed_model(session: Session, name: str = "m1") -> ModelBasic:
         epochs=1,
         batch_size=32,
         loss="sparse_categorical_crossentropy",
+        graph_ir=graph_ir,
     )
     session.add(model)
     session.commit()
@@ -167,6 +181,59 @@ def test_blocking_quality_report_prevents_training_job_creation(
     assert db_session.exec(select(TrainingJob)).all() == []
 
 
+def _input_graph(features: int) -> dict:
+    return {
+        "version": "1.0",
+        "nodes": [
+            {"id": "n0", "node_params": {"layer_type": "input", "shape": features}},
+            {"id": "n1", "node_params": {"layer_type": "dense", "units": 3, "activation": "softmax"}},
+        ],
+        "edges": [{"id": "e0", "source_id": "n0", "target_id": "n1"}],
+    }
+
+
+@pytest.fixture
+def current_csv(tmp_path, monkeypatch, _no_background_training):
+    from app.services.dataset_quality import analyze_dataset_quality
+
+    monkeypatch.setattr("app.routers.training.analyze_dataset_quality", analyze_dataset_quality)
+    settings = Mock(upload_folder=str(tmp_path), max_content_length=1024)
+    monkeypatch.setattr("app.services.dataset_quality.get_settings", lambda: settings)
+    (tmp_path / "d.csv").write_text("a,b,c,d,e,label\n" + "1,2,3,4,5,0\n2,3,4,5,6,1\n" * 10)
+
+
+def test_start_training_rejects_feature_count_mismatch(client, db_session, _no_background_training, current_csv):
+    _seed_model(
+        db_session,
+        "shape-mismatch",
+        columns=["a", "b", "c", "d", "label"],  # Stale metadata suggests the model fits.
+        graph_ir=_input_graph(4),
+    )
+
+    response = client.post(f"{BASE}/run", json={"model_name": "shape-mismatch"})
+
+    assert response.status_code == 400
+    message = response.json()["message"]
+    assert "expects 4 input features" in message
+    assert "5 feature columns" in message
+    assert "label" in message
+    _no_background_training.assert_not_called()
+    assert db_session.exec(select(TrainingJob)).all() == []
+
+
+def test_start_training_accepts_matching_feature_count(client, db_session, current_csv):
+    _seed_model(
+        db_session,
+        "shape-match",
+        columns=["a", "b", "c", "d", "label"],
+        graph_ir=_input_graph(5),
+    )
+
+    response = client.post(f"{BASE}/run", json={"model_name": "shape-match"})
+
+    assert response.status_code == 202
+
+
 def test_start_training_unknown_model_404(client, db_session):
     resp = client.post(f"{BASE}/run", json={"model_name": "does-not-exist"})
     assert resp.status_code == 404
@@ -265,6 +332,24 @@ def test_list_jobs_for_model(client, db_session):
     assert len(data) == 3
     starts = [row["started_at"] for row in data]
     assert starts == sorted(starts, reverse=True)  # most recent first
+    assert all("resumable" in row and "checkpoint_epoch" in row for row in data)
+    assert all(row["hyperparams"] == {} for row in data)
+
+
+def test_list_jobs_reports_resume_state(client, db_session, monkeypatch):
+    model = _seed_model(db_session, "m1")
+    job = _seed_job(db_session, model.id, TrainingStatus.CANCELLED)
+    monkeypatch.setattr(
+        "app.services.training_resume.latest_checkpoint",
+        lambda job_id: (Path("/tmp/checkpoint.keras"), 4),
+    )
+
+    resp = client.get(f"{BASE}/training-jobs", params={"model_name": "m1"})
+
+    row = resp.json()["data"][0]
+    assert row["job_id"] == job.id
+    assert row["resumable"] is True
+    assert row["checkpoint_epoch"] == 4
 
 
 def test_start_training_missing_training_split_400(client, db_session):
@@ -301,3 +386,13 @@ def test_start_training_with_hyperparameter_overrides_stored_in_job(client, db_s
         "epochs": 25,
         "batch_size": 64,
     }
+
+
+def test_parse_max_concurrent_jobs_handles_invalid_and_non_positive():
+    from app.services.training_service import _parse_max_concurrent_jobs
+
+    assert _parse_max_concurrent_jobs(None) == 3
+    assert _parse_max_concurrent_jobs("5") == 5
+    assert _parse_max_concurrent_jobs("0") == 1
+    assert _parse_max_concurrent_jobs("-2") == 1
+    assert _parse_max_concurrent_jobs("invalid") == 3

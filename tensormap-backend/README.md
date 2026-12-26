@@ -1,6 +1,6 @@
 ## Backend setup and architecture
 
-First, make sure you have PostgreSQL server and Python 3.12+ installed in your system.
+First, make sure you have PostgreSQL server and Python 3.12 installed in your system.
 
 ### Starting the Server using Docker
 
@@ -28,7 +28,7 @@ docker run -d \
 1. Install [uv](https://docs.astral.sh/uv/getting-started/installation/)
 2. Install dependencies:
    ```bash
-   uv sync
+   uv sync --python 3.12
    ```
 3. Copy `.env.example` to `.env` and configure:
    ```

@@ -15,6 +15,7 @@ import numpy as np
 import tensorflow as tf
 
 from app.callbacks.metrics_callback import schedule_room_emit
+from app.shared.training_events import training_event
 
 logger = logging.getLogger(__name__)
 
@@ -106,13 +107,13 @@ class ReduceLROnPlateauCallback(tf.keras.callbacks.ReduceLROnPlateau):
                     self.sio,
                     self.loop,
                     self.job_id,
-                    {
-                        "job_id": self.job_id,
-                        "type": "learning_rate_reduced",
-                        "epoch": epoch + 1,
-                        "old_lr": old_lr,
-                        "new_lr": current_lr,
-                    },
+                    training_event(
+                        self.job_id,
+                        "learning_rate_reduced",
+                        epoch=epoch + 1,
+                        old_lr=old_lr,
+                        new_lr=current_lr,
+                    ),
                 )
 
 

@@ -218,7 +218,15 @@ async def cancel_tuning(tuning_id: str, db: Session = Depends(get_db)) -> Respon
             try:
                 await sio.emit(
                     SOCKETIO_LISTENER,
-                    training_event(job.id, "status", status="cancelled"),
+                    training_event(
+                        job.id,
+                        "status",
+                        status="cancelled",
+                        phase=None,
+                        epoch=None,
+                        batch=None,
+                        steps=None,
+                    ),
                     room=job.id,
                     namespace=SOCKETIO_DL_NAMESPACE,
                 )

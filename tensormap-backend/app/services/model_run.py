@@ -348,13 +348,27 @@ def _build_training_callbacks(
     from app.services.training_service import make_session
 
     loop = _training_loop_ctx.get()
+    # Order matters: CancellationCheckCallback runs first; ReduceLROnPlateauCallback
+    # updates optimizer LR / logs["lr"] before MetricsCallback persists epoch metrics;
+    # EarlyStopping and BestModelCheckpoint restore optimal weights (and persist
+    # best_checkpoint) on train end BEFORE MetricsCallback saves model.keras and
+    # emits the terminal "completed" status.
     callbacks: list[tf.keras.callbacks.Callback] = [
-        MetricsCallback(job_id, make_session, sio, loop),
         CancellationCheckCallback(job_id, make_session),
     ]
 
     hyperparams = hyperparams or {}
     monitor_metric = "val_loss" if has_validation else "loss"
+
+    lr_cb = create_lr_scheduler_callback(
+        job_id=job_id,
+        hyperparams=hyperparams,
+        has_validation=has_validation,
+        sio_instance=sio,
+        loop=loop,
+    )
+    if lr_cb is not None:
+        callbacks.append(lr_cb)
 
     if hyperparams.get("early_stopping"):
         raw_patience = hyperparams.get("early_stopping_patience")
@@ -395,15 +409,7 @@ def _build_training_callbacks(
             )
         )
 
-    lr_cb = create_lr_scheduler_callback(
-        job_id=job_id,
-        hyperparams=hyperparams,
-        has_validation=has_validation,
-        sio_instance=sio,
-        loop=loop,
-    )
-    if lr_cb is not None:
-        callbacks.append(lr_cb)
+    callbacks.append(MetricsCallback(job_id, make_session, sio, loop))
 
     return callbacks
 

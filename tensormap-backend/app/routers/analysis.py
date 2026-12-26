@@ -580,6 +580,16 @@ async def get_residuals(
     return JSONResponse(status_code=200, content={**result, "cached": False})
 
 
+_CSV_FORMULA_PREFIXES = ("=", "+", "-", "@", "\t", "\r")
+
+
+def _csv_safe_cell(value: object) -> object:
+    """Prefix string values starting with spreadsheet formula triggers to prevent CSV injection."""
+    if isinstance(value, str) and value.startswith(_CSV_FORMULA_PREFIXES):
+        return f"'{value}"
+    return value
+
+
 @router.get("/{job_id}/export")
 def export_analysis(
     job_id: str,
@@ -621,7 +631,7 @@ def export_analysis(
     writer.writerow(("analysis", "field", "type", "value"))
     for result_name, result in results.items():
         for field, node_type, value in _flatten_export_value(result):
-            writer.writerow((result_name, field, node_type, value))
+            writer.writerow(tuple(_csv_safe_cell(cell) for cell in (result_name, field, node_type, value)))
     return Response(
         content=output.getvalue(),
         media_type="text/csv; charset=utf-8",

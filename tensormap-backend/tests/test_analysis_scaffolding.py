@@ -46,24 +46,23 @@ def completed_job(db_session: Session):
 
 
 def test_analysis_routes_exist(completed_job):
-    """All 3 analysis routes should exist and not return 404."""
+    """Analysis routes exist and report missing artifacts with the API's 404 contract."""
     job_id = completed_job
 
-    # Confusion matrix — now attempts real computation but will fail with 500
-    # due to missing model file (no trained model in scaffolding test).
-    # The important thing is the route exists (not 404).
+    # The job exists, but this scaffolding fixture has no model artifact or dataset.
+    # These endpoints distinguish that case from an unknown job with a clear 404.
     response = client.get(f"/api/v1/model/analysis/{job_id}/confusion-matrix")
-    assert response.status_code != 404, "Route should exist"
-    # Will be 500 because model file doesn't exist
+    assert response.status_code == 404
+    assert response.json()["detail"] == "Model artifact or dataset not found"
 
-    # Feature importance — will return 202 (starts background computation)
+    # Feature importance starts its asynchronous computation.
     response = client.get(f"/api/v1/model/analysis/{job_id}/feature-importance")
-    assert response.status_code != 404, "Route should exist"
+    assert response.status_code == 202
 
-    # Predictions — now implemented (Week 10), will return 500 due to missing model file
+    # Predictions also require a model artifact and dataset.
     response = client.get(f"/api/v1/model/analysis/{job_id}/predictions")
-    assert response.status_code != 404, "Route should exist"
-    # Will be 500 because model file doesn't exist
+    assert response.status_code == 404
+    assert response.json()["detail"] == "Model artifact or dataset not found"
 
 
 def test_analysis_requires_completed_job(db_session: Session):
@@ -118,13 +117,15 @@ def test_predictions_accepts_pagination_params(completed_job):
     """Predictions route should accept offset and limit query parameters."""
     job_id = completed_job
 
-    # Test with default params - will return 500 because model file doesn't exist
+    # Valid pagination reaches the missing-artifact check for this untrained job.
     response = client.get(f"/api/v1/model/analysis/{job_id}/predictions")
-    assert response.status_code == 500  # Implementation exists but no model file
+    assert response.status_code == 404
+    assert response.json()["detail"] == "Model artifact or dataset not found"
 
-    # Test with custom params - will also return 500
+    # Custom valid pagination reaches the same missing-artifact response.
     response = client.get(f"/api/v1/model/analysis/{job_id}/predictions?offset=10&limit=50")
-    assert response.status_code == 500
+    assert response.status_code == 404
+    assert response.json()["detail"] == "Model artifact or dataset not found"
 
     # Test with invalid params (limit too high)
     response = client.get(f"/api/v1/model/analysis/{job_id}/predictions?limit=200")

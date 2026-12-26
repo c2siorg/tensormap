@@ -115,6 +115,35 @@ class TestSaveModelArtifact:
 
 
 class TestMetricsCallbackCompletionOrdering:
+    def test_commit_failure_removes_artifact(self, training_session_factory, tmp_path):
+        job_id = _seed_job(training_session_factory, status=TrainingStatus.RUNNING)
+
+        session = MagicMock()
+        session.execute.return_value.rowcount = 1
+        session.commit.side_effect = RuntimeError("database unavailable")
+        session_context = MagicMock()
+        session_context.__enter__.return_value = session
+        session_context.__exit__.return_value = False
+
+        cb = MetricsCallback(
+            job_id,
+            MagicMock(return_value=session_context),
+            MagicMock(),
+            loop=MagicMock(),
+        )
+        model = MagicMock()
+        model.save.side_effect = lambda p: Path(p).write_bytes(b"keras-bytes")
+        cb.set_model(model)
+
+        with (
+            patch("app.services.model_export.EXPORTS_BASE", tmp_path),
+            pytest.raises(RuntimeError, match="database unavailable"),
+        ):
+            cb.finalize_training(model)
+
+        session.rollback.assert_called_once()
+        assert not (tmp_path / job_id / "model.keras").exists()
+
     def test_save_failure_is_not_swallowed_and_does_not_mark_completed(self, training_session_factory, tmp_path):
         job_id = _seed_job(training_session_factory, status=TrainingStatus.RUNNING)
         cb = MetricsCallback(job_id, training_session_factory, MagicMock(), loop=None)

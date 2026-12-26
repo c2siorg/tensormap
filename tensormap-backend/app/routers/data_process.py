@@ -59,9 +59,9 @@ def get_dataset_quality(
     return JSONResponse(status_code=status_code, content=body)
 
 
-@router.get("/data/process/{file_id}/class-imbalance")
 @router.get("/data/process/class-imbalance/{file_id}")
-@router.get("/data/process/imbalance/{file_id}")
+@router.get("/data/process/{file_id}/class-imbalance", deprecated=True, include_in_schema=False)
+@router.get("/data/process/imbalance/{file_id}", deprecated=True, include_in_schema=False)
 def get_class_imbalance(
     file_id: uuid_pkg.UUID,
     target_field: str | None = Query(None),

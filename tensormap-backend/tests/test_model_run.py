@@ -458,6 +458,18 @@ class TestTabularValidationData:
 
 
 class TestPrepareTrainingDataBoundaryChecks:
+    def test_prepare_training_data_encodes_numeric_classification_labels(self):
+        df = pd.DataFrame({"feat": [1, 2, 3, 4], "target": [10, 30, 10, 30]})
+        with patch("app.services.model_run._model_result"):
+            x_train, y_train, x_test, y_test = _prepare_training_data(
+                df,
+                "target",
+                training_split=50,
+                encode_target=True,
+            )
+
+        assert set(np.concatenate([y_train, y_test]).tolist()) == {0, 1}
+
     def test_prepare_training_data_raises_on_empty_dataset(self):
         df = pd.DataFrame({"feat": [None, None], "target": [1, 2]})
         with (

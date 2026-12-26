@@ -207,6 +207,27 @@ class TestAnalysisCacheConcurrency:
 
 
 class TestConfusionMatrixMissingClasses:
+    def test_confusion_matrix_rejects_out_of_range_observed_labels(self, isolated_session_factory):
+        job_id = _seed_completed_job(isolated_session_factory)
+        service = InterpretabilityService()
+
+        with (
+            patch.object(
+                service,
+                "_evaluate_model_on_test_data",
+                return_value=(
+                    np.array([0, 1]),
+                    np.array([0, 3]),
+                    np.array([[0.8, 0.2], [0.1, 0.9]]),
+                    ["cat", "dog"],
+                    "classification",
+                ),
+            ),
+            isolated_session_factory() as session,
+            pytest.raises(ValueError, match="inconsistent with 2 class names"),
+        ):
+            service._compute_confusion_matrix_sync(job_id, session)
+
     def test_confusion_matrix_succeeds_when_class_absent_from_test_split_and_predictions(
         self, isolated_session_factory
     ):

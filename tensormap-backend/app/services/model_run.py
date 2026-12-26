@@ -462,7 +462,7 @@ def model_run(
         _training_loop_ctx.reset(token)
 
 
-def _prepare_training_data(features, target_field, training_split):
+def _prepare_training_data(features, target_field, training_split, *, encode_target=False):
     """Prepare training data with transparent logging of dropped rows (Issue #5).
 
     Instead of silently dropping rows with missing values, this function logs
@@ -501,8 +501,8 @@ def _prepare_training_data(features, target_field, training_split):
 
     X = features.drop(target_field, axis=1)
     y = features[target_field]
-    # Encode string labels to integers for categorical targets
-    if not pd.api.types.is_numeric_dtype(y):
+    # Encode categorical labels to contiguous integers for classification targets.
+    if encode_target or not pd.api.types.is_numeric_dtype(y):
         y = pd.Categorical(y).codes
 
     ts = float(training_split)
@@ -671,7 +671,10 @@ def _run(model_name: str, db: Session, job_id: str | None = None, resume: bool =
 
         # Issue #5: use _prepare_training_data for transparent missing-value handling
         x_training, y_training, x_testing, y_testing = _prepare_training_data(
-            features, model_configs.target_field, training_split
+            features,
+            model_configs.target_field,
+            training_split,
+            encode_target=model_configs.model_type == ProblemType.CLASSIFICATION,
         )
 
         effective_batch_size = batch_size if batch_size is not None else 32

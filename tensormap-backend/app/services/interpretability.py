@@ -505,11 +505,9 @@ class InterpretabilityService:
         X = features.drop(target_field, axis=1)
         y = features[target_field]
 
-        if not pd.api.types.is_numeric_dtype(y):
-            class_names = list(pd.Categorical(y).categories)
-            y = pd.Categorical(y).codes
-        else:
-            class_names = [str(c) for c in sorted(y.unique())]
+        categorical_y = pd.Categorical(y)
+        class_names = [str(c) for c in categorical_y.categories]
+        y = categorical_y.codes
 
         if encode_categoricals:
             for col in X.columns:
@@ -593,6 +591,22 @@ class InterpretabilityService:
         )
 
         labels = list(range(len(class_names))) if class_names else None
+        y_true_classes = np.asarray(y_true_classes).flatten()
+        y_pred_classes = np.asarray(y_pred_classes).flatten()
+
+        if labels:
+            observed_labels = np.concatenate([y_true_classes, y_pred_classes])
+            if (
+                not np.issubdtype(observed_labels.dtype, np.integer)
+                or np.any(~np.isfinite(observed_labels.astype(float)))
+                or np.any(observed_labels < 0)
+                or np.any(observed_labels >= len(labels))
+            ):
+                raise ValueError(
+                    f"Evaluated labels are inconsistent with {len(labels)} class names "
+                    f"(valid index range: 0-{len(labels) - 1})."
+                )
+
         cm = confusion_matrix(y_true_classes, y_pred_classes, labels=labels)
         report = classification_report(
             y_true_classes,

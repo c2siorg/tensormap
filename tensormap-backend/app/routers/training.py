@@ -10,7 +10,11 @@ jobs; there is no per-user authorization to enforce.
 """
 
 import asyncio
+import csv
+import io
+import json
 import math
+from typing import Literal
 
 from fastapi import APIRouter, Depends, Query
 from fastapi.concurrency import run_in_threadpool
@@ -275,39 +279,8 @@ async def resume_training_job(job_id: str, db: Session = Depends(get_db)) -> JSO
     )
 
 
-@router.get("/compare")
-def compare_jobs(
-    job_ids: str = Query(..., description="Comma-separated list of training job UUIDs"),
-    metric: str = Query("val_loss", description="Metric to compare"),
-    db: Session = Depends(get_db),
-) -> JSONResponse:
-    """Aggregates metrics for multiple jobs for overlay chart comparison.
-
-    Returns training metrics for up to 5 jobs, enabling multi-run comparison charts.
-
-    Args:
-        job_ids: Comma-separated list of training_job UUIDs (max 5)
-        metric: Metric to compare (default: val_loss)
-
-    Returns:
-        {
-            "success": true,
-            "message": "Comparison data retrieved",
-            "data": {
-                "jobs": [
-                    {
-                        "job_id": "abc",
-                        "hyperparams": {"optimizer": "adam", "lr": 0.001, ...},
-                        "metrics": [
-                            {"epoch": 1, "val_loss": 0.5, "val_accuracy": 0.8, ...},
-                            ...
-                        ]
-                    },
-                    ...
-                ]
-            }
-        }
-    """
+def _build_compare_jobs_data(job_ids: str, db: Session) -> list[dict]:
+    """Validate job_ids and return ordered per-job metric histories for comparison."""
     from app.models.training_metric import TrainingMetric
 
     # Parse, deduplicate (preserving order), and validate job_ids
@@ -359,7 +332,89 @@ def compare_jobs(
             }
         )
 
+    return result_jobs
+
+
+@router.get("/compare")
+def compare_jobs(
+    job_ids: str = Query(..., description="Comma-separated list of training job UUIDs"),
+    metric: str = Query("val_loss", description="Metric to compare"),
+    db: Session = Depends(get_db),
+) -> JSONResponse:
+    """Aggregates metrics for multiple jobs for overlay chart comparison.
+
+    Returns training metrics for up to 5 jobs, enabling multi-run comparison charts.
+
+    Args:
+        job_ids: Comma-separated list of training_job UUIDs (max 5)
+        metric: Metric to compare (default: val_loss)
+
+    Returns:
+        {
+            "success": true,
+            "message": "Comparison data retrieved",
+            "data": {
+                "jobs": [
+                    {
+                        "job_id": "abc",
+                        "hyperparams": {"optimizer": "adam", "lr": 0.001, ...},
+                        "metrics": [
+                            {"epoch": 1, "val_loss": 0.5, "val_accuracy": 0.8, ...},
+                            ...
+                        ]
+                    },
+                    ...
+                ]
+            }
+        }
+    """
+    result_jobs = _build_compare_jobs_data(job_ids, db)
     return JSONResponse(
         status_code=200,
         content=_envelope("Comparison data retrieved", {"jobs": result_jobs, "metric": metric}),
+    )
+
+
+@router.get("/compare/export")
+def export_compare_jobs(
+    job_ids: str = Query(..., description="Comma-separated list of training job UUIDs"),
+    metric: str = Query("val_loss", description="Metric to compare"),
+    format: Literal["json", "csv"] = Query("json", description="Export format: json or csv"),
+    db: Session = Depends(get_db),
+) -> Response:
+    """Download multi-run comparison metrics as JSON or CSV."""
+    result_jobs = _build_compare_jobs_data(job_ids, db)
+
+    if format == "json":
+        payload = {"metric": metric, "jobs": result_jobs}
+        return Response(
+            content=json.dumps(payload, allow_nan=False),
+            media_type="application/json",
+            headers={
+                "Content-Disposition": 'attachment; filename="training-comparison.json"',
+                "Access-Control-Expose-Headers": "Content-Disposition",
+            },
+        )
+
+    metric_names = sorted({key for job in result_jobs for entry in job["metrics"] for key in entry if key != "epoch"})
+    output = io.StringIO(newline="")
+    writer = csv.writer(output)
+    writer.writerow(["epoch", "job_id", "status", *metric_names])
+    for job in result_jobs:
+        for entry in job["metrics"]:
+            writer.writerow(
+                [
+                    entry["epoch"],
+                    job["job_id"],
+                    job["status"],
+                    *(entry.get(name, "") for name in metric_names),
+                ]
+            )
+    return Response(
+        content=output.getvalue(),
+        media_type="text/csv; charset=utf-8",
+        headers={
+            "Content-Disposition": 'attachment; filename="training-comparison.csv"',
+            "Access-Control-Expose-Headers": "Content-Disposition",
+        },
     )

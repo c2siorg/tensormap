@@ -13,7 +13,7 @@ from app.config import get_settings
 from app.models.data import DataFile
 from app.models.ml import ModelBasic
 from app.models.project import Project
-from app.models.training_job import TrainingJob
+from app.models.training_job import TrainingJob, TrainingStatus
 from app.schemas.project import ProjectCreateRequest, ProjectUpdateRequest
 from app.shared.constants import MODEL_GENERATION_LOCATION, MODEL_GENERATION_TYPE
 from app.shared.logging_config import get_logger
@@ -118,6 +118,70 @@ def get_project_by_id_service(db: Session, project_id: uuid_pkg.UUID) -> tuple:
     except SQLAlchemyError:
         logger.exception("Error fetching project")  # Issue #2: specific exception
         return _resp(500, False, "An error occurred while fetching the project")
+
+
+def get_project_summary_service(db: Session, project_id: uuid_pkg.UUID) -> tuple:
+    """Return an aggregated summary snapshot of a project's files, models, and training jobs."""
+    try:
+        project = db.get(Project, project_id)
+        if not project:
+            return _resp(404, False, "Project not found")
+
+        file_count = db.exec(select(func.count(DataFile.id)).where(DataFile.project_id == project_id)).one()
+        model_count = db.exec(select(func.count(ModelBasic.id)).where(ModelBasic.project_id == project_id)).one()
+
+        status_rows = db.exec(
+            select(TrainingJob.status, func.count(TrainingJob.id))
+            .join(ModelBasic, ModelBasic.id == TrainingJob.model_id)
+            .where(ModelBasic.project_id == project_id)
+            .group_by(TrainingJob.status)
+        ).all()
+        training_jobs_by_status = {status.value: 0 for status in TrainingStatus}
+        total_training_jobs = 0
+        for status, count in status_rows:
+            key = status.value if isinstance(status, TrainingStatus) else str(status)
+            training_jobs_by_status[key] = int(count)
+            total_training_jobs += int(count)
+
+        latest_row = db.exec(
+            select(TrainingJob, ModelBasic.model_name)
+            .join(ModelBasic, ModelBasic.id == TrainingJob.model_id)
+            .where(ModelBasic.project_id == project_id)
+            .order_by(TrainingJob.started_at.desc(), TrainingJob.id.desc())
+            .limit(1)
+        ).first()
+        latest_training_job = None
+        if latest_row is not None:
+            job, model_name = latest_row
+            latest_training_job = {
+                "job_id": job.id,
+                "model_id": job.model_id,
+                "model_name": model_name,
+                "status": job.status.value if isinstance(job.status, TrainingStatus) else str(job.status),
+                "started_at": job.started_at.replace(tzinfo=UTC).isoformat() if job.started_at else None,
+                "completed_at": job.completed_at.replace(tzinfo=UTC).isoformat() if job.completed_at else None,
+            }
+
+        return _resp(
+            200,
+            True,
+            "Project summary retrieved successfully",
+            {
+                "id": str(project.id),
+                "name": project.name,
+                "description": project.description,
+                "created_on": project.created_on.replace(tzinfo=UTC).isoformat() if project.created_on else None,
+                "updated_on": project.updated_on.replace(tzinfo=UTC).isoformat() if project.updated_on else None,
+                "file_count": int(file_count),
+                "model_count": int(model_count),
+                "total_training_jobs": total_training_jobs,
+                "training_jobs_by_status": training_jobs_by_status,
+                "latest_training_job": latest_training_job,
+            },
+        )
+    except SQLAlchemyError:
+        logger.exception("Error fetching project summary")
+        return _resp(500, False, "An error occurred while fetching the project summary")
 
 
 def update_project_service(db: Session, project_id: uuid_pkg.UUID, data: ProjectUpdateRequest) -> tuple:

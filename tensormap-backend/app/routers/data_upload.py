@@ -1,7 +1,10 @@
+import os
+import tempfile
 import uuid as uuid_pkg
+import zipfile
 from pathlib import Path
 
-from fastapi import APIRouter, Depends, Form, Query, UploadFile
+from fastapi import APIRouter, BackgroundTasks, Depends, Form, Query, UploadFile
 from fastapi.responses import FileResponse, JSONResponse
 from sqlmodel import Session, select
 from werkzeug.utils import secure_filename
@@ -106,24 +109,75 @@ def get_all_files(
     return JSONResponse(status_code=status_code, content=body)
 
 
+def _remove_temp_file(path: str) -> None:
+    """Remove a temporary archive file after the download response finishes."""
+    try:
+        os.unlink(path)
+    except OSError:
+        logger.warning("Failed to remove temporary download archive %s", path)
+
+
 @router.get("/data/upload/file/{file_id}/download")
-def download_file(file_id: uuid_pkg.UUID, db: Session = Depends(get_db)):
-    """Download the current saved CSV contents for a dataset."""
+def download_file(
+    file_id: uuid_pkg.UUID,
+    background_tasks: BackgroundTasks,
+    db: Session = Depends(get_db),
+):
+    """Download the current saved CSV dataset or a ZIP archive for an image dataset."""
     file = db.exec(select(DataFile).where(DataFile.id == file_id)).first()
     if file is None:
         return JSONResponse(
             status_code=404,
             content={"success": False, "message": "Dataset was not found.", "data": None},
         )
-    if file.file_type.lower() != "csv":
+
+    file_type = file.file_type.lower()
+    upload_folder = Path(get_settings().upload_folder).resolve()
+    target_path = (upload_folder / file.disk_name).resolve()
+
+    if file_type == "image":
+        if (
+            target_path == upload_folder
+            or upload_folder not in target_path.parents
+            or target_path.is_symlink()
+            or not target_path.is_dir()
+        ):
+            logger.warning("Image download directory unavailable for dataset id=%s", file_id)
+            return JSONResponse(
+                status_code=404,
+                content={"success": False, "message": "The dataset directory is unavailable.", "data": None},
+            )
+
+        with tempfile.NamedTemporaryFile(delete=False, suffix=".zip") as tmp_file:
+            tmp_zip_path = tmp_file.name
+
+        try:
+            with zipfile.ZipFile(tmp_zip_path, mode="w", compression=zipfile.ZIP_DEFLATED) as zf:
+                for entry in target_path.rglob("*"):
+                    if entry.is_symlink() or not entry.is_file():
+                        continue
+                    resolved = entry.resolve()
+                    if target_path not in resolved.parents:
+                        continue
+                    zf.write(resolved, arcname=entry.relative_to(target_path).as_posix())
+        except Exception:
+            _remove_temp_file(tmp_zip_path)
+            raise
+
+        safe_name = secure_filename(Path(file.file_name).name)
+        if safe_name.lower().endswith(".zip"):
+            safe_name = safe_name[:-4]
+        download_name = f"{safe_name or 'dataset'}.zip"
+        background_tasks.add_task(_remove_temp_file, tmp_zip_path)
+        return FileResponse(tmp_zip_path, media_type="application/zip", filename=download_name)
+
+    if file_type != "csv":
         return JSONResponse(
             status_code=400,
-            content={"success": False, "message": "Only CSV datasets can be downloaded as CSV.", "data": None},
+            content={"success": False, "message": "Only CSV and image datasets can be downloaded.", "data": None},
         )
 
-    upload_folder = Path(get_settings().upload_folder).resolve()
-    file_path = (upload_folder / file.disk_name).resolve()
-    if file_path == upload_folder or upload_folder not in file_path.parents or not file_path.is_file():
+    if target_path == upload_folder or upload_folder not in target_path.parents or not target_path.is_file():
         logger.warning("CSV download file unavailable for dataset id=%s", file_id)
         return JSONResponse(
             status_code=404,
@@ -134,7 +188,7 @@ def download_file(file_id: uuid_pkg.UUID, db: Session = Depends(get_db)):
     if safe_name.lower().endswith(".csv"):
         safe_name = safe_name[:-4]
     download_name = f"{safe_name or 'dataset'}.csv"
-    return FileResponse(file_path, media_type="text/csv", filename=download_name)
+    return FileResponse(target_path, media_type="text/csv", filename=download_name)
 
 
 @router.delete("/data/upload/file/{file_id}")

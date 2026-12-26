@@ -226,7 +226,14 @@ async def cancel_training_job(job: TrainingJob = Depends(get_job_or_404), db: Se
     already-finished job is a no-op (still 204).
     """
     if job.status in (TrainingStatus.PENDING, TrainingStatus.RUNNING):
-        update_job_status(job.id, TrainingStatus.CANCELLED, db)
+        transitioned = update_job_status(
+            job.id,
+            TrainingStatus.CANCELLED,
+            db,
+            allowed_statuses=(TrainingStatus.PENDING, TrainingStatus.RUNNING),
+        )
+        if not transitioned:
+            return Response(status_code=204)
         logger.info("Cancellation requested for job %s", job.id)
         from app.shared.constants import SOCKETIO_DL_NAMESPACE, SOCKETIO_LISTENER
         from app.shared.training_events import training_event

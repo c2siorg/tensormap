@@ -6,6 +6,9 @@ from sqlalchemy import text
 from sqlmodel import Session
 
 from app.database import get_db
+from app.shared.logging_config import get_logger
+
+logger = get_logger(__name__)
 
 router = APIRouter(tags=["health"])
 
@@ -23,4 +26,5 @@ def readiness_check(db: Session = Depends(get_db)):
         db.exec(text("SELECT 1"))
         return JSONResponse(status_code=200, content={"status": "ready", "database": "connected"})
     except Exception:
+        logger.exception("Readiness check failed: database connectivity error")
         return JSONResponse(status_code=503, content={"status": "not ready", "database": "disconnected"})

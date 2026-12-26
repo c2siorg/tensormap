@@ -64,8 +64,9 @@ def translate_params_to_ir(layer_type: str, raw_params: dict) -> NodeParams:
 
     ModelClass = _PARAM_MODELS[layer_type]
 
-    # Handle legacy format conversions
-    params_to_validate = dict(raw_params)
+    # The canvas sends null for a field the user cleared. Treat it as not set, so optional
+    # fields use their default and required ones are still reported as missing.
+    params_to_validate = {key: value for key, value in raw_params.items() if value is not None}
     params_to_validate["layer_type"] = layer_type
 
     # Legacy conversions for specific layer types

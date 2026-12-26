@@ -372,3 +372,65 @@ class TestCompareJobs:
             assert response.status_code == 200
             metrics = response.json()["data"]["jobs"][0]["metrics"]
             assert metrics[0]["loss"] is None
+
+    def test_compare_export_json(self, client, db_session):
+        """GET /model/compare/export?format=json returns downloadable JSON."""
+        model = _seed_model(db_session)
+        _seed_job_with_metrics(
+            db_session,
+            "exp-j1",
+            model.id,
+            {"optimizer": "adam", "lr": 0.001},
+            [{"epoch": 1, "loss": 0.5, "val_loss": 0.6}],
+        )
+
+        response = client.get(f"{BASE}/compare/export?job_ids=exp-j1&metric=val_loss&format=json")
+        assert response.status_code == 200
+        assert response.headers["content-type"].startswith("application/json")
+        assert "attachment;" in response.headers["content-disposition"]
+        assert "training-comparison.json" in response.headers["content-disposition"]
+        payload = response.json()
+        assert payload["metric"] == "val_loss"
+        assert len(payload["jobs"]) == 1
+        assert payload["jobs"][0]["job_id"] == "exp-j1"
+
+    def test_compare_export_csv(self, client, db_session):
+        """GET /model/compare/export?format=csv returns aligned per-epoch CSV."""
+        import csv
+        import io
+
+        model = _seed_model(db_session)
+        _seed_job_with_metrics(
+            db_session,
+            "exp-c1",
+            model.id,
+            {"optimizer": "adam"},
+            [{"epoch": 1, "loss": 0.5, "val_loss": 0.6}],
+        )
+        _seed_job_with_metrics(
+            db_session,
+            "exp-c2",
+            model.id,
+            {"optimizer": "sgd"},
+            [{"epoch": 1, "loss": 0.8}],
+        )
+
+        response = client.get(f"{BASE}/compare/export?job_ids=exp-c1,exp-c2&format=csv")
+        assert response.status_code == 200
+        assert response.headers["content-type"].startswith("text/csv")
+        assert "attachment;" in response.headers["content-disposition"]
+        assert "training-comparison.csv" in response.headers["content-disposition"]
+
+        rows = list(csv.DictReader(io.StringIO(response.text)))
+        assert len(rows) == 2
+        assert rows[0]["job_id"] == "exp-c1"
+        assert rows[0]["epoch"] == "1"
+        assert float(rows[0]["loss"]) == 0.5
+        assert float(rows[0]["val_loss"]) == 0.6
+        assert rows[1]["job_id"] == "exp-c2"
+        assert rows[1]["val_loss"] == ""
+
+    def test_compare_export_invalid_format_422(self, client):
+        """GET /model/compare/export rejects unsupported formats with 422."""
+        response = client.get(f"{BASE}/compare/export?job_ids=job-1&format=xml")
+        assert response.status_code == 422

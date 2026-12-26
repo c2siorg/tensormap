@@ -3,6 +3,7 @@ from fastapi.testclient import TestClient
 
 from app.ir.schema import ConcatenateParams, DenseParams, InputParams, IREdge, IRGraph, IRNode, validate_ir_graph
 from app.ir.translator import TranslationError, translate_params_to_ir
+from app.layers.registry import LAYER_REGISTRY
 from app.main import app
 
 client = TestClient(app)
@@ -172,6 +173,33 @@ def test_translate_params_invalid_units():
 def test_translate_params_unknown_activation():
     with pytest.raises(TranslationError):
         translate_params_to_ir("dense", {"units": 10, "activation": "unknown_activation_fn"})
+
+
+_REQUIRED_PARAMS = {
+    "input": {"shape": 10},
+    "dense": {"units": 4},
+    "conv2d": {"filters": 4},
+    "lstm": {"units": 4},
+    "gru": {"units": 4},
+    "simplernn": {"units": 4},
+    "embedding": {"input_dim": 10, "output_dim": 4},
+    "reshape": {"target_shape": "2,2"},
+}
+
+
+@pytest.mark.parametrize(
+    ("layer_type", "param"),
+    [(key, name) for key, spec in LAYER_REGISTRY.items() for name, p in spec.params.items() if not p.required],
+)
+def test_translate_params_cleared_optional_field_uses_default(layer_type, param):
+    params = translate_params_to_ir(layer_type, {**_REQUIRED_PARAMS.get(layer_type, {}), param: None})
+    assert getattr(params, param) == LAYER_REGISTRY[layer_type].params[param].default
+
+
+def test_translate_params_cleared_required_field_fails():
+    with pytest.raises(TranslationError) as exc_info:
+        translate_params_to_ir("dense", {"units": None})
+    assert exc_info.value.field_name == "units"
 
 
 def test_get_single_layer_200():

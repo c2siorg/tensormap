@@ -5,6 +5,7 @@ import shutil
 import uuid as uuid_pkg
 import zipfile
 import zlib
+from pathlib import PurePosixPath
 from typing import Any
 
 import pandas as pd
@@ -128,6 +129,7 @@ def add_file_service(db: Session, file_wrapper: Any, project_id: uuid_pkg.UUID |
             os.makedirs(extract_path, exist_ok=True)
             real_extract = os.path.realpath(extract_path)
             with zipfile.ZipFile(file_path, "r") as zf:
+                members_to_extract: list[str] = []
                 for member in zf.namelist():
                     info = zf.getinfo(member)
                     ext_attr = getattr(info, "external_attr", 0)
@@ -137,11 +139,16 @@ def add_file_service(db: Session, file_wrapper: Any, project_id: uuid_pkg.UUID |
                     if member_path != real_extract and not member_path.startswith(real_extract + os.sep):
                         return _resp(400, False, "Invalid ZIP: path traversal detected")
 
+                    parts = PurePosixPath(member.replace("\\", "/")).parts
+                    if any(part.startswith(".") or part == "__MACOSX" for part in parts):
+                        continue
+
                     total_extracted += info.file_size
                     if total_extracted > max_extracted:
                         return _resp(413, False, "ZIP too large after extraction. Maximum extracted size is 2 GB.")
+                    members_to_extract.append(member)
 
-                zf.extractall(extract_path)
+                zf.extractall(extract_path, members=members_to_extract)
             success = True
         except RuntimeError as exc:
             msg = str(exc).lower()

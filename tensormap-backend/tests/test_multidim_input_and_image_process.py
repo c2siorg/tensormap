@@ -345,3 +345,24 @@ class TestImagePropertiesEndpoints:
         assert exists is True
         assert total == 1
         assert classes == [{"name": "cats", "count": 1}]
+
+    def test_scan_image_classes_skips_hidden_files_and_dirs(self, tmp_path):
+        from app.services.image_process import _scan_image_classes
+
+        root = tmp_path / "imgs"
+        cats = root / "cats"
+        thumbs = cats / ".thumbnails"
+        nested = cats / "sub"
+        thumbs.mkdir(parents=True)
+        nested.mkdir(parents=True)
+        (cats / "real.png").write_bytes(b"png")
+        (nested / "nested.jpg").write_bytes(b"jpg")
+        (cats / "._real.png").write_bytes(b"junk")
+        (thumbs / "thumb.png").write_bytes(b"junk")
+        (root / ".hidden_cls").mkdir()
+        (root / ".hidden_cls" / "ignored.png").write_bytes(b"junk")
+
+        classes, total, exists = _scan_image_classes(root)
+        assert exists is True
+        assert total == 2
+        assert classes == [{"name": "cats", "count": 2}]

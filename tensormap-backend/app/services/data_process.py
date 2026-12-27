@@ -863,6 +863,8 @@ def _require_finite_values(series: pd.Series, col: str, operation: str) -> None:
 def _parse_finite_float(params: dict, key: str, default: float, operation: str) -> float:
     """Parse a numeric parameter and ensure it is a finite float."""
     raw = params.get(key, default)
+    if isinstance(raw, (bool, np.bool_)):
+        raise ValueError(f"{operation}: Parameter '{key}' must be a number, got {raw!r}.")
     try:
         value = float(raw)
     except (TypeError, ValueError) as exc:

@@ -383,12 +383,16 @@ class TestNumericAndClipGuards:
         [
             {"method": "iqr", "factor": -1.0},
             {"method": "iqr", "factor": "bad"},
+            {"method": "iqr", "factor": True},
             {"method": "zscore", "threshold": 0.0},
             {"method": "zscore", "threshold": -2.0},
+            {"method": "zscore", "threshold": True},
             {"method": "percentile", "lower_percentile": -1.0, "upper_percentile": 95.0},
             {"method": "percentile", "lower_percentile": 5.0, "upper_percentile": 101.0},
             {"method": "percentile", "lower_percentile": 90.0, "upper_percentile": 10.0},
             {"method": "percentile", "lower_percentile": 50.0, "upper_percentile": 50.0},
+            {"method": "percentile", "lower_percentile": False, "upper_percentile": 95.0},
+            {"method": "percentile", "lower_percentile": 5.0, "upper_percentile": True},
         ],
     )
     def test_clip_outliers_invalid_params_rejected(self, params):

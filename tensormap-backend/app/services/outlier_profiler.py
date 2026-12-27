@@ -5,6 +5,7 @@ Computes per-column outlier diagnostics using Tukey IQR fences and Modified Z-sc
 bounds, skewness, and severity levels.
 """
 
+import math
 import uuid as uuid_pkg
 from pathlib import Path
 from typing import Any, Literal
@@ -133,10 +134,10 @@ def profile_dataset_outliers(
     """Profile numeric outliers across all numeric columns of an uploaded CSV dataset."""
     if method not in ("iqr", "mad", "both"):
         return _response(400, False, "method must be one of 'iqr', 'mad', or 'both'.")
-    if iqr_multiplier <= 0.0:
-        return _response(400, False, "iqr_multiplier must be greater than 0.")
-    if z_threshold <= 0.0:
-        return _response(400, False, "z_threshold must be greater than 0.")
+    if isinstance(iqr_multiplier, bool) or not math.isfinite(iqr_multiplier) or iqr_multiplier <= 0.0:
+        return _response(400, False, "iqr_multiplier must be a finite number greater than 0.")
+    if isinstance(z_threshold, bool) or not math.isfinite(z_threshold) or z_threshold <= 0.0:
+        return _response(400, False, "z_threshold must be a finite number greater than 0.")
 
     data_file = db.exec(select(DataFile).where(DataFile.id == file_id)).first()
     if data_file is None:

@@ -5,6 +5,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 import pandas as pd
+import pytest
 from fastapi.testclient import TestClient
 from sqlmodel import Session
 
@@ -120,3 +121,15 @@ def test_outliers_endpoint_200_and_422(client: TestClient, db_session: Session, 
 
     bad_resp = client.get(f"/api/v1/data/process/{rec.id}/outliers?iqr_multiplier=0")
     assert bad_resp.status_code == 422
+
+
+@pytest.mark.parametrize("bad_value", [float("nan"), float("inf"), float("-inf"), True, False])
+def test_non_finite_or_bool_params_return_400(db_session: Session, tmp_path, bad_value):
+    rec = _seed_csv(db_session, tmp_path, pd.DataFrame({"val": [1.0, 2.0, 3.0, 100.0]}))
+    with patch("app.services.outlier_profiler.get_settings", return_value=SimpleNamespace(upload_folder=str(tmp_path))):
+        body_iqr, status_iqr = profile_dataset_outliers(db_session, rec.id, iqr_multiplier=bad_value)
+        body_z, status_z = profile_dataset_outliers(db_session, rec.id, z_threshold=bad_value)
+    assert status_iqr == 400
+    assert body_iqr["success"] is False
+    assert status_z == 400
+    assert body_z["success"] is False

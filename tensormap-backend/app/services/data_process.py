@@ -949,6 +949,11 @@ def _fill_missing(df: pd.DataFrame, col: str, params: dict | None) -> pd.DataFra
                         f"Fill Missing Values: Constant fill_value '{fill_val}' "
                         f"is not valid for numeric column '{col}'."
                     ) from err
+            if isinstance(fill_val, (bool, np.bool_)) or not math.isfinite(float(fill_val)):
+                raise ValueError(
+                    f"Fill Missing Values: Constant fill_value '{fill_val}' must be a finite number "
+                    f"for numeric column '{col}'."
+                )
         df[col] = df[col].fillna(fill_val)
     else:
         raise ValueError(f"Unknown fill strategy '{strategy}'. Valid: 'auto', 'mean', 'median', 'mode', 'constant'")

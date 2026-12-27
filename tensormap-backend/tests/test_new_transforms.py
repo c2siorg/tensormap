@@ -331,3 +331,13 @@ class TestNumericAndClipGuards:
         result, status_code = _run(df, "Clip Outliers", "val", params=params)
         assert status_code == 422
         assert result["success"] is False
+
+    @pytest.mark.parametrize("fill_value", [float("nan"), float("inf"), float("-inf"), "nan", "inf", "-inf"])
+    def test_fill_missing_constant_rejects_non_finite_numeric_values(self, fill_value):
+        df = pd.DataFrame({"val": [1.0, None, 3.0, 4.0]})
+        result, status_code = _run(
+            df, "Fill Missing Values", "val", params={"strategy": "constant", "fill_value": fill_value}
+        )
+        assert status_code == 422
+        assert result["success"] is False
+        assert "finite" in result["message"].lower()

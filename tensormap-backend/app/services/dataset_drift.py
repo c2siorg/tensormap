@@ -316,7 +316,12 @@ def compute_dataset_drift(
         col_base = frame_baseline[col]
         col_target = frame_target[col]
 
-        is_numeric = pd.api.types.is_numeric_dtype(col_base) and pd.api.types.is_numeric_dtype(col_target)
+        is_numeric = (
+            not pd.api.types.is_bool_dtype(col_base)
+            and not pd.api.types.is_bool_dtype(col_target)
+            and pd.api.types.is_numeric_dtype(col_base)
+            and pd.api.types.is_numeric_dtype(col_target)
+        )
 
         if is_numeric:
             col_base_num = pd.to_numeric(col_base, errors="coerce").replace([np.inf, -np.inf], np.nan)

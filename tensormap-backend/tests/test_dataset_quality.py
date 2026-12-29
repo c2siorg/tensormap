@@ -1,6 +1,7 @@
 """Tests for read-only training dataset quality reports."""
 
 import uuid
+import warnings
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
@@ -407,3 +408,19 @@ def test_boolean_and_nullable_numeric_columns_do_not_crash_isinf(tmp_path):
     )
     assert status == 200
     assert body["data"]["summary"]["infinite_values"] == 0
+
+
+def test_non_numeric_dataset_inf_mask_avoids_bool_inversion_warning(tmp_path):
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always", DeprecationWarning)
+        body, status = _analyze(
+            tmp_path,
+            "city,label\nparis,cat\ntokyo,dog\nlondon,\n",
+            target="label",
+            problem_type=1,
+        )
+
+    assert status == 200
+    assert body["data"]["summary"]["usable_rows"] == 2
+    assert body["data"]["summary"]["infinite_values"] == 0
+    assert not [w for w in caught if "Bitwise inversion" in str(w.message)]

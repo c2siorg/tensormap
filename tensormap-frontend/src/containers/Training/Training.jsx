@@ -129,6 +129,7 @@ export default function Training() {
   });
   const [isSavingConfig, setIsSavingConfig] = useState(false);
   const isSavingConfigRef = useRef(false);
+  const requestIdRef = useRef(0);
   const socketRef = useRef(null);
   const timeoutRef = useRef(null);
   const fetchModelsRef = useRef(null);
@@ -509,8 +510,23 @@ export default function Training() {
     [fileDetails, updateValidationErrors, setFieldsList, setTrainingConfig],
   );
 
+  const resetTrainingState = useCallback((clearRuns = false) => {
+    requestIdRef.current += 1;
+    clearTimeout(timeoutRef.current);
+    setIsLoading(false);
+    setActiveJobId(null);
+    setActiveTotalEpochs(0);
+    setCompletedJobInfo(null);
+    setResultValues([]);
+    setRunsError(null);
+    setAdvancedErrors({});
+    setRunsBusyJobId(null);
+    if (clearRuns) setRecentRuns([]);
+  }, []);
+
   const handleModelSelect = (value) => {
     setSelectedModel(value);
+    resetTrainingState(true);
     setConfigSaved(false);
     updateValidationErrors("model", value);
   };
@@ -604,6 +620,7 @@ export default function Training() {
       return;
     }
 
+    const requestId = ++requestIdRef.current;
     setResultValues([]);
     setIsLoading(true);
     setActiveJobId(null);
@@ -611,6 +628,7 @@ export default function Training() {
     setCompletedJobInfo(null); // Clear previous completed job
 
     timeoutRef.current = setTimeout(() => {
+      if (requestId !== requestIdRef.current) return;
       setIsLoading(false);
       setActiveJobId(null);
       setResultValues(["Training timed out. The model may still be running on the server."]);
@@ -623,12 +641,14 @@ export default function Training() {
 
     trainingRequest
       .then((job) => {
+        if (requestId !== requestIdRef.current) return;
         clearTimeout(timeoutRef.current);
         setActiveJobId(job.job_id);
         setRunsVersion((value) => value + 1);
         setIsLoading(false);
       })
       .catch((error) => {
+        if (requestId !== requestIdRef.current) return;
         clearTimeout(timeoutRef.current);
         logger.error(error);
         const message =
@@ -654,10 +674,7 @@ export default function Training() {
   ]);
 
   const handleClear = () => {
-    setResultValues([]);
-    setIsLoading(false);
-    setActiveJobId(null);
-    setCompletedJobInfo(null); // Also clear completed job info
+    resetTrainingState();
   };
 
   useEffect(() => {
@@ -678,6 +695,7 @@ export default function Training() {
       .catch((error) => {
         if (!cancelled) {
           logger.error("Failed to load recent runs:", error);
+          setRecentRuns([]);
           setRunsError(error.response?.data?.message ?? "Failed to load recent runs.");
         }
       })
@@ -692,10 +710,12 @@ export default function Training() {
 
   const handleResumeRun = useCallback(
     async (run) => {
+      const requestId = ++requestIdRef.current;
       setRunsBusyJobId(run.job_id);
       setRunsError(null);
       try {
         await resumeModelTraining(run.job_id);
+        if (requestId !== requestIdRef.current) return;
         setResultValues([]);
         setCompletedJobInfo(null);
         setActiveTotalEpochs(Number(run.hyperparams?.epochs) || Number(trainingConfig.epochs) || 0);
@@ -714,15 +734,18 @@ export default function Training() {
   );
 
   const handleCancelRun = useCallback(async (run) => {
+    const requestId = ++requestIdRef.current;
     setRunsBusyJobId(run.job_id);
     setRunsError(null);
     try {
       await cancelJob(run.job_id);
+      if (requestId !== requestIdRef.current) return;
       setRunsVersion((value) => value + 1);
     } catch (error) {
+      if (requestId !== requestIdRef.current) return;
       setRunsError(error.response?.data?.message ?? error.message ?? "Could not cancel training.");
     } finally {
-      setRunsBusyJobId(null);
+      if (requestId === requestIdRef.current) setRunsBusyJobId(null);
     }
   }, []);
 
@@ -740,6 +763,7 @@ export default function Training() {
           setTrainingHistory((prev) => prev.filter((m) => m.id !== model.id));
           if (selectedModel === model.value) {
             setSelectedModel(null);
+            resetTrainingState(true);
             setConfigSaved(false);
           }
         } else {
@@ -764,6 +788,7 @@ export default function Training() {
     selectedModel,
     setTrainingHistory,
     setDeleteConfirm,
+    resetTrainingState,
     setSelectedModel,
     setConfigSaved,
     setDeleteFeedback,
@@ -867,7 +892,12 @@ export default function Training() {
             <Button
               onClick={handleClear}
               disabled={
-                resultValues.length === 0 && !activeJobId && !completedJobInfo && !isLoading
+                resultValues.length === 0 &&
+                !activeJobId &&
+                !completedJobInfo &&
+                !isLoading &&
+                !runsError &&
+                Object.keys(advancedErrors).length === 0
               }
               variant="secondary"
             >

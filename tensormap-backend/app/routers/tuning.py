@@ -6,8 +6,13 @@ hyperparameter combinations.  Progress is streamed via Socket.IO to a
 """
 
 import asyncio
+import csv
+import io
+import json
+import re
 import uuid as uuid_pkg
 from datetime import UTC, datetime
+from typing import Literal
 
 from fastapi import APIRouter, Depends, Query
 from fastapi.responses import JSONResponse, Response
@@ -233,6 +238,92 @@ def get_tuning_session(tuning_id: str, db: Session = Depends(get_db)) -> JSONRes
         "trials": trial_data,
     }
     return JSONResponse(status_code=200, content=_envelope("Tuning session retrieved", data))
+
+
+def _escape_csv_cell(value: object) -> object:
+    """Neutralize formula-injection prefixes in CSV string cells/headers."""
+    if isinstance(value, str) and value and value[0] in ("=", "+", "-", "@", "\t", "\r"):
+        return f"'{value}"
+    return value
+
+
+@router.get("/tuning/{session_id}/export")
+def export_tuning_trials(
+    session_id: str,
+    format: Literal["json", "csv"] = Query("json", description="Export format: json or csv"),
+    db: Session = Depends(get_db),
+) -> Response:
+    """Download all trial results for a tuning session as JSON or CSV."""
+    ts = db.get(TuningSession, session_id)
+    if ts is None:
+        raise AppException(404, "Tuning session not found")
+
+    trials = db.exec(
+        select(TrainingJob).where(TrainingJob.tuning_session_id == session_id).order_by(TrainingJob.started_at)
+    ).all()
+
+    trial_data = []
+    for job in trials:
+        metric_val = resolve_trial_metric(db, job.id, ts.metric) if job.status == TrainingStatus.COMPLETED else None
+        duration_seconds = None
+        if job.started_at and job.completed_at:
+            duration_seconds = round((job.completed_at - job.started_at).total_seconds(), 3)
+        trial_data.append(
+            {
+                "job_id": job.id,
+                "status": job.status.value,
+                "hyperparams": job.hyperparams or {},
+                "metric_value": metric_val,
+                "duration_seconds": duration_seconds,
+                "started_at": isoformat_utc(job.started_at),
+                "completed_at": isoformat_utc(job.completed_at),
+            }
+        )
+
+    safe_id = re.sub(r"[^A-Za-z0-9_-]", "_", session_id)
+    if format == "json":
+        payload = {
+            "tuning_id": ts.id,
+            "metric": ts.metric,
+            "direction": ts.direction,
+            "strategy": ts.strategy.value,
+            "status": ts.status.value,
+            "trials": trial_data,
+        }
+        return Response(
+            content=json.dumps(payload, allow_nan=False),
+            media_type="application/json",
+            headers={
+                "Content-Disposition": f'attachment; filename="tuning-{safe_id}.json"',
+                "Access-Control-Expose-Headers": "Content-Disposition",
+            },
+        )
+
+    hp_keys = sorted({k for row in trial_data for k in row["hyperparams"]})
+    hp_headers = [_escape_csv_cell(f"hp_{k}") for k in hp_keys]
+    output = io.StringIO(newline="")
+    writer = csv.writer(output)
+    writer.writerow(["job_id", "status", "metric_value", "duration_seconds", "started_at", "completed_at", *hp_headers])
+    for row in trial_data:
+        writer.writerow(
+            [
+                _escape_csv_cell(row["job_id"]),
+                _escape_csv_cell(row["status"]),
+                "" if row["metric_value"] is None else row["metric_value"],
+                "" if row["duration_seconds"] is None else row["duration_seconds"],
+                row["started_at"] or "",
+                row["completed_at"] or "",
+                *(_escape_csv_cell(row["hyperparams"].get(k, "")) for k in hp_keys),
+            ]
+        )
+    return Response(
+        content=output.getvalue(),
+        media_type="text/csv; charset=utf-8",
+        headers={
+            "Content-Disposition": f'attachment; filename="tuning-{safe_id}.csv"',
+            "Access-Control-Expose-Headers": "Content-Disposition",
+        },
+    )
 
 
 @router.delete("/tuning/{tuning_id}", status_code=204)

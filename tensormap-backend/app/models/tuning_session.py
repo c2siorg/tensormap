@@ -12,6 +12,7 @@ from enum import StrEnum
 
 from sqlalchemy import JSON, Column, DateTime, ForeignKey, String
 from sqlalchemy import Enum as SAEnum
+from sqlalchemy.dialects.postgresql import UUID as PgUUID
 from sqlmodel import Field, SQLModel
 
 
@@ -66,6 +67,10 @@ class TuningSession(SQLModel, table=True):
             index=True,
             nullable=False,
         )
+    )
+    project_id: uuid_pkg.UUID | None = Field(
+        default=None,
+        sa_column=Column(PgUUID(as_uuid=True), ForeignKey("project.id", ondelete="CASCADE"), index=True, nullable=True),
     )
     strategy: TuningStrategy = Field(
         sa_column=Column(

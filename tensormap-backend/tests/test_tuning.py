@@ -592,6 +592,37 @@ class TestGetTuningSession:
         assert resp.status_code == 200
         assert resp.json()["data"]["created_at"].endswith("+00:00")
 
+    def test_get_tuning_session_reuses_best_job_from_trials(self, client, db_session, monkeypatch):
+        """GET populates best_hyperparams from the already-loaded trials without calling db.get for it."""
+        model = _seed_model(db_session, "best_reuse_model")
+        ts = _seed_tuning_session(db_session, model.id, status=TuningSessionStatus.COMPLETED)
+        job = _seed_job(
+            db_session,
+            model.id,
+            TrainingStatus.COMPLETED,
+            hyperparams={"optimizer": "sgd", "lr": 0.01},
+            tuning_session_id=ts.id,
+        )
+        ts.best_job_id = job.id
+        db_session.add(ts)
+        db_session.commit()
+
+        orig_get = db_session.get
+        get_calls = []
+
+        def tracked_get(entity, ident, *args, **kwargs):
+            get_calls.append((entity, ident))
+            return orig_get(entity, ident, *args, **kwargs)
+
+        monkeypatch.setattr(db_session, "get", tracked_get)
+
+        resp = client.get(f"{BASE}/tuning/{ts.id}")
+        assert resp.status_code == 200
+        data = resp.json()["data"]
+        assert data["best_job_id"] == job.id
+        assert data["best_hyperparams"] == {"optimizer": "sgd", "lr": 0.01}
+        assert not any(entity is TrainingJob and ident == job.id for entity, ident in get_calls)
+
     def test_get_tuning_session_404(self, client, db_session):
         """GET for non-existent session returns 404."""
         resp = client.get(f"{BASE}/tuning/nonexistent-id")

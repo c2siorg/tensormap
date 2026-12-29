@@ -149,10 +149,11 @@ def get_tuning_session(tuning_id: str, db: Session = Depends(get_db)) -> JSONRes
             }
         )
 
-    # Get best job hyperparams.
+    # Get best job hyperparams without an extra query when already in trials.
     best_hyperparams = None
     if ts.best_job_id:
-        best_job = db.get(TrainingJob, ts.best_job_id)
+        trials_by_id = {job.id: job for job in trials}
+        best_job = trials_by_id.get(ts.best_job_id) or db.get(TrainingJob, ts.best_job_id)
         if best_job:
             best_hyperparams = best_job.hyperparams
 

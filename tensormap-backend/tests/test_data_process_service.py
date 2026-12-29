@@ -1068,6 +1068,50 @@ class TestPreprocessData:
         assert pd.isna(saved[1])
         assert saved[2] == 1.0
 
+    @patch("app.services.data_process.get_settings")
+    def test_fill_missing_mode_preserves_leading_zeros(self, mock_settings, mock_db, file_id, sample_file, tmp_path):
+        """Fill Missing Values (mode) must not strip leading zeros from values like ZIP codes."""
+        csv_path = tmp_path / "zips.csv"
+        csv_path.write_text("customer,zip\nAsha,02139\nBen,\nCara,00501\nDev,02139\n", encoding="utf-8")
+        sample_file.disk_name = "zips.csv"
+        mock_settings.return_value.upload_folder = str(tmp_path)
+        mock_db.exec.return_value.first.side_effect = [sample_file, None]
+
+        t = MagicMock()
+        t.transformation = "Fill Missing Values"
+        t.feature = "zip"
+        t.params = {"strategy": "mode"}
+
+        body, status = preprocess_data(mock_db, file_id, [t])
+
+        assert status == 200
+        assert body["success"] is True
+        result = pd.read_csv(csv_path, dtype=str)
+        assert list(result["zip"]) == ["02139", "02139", "00501", "02139"]
+
+    @patch("app.services.data_process.get_settings")
+    def test_fill_missing_constant_preserves_leading_zeros(
+        self, mock_settings, mock_db, file_id, sample_file, tmp_path
+    ):
+        """Fill Missing Values (constant='00000') must preserve leading zeros in the filled CSV."""
+        csv_path = tmp_path / "zips.csv"
+        csv_path.write_text("customer,zip\nAsha,02139\nBen,\nCara,00501\n", encoding="utf-8")
+        sample_file.disk_name = "zips.csv"
+        mock_settings.return_value.upload_folder = str(tmp_path)
+        mock_db.exec.return_value.first.side_effect = [sample_file, None]
+
+        t = MagicMock()
+        t.transformation = "Fill Missing Values"
+        t.feature = "zip"
+        t.params = {"strategy": "constant", "fill_value": "00000"}
+
+        body, status = preprocess_data(mock_db, file_id, [t])
+
+        assert status == 200
+        assert body["success"] is True
+        result = pd.read_csv(csv_path, dtype=str)
+        assert list(result["zip"]) == ["02139", "00000", "00501"]
+
 
 class TestDataProcessPathAndPaginationGuards:
     def test_get_file_path_rejects_upload_root_and_traversal(self, tmp_path):

@@ -6,6 +6,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
+from app.callbacks.cancellation_callback import CancellationCheckCallback
 from app.callbacks.resume_checkpoint import (
     LatestCheckpointCallback,
     checkpoint_directory,
@@ -16,8 +17,10 @@ from app.exceptions import AppException
 from app.models.data import DataFile
 from app.models.ml import ModelBasic
 from app.models.training_job import TrainingJob, TrainingStatus
+from app.models.training_metric import TrainingMetric
 from app.services import training_resume
 from app.services.model_run import _run
+from app.services.training_service import get_job_metrics_grouped, update_job_status
 from app.shared.enums import ProblemType
 
 
@@ -131,6 +134,61 @@ def test_checkpoint_callback_failure_keeps_training_and_previous_checkpoint(expo
     assert not list(checkpoint_directory("job-1", export_base).glob(".epoch-*"))
 
 
+@pytest.mark.slow
+@pytest.mark.parametrize(
+    ("cancel_epoch", "cancel_batch", "expected_checkpoint"),
+    [
+        pytest.param(1, 0, 1, id="mid-epoch"),
+        pytest.param(2, 0, 2, id="mid-last-epoch"),
+        pytest.param(0, 3, 1, id="between-epochs"),
+        pytest.param(1, 2, 2, id="on-final-batch"),
+    ],
+)
+def test_cancelled_run_checkpoints_only_fully_trained_epochs(
+    training_session_factory, export_base, cancel_epoch, cancel_batch, expected_checkpoint
+):
+    """A cancelled run keeps the checkpoint of the last epoch that trained every batch."""
+    import numpy as np
+    import tensorflow as tf
+
+    with training_session_factory() as session:
+        job = TrainingJob(model_id=1, status=TrainingStatus.RUNNING)
+        session.add(job)
+        session.commit()
+        job_id = job.id
+
+    class CancelAfterBatch(tf.keras.callbacks.Callback):
+        def on_epoch_begin(self, epoch, logs=None) -> None:
+            self.epoch = epoch
+
+        def on_train_batch_end(self, batch, logs=None) -> None:
+            if (self.epoch, batch) == (cancel_epoch, cancel_batch):
+                with training_session_factory() as session:
+                    update_job_status(job_id, TrainingStatus.CANCELLED, session)
+
+    model = tf.keras.Sequential([tf.keras.layers.Input((2,)), tf.keras.layers.Dense(1)])
+    model.compile(optimizer="adam", loss="mse")
+    steps_per_epoch = 4
+    x = np.ones((steps_per_epoch * 8, 2), dtype="float32")
+    y = np.ones((steps_per_epoch * 8, 1), dtype="float32")
+    model.fit(
+        x,
+        y,
+        epochs=3,
+        batch_size=8,
+        verbose=0,
+        callbacks=[
+            CancellationCheckCallback(job_id, training_session_factory, check_interval_batches=1),
+            CancelAfterBatch(),
+            LatestCheckpointCallback(job_id, export_base),
+        ],
+    )
+
+    path, epoch = latest_checkpoint(job_id, export_base)
+    assert epoch == expected_checkpoint
+    assert int(tf.keras.models.load_model(path).optimizer.iterations) == expected_checkpoint * steps_per_epoch
+
+
 # ---------------------------------------------------------------------------
 # Resume validation
 # ---------------------------------------------------------------------------
@@ -235,6 +293,25 @@ def test_prepare_resume_rejects_exhausted_epochs(resume_job, training_session_fa
 
     assert excinfo.value.status_code == 400
     assert "nothing to resume" in excinfo.value.message
+
+
+def test_prepare_resume_drops_metrics_after_the_checkpoint(
+    resume_job, training_session_factory, export_base, monkeypatch
+):
+    job_id = resume_job["job_id"]
+    _write_checkpoint(export_base, job_id, 2)
+    monkeypatch.setattr(training_resume, "resolve_dataset_snapshot", _matching_dataset_snapshot)
+
+    with training_session_factory() as session:
+        for metric_job_id, epoch in [(job_id, 1), (job_id, 2), (job_id, 3), ("other-job", 3)]:
+            session.add(TrainingMetric(job_id=metric_job_id, epoch=epoch, metric_name="loss", metric_value=0.5))
+        session.commit()
+
+        training_resume.prepare_resume(session, job_id)
+
+    with training_session_factory() as session:
+        assert [row["epoch"] for row in get_job_metrics_grouped(job_id, session)] == [1, 2]
+        assert [row["epoch"] for row in get_job_metrics_grouped("other-job", session)] == [3]
 
 
 # ---------------------------------------------------------------------------

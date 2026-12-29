@@ -9,13 +9,14 @@ import math
 from datetime import UTC, datetime
 from typing import Any
 
-from sqlalchemy import update
+from sqlalchemy import delete, update
 from sqlmodel import Session
 
 from app.callbacks.resume_checkpoint import latest_checkpoint
 from app.exceptions import AppException
 from app.models.ml import ModelBasic
 from app.models.training_job import TrainingJob, TrainingStatus
+from app.models.training_metric import TrainingMetric
 from app.services.reproducibility import resolve_dataset_snapshot
 from app.services.training_service import check_concurrency_limit, is_training_active
 from app.shared.logging_config import get_logger
@@ -105,6 +106,7 @@ def _validate_resume_against_snapshot(db: Session, job: TrainingJob, model: Mode
 def prepare_resume(db: Session, job_id: str) -> dict[str, Any]:
     """Validate a resume request and atomically move the job back to PENDING.
 
+    Metrics recorded after the checkpoint are removed because those epochs run again.
     The route uses the returned ``model_name`` to launch the worker. On any
     validation failure an ``AppException`` is raised and the job is untouched.
     """
@@ -152,6 +154,7 @@ def prepare_resume(db: Session, job_id: str) -> dict[str, Any]:
     if result.rowcount != 1:
         db.rollback()
         raise AppException(409, "The job changed state while resuming; try again.")
+    db.execute(delete(TrainingMetric).where(TrainingMetric.job_id == job.id, TrainingMetric.epoch > completed_epoch))
     db.commit()
     db.refresh(job)
 

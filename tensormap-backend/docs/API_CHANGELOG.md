@@ -62,7 +62,7 @@
 | GET | /api/v1/model/training-job/{job_id}/metrics | Full per-epoch metric history |
 | GET | /api/v1/model/training-job/{job_id}/reproducibility | Reproducibility metadata and snapshot details |
 | DELETE | /api/v1/model/training-job/{job_id} | Request job cancellation (204 No Content) |
-| POST | /api/v1/model/training-job/{job_id}/resume | Resume a failed or cancelled job from its latest checkpoint (202 Accepted) |
+| POST | /api/v1/model/training-job/{job_id}/resume | Resume a failed or cancelled job from its last fully trained epoch (202 Accepted). An epoch interrupted by a cancellation runs again. |
 | GET | /api/v1/model/compare | Compare training metrics across multiple jobs (max 5) |
 
 Use `accuracy` for classification (including images) and `mse` for regression. Before creating a job, `POST /api/v1/model/run` returns 400 if the saved metric is incompatible or a single flat input expects a different number of features from the CSV after excluding the target column.

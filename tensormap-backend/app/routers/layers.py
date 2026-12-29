@@ -1,3 +1,4 @@
+from functools import lru_cache
 from typing import Any
 
 from fastapi import APIRouter, HTTPException, Query
@@ -15,6 +16,16 @@ logger = get_logger(__name__)
 router = APIRouter(prefix="/layers", tags=["layers"])
 
 
+@lru_cache(maxsize=1)
+def _serialized_layer_registry() -> dict[str, Any]:
+    """Serialize the static layer registry once per process."""
+    layers_by_cat = get_layers_by_category()
+    return {
+        "categories": LAYER_CATEGORIES,
+        "layers": {cat: [spec.to_api_dict() for spec in specs] for cat, specs in layers_by_cat.items()},
+    }
+
+
 @router.get("/")
 async def get_layer_registry(
     category: str | None = Query(None, description="Optional category filter"),
@@ -23,28 +34,28 @@ async def get_layer_registry(
     """
     Returns the layer registry grouped by category, with optional filtering.
     """
-    layers_by_cat = get_layers_by_category()
+    cached = _serialized_layer_registry()
     cat_filter = category.strip().lower() if category else None
     search_term = q.strip().lower() if q else None
+    if not cat_filter and not search_term:
+        return cached
 
     filtered_layers: dict[str, list[dict[str, Any]]] = {}
-    for cat, specs in layers_by_cat.items():
+    for cat, specs in cached["layers"].items():
         if cat_filter and cat.lower() != cat_filter:
             continue
         matched = []
         for spec in specs:
             if search_term:
-                haystack = f"{spec.type_key} {spec.display_name} {spec.description}".lower()
+                haystack = f"{spec['type_key']} {spec['display_name']} {spec['description']}".lower()
                 if search_term not in haystack:
                     continue
-            matched.append(spec.to_api_dict())
+            matched.append(spec)
         if matched or (not search_term and cat_filter):
             filtered_layers[cat] = matched
 
     return {
-        "categories": [c for c in LAYER_CATEGORIES if c in filtered_layers]
-        if (cat_filter or search_term)
-        else LAYER_CATEGORIES,
+        "categories": [c for c in LAYER_CATEGORIES if c in filtered_layers],
         "layers": filtered_layers,
     }
 

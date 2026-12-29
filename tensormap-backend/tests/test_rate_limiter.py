@@ -116,3 +116,81 @@ class TestRateLimitMiddleware:
 
         response = client.get("/health")
         assert response.status_code == 429
+
+    def test_middleware_forwards_trusted_proxies(self):
+        """RateLimitMiddleware should forward trusted_proxies to its RateLimiter."""
+        app = Starlette(
+            routes=[
+                Route("/health", lambda r: JSONResponse({"ok": True})),
+            ],
+        )
+        app.add_middleware(
+            RateLimitMiddleware,
+            requests_per_minute=1,
+            window_seconds=60,
+            trusted_proxies={"testclient"},
+        )
+        client = TestClient(app)
+
+        assert client.get("/health", headers={"X-Forwarded-For": "10.0.0.1"}).status_code == 200
+        assert client.get("/health", headers={"X-Forwarded-For": "10.0.0.2"}).status_code == 200
+        assert client.get("/health", headers={"X-Forwarded-For": "10.0.0.1"}).status_code == 429
+
+
+class TestAppRateLimitIntegration:
+    def test_settings_rate_limit_validation(self):
+        """Rate limit settings validate positive integers and parse trusted proxies."""
+        from app.config import Settings
+
+        s = Settings(
+            database_url="sqlite:///./test.db",
+            secret_key="test-secret",
+            rate_limit_requests_per_minute=120,
+            rate_limit_window_seconds=30,
+            rate_limit_trusted_proxies="10.0.0.1, 10.0.0.2",
+        )
+        assert s.rate_limit_enabled is True
+        assert s.rate_limit_requests_per_minute == 120
+        assert s.rate_limit_window_seconds == 30
+        assert s.rate_limit_trusted_proxies_set == {"10.0.0.1", "10.0.0.2"}
+
+        with pytest.raises(ValueError):
+            Settings(
+                database_url="sqlite:///./test.db",
+                secret_key="test-secret",
+                rate_limit_requests_per_minute=0,
+            )
+
+    def test_main_registers_rate_limit_middleware_when_enabled(self, monkeypatch):
+        """app.main registers RateLimitMiddleware when TESTING is unset and rate_limit_enabled=True."""
+        import importlib
+
+        import app.config as config_mod
+
+        monkeypatch.setenv("DATABASE_URL", "sqlite:///./test.db")
+        monkeypatch.setenv("SECRET_KEY", "test-secret-key-for-testing-only")
+        import app.main as main_mod
+
+        monkeypatch.delenv("TESTING", raising=False)
+        monkeypatch.setenv("RATE_LIMIT_ENABLED", "true")
+        monkeypatch.setenv("RATE_LIMIT_REQUESTS_PER_MINUTE", "2")
+        monkeypatch.setenv("RATE_LIMIT_WINDOW_SECONDS", "60")
+        config_mod.get_settings.cache_clear()
+
+        try:
+            reloaded_main = importlib.reload(main_mod)
+            assert any(m.cls is RateLimitMiddleware for m in reloaded_main.app.user_middleware)
+
+            client = TestClient(reloaded_main.app)
+            assert client.get("/health").status_code == 200
+            assert client.get("/health").status_code == 200
+            blocked = client.get("/health")
+            assert blocked.status_code == 429
+            assert "X-Request-ID" in blocked.headers
+        finally:
+            monkeypatch.setenv("TESTING", "1")
+            monkeypatch.delenv("RATE_LIMIT_ENABLED", raising=False)
+            monkeypatch.delenv("RATE_LIMIT_REQUESTS_PER_MINUTE", raising=False)
+            monkeypatch.delenv("RATE_LIMIT_WINDOW_SECONDS", raising=False)
+            config_mod.get_settings.cache_clear()
+            importlib.reload(main_mod)

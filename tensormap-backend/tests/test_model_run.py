@@ -4,7 +4,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from app.models.training_job import TrainingJob
+from app.models.training_job import TrainingJob, TrainingStatus
 from app.services.code_generation import CodeGenerationError
 from app.services.deep_learning import get_code_service, run_code_service
 from app.services.model_run import (
@@ -53,6 +53,10 @@ class TestModelRunEmitsErrorOnFailure:
             model_run("my_model", MagicMock(), loop=None, job_id="job-123")
 
         update_status.assert_called_once()
+        assert update_status.call_args.kwargs["allowed_statuses"] == (
+            TrainingStatus.PENDING,
+            TrainingStatus.RUNNING,
+        )
         args = emit.call_args.args
         event = args[3]
         assert args[2] == "job-123"

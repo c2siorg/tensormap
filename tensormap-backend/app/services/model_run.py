@@ -468,7 +468,7 @@ def model_run(
                         TrainingStatus.FAILED,
                         session,
                         error_message=str(e),
-                        allowed_statuses=(TrainingStatus.RUNNING,),
+                        allowed_statuses=(TrainingStatus.PENDING, TrainingStatus.RUNNING),
                     )
                 if transitioned:
                     schedule_room_emit(

@@ -87,6 +87,11 @@ The run request accepts a learning rate override (`lr`) and the optional flags `
 | GET | /api/v1/model/analysis/{job_id}/feature-importance | Permutation feature importance ranking |
 | GET | /api/v1/model/analysis/{job_id}/predictions | Sample predictions vs ground truth |
 | GET | /api/v1/model/analysis/{job_id}/export | Export analysis results as CSV or JSON |
+| POST | /api/v1/model/analysis/{job_id}/evaluate | Evaluate a completed job on another CSV in the project |
+| POST | /api/v1/model/analysis/{job_id}/batch-predict | Predict on another CSV and preview the scored rows |
+| POST | /api/v1/model/analysis/{job_id}/batch-predict/export | Download the scored rows as CSV |
+
+Each `POST /api/v1/data/process/preprocess/{file_id}` request is recorded on the dataset with the values its steps fitted (min and max, mean and standard deviation, category order, fill value, clip bounds), and a revert removes the latest request. Evaluation and batch prediction apply these steps, as recorded when the job started training, to the uploaded rows before predicting, using the training values. Unseen categories are rejected for Categorical to Numerical and encoded as all zeros for One Hot Encoding. Steps are not applied to the training dataset itself, to a dataset that has preprocessing of its own (unless `apply_training_preprocessing` is `true`), or when `apply_training_preprocessing` is `false`. The response's `preprocessing` field lists the steps applied, or why none were. Datasets preprocessed before steps were recorded have no history to apply. Batch prediction returns the uploaded values, not the preprocessed ones.
 
 ### Model Export
 | Method | Endpoint | Description |

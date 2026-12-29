@@ -46,6 +46,7 @@ async def evaluate_holdout_dataset(
         target_field=payload.target_field,
         batch_size=payload.batch_size,
         session=session,
+        apply_training_preprocessing=payload.apply_training_preprocessing,
     )
 
 
@@ -67,6 +68,7 @@ async def run_batch_prediction(
         file_id=payload.file_id,
         batch_size=payload.batch_size,
         session=session,
+        apply_training_preprocessing=payload.apply_training_preprocessing,
     )
     return response
 
@@ -88,6 +90,7 @@ async def export_batch_predictions(
         file_id=payload.file_id,
         batch_size=payload.batch_size,
         session=session,
+        apply_training_preprocessing=payload.apply_training_preprocessing,
     )
     filename = f"predictions_{job_id[:8]}.csv"
     return StreamingResponse(

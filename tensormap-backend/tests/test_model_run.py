@@ -338,6 +338,25 @@ class TestRunHyperparameterOverrides:
         assert fit_kwargs["batch_size"] == 64
 
 
+class TestImageClassCount:
+    @pytest.mark.parametrize("empty_folder", [None, "dogs"])
+    def test_image_run_requires_images_from_two_classes(self, tmp_path, empty_folder):
+        (tmp_path / "pets").mkdir()
+        (tmp_path / "pets" / "1.png").write_bytes(b"pngbytes")
+        if empty_folder:
+            (tmp_path / empty_folder).mkdir()
+        db = _make_db(_make_model_config(ProblemType.IMAGE_CLASSIFICATION))
+
+        with (
+            patch("app.services.model_run._helper_generate_file_location", return_value=str(tmp_path)),
+            patch("app.services.model_run.tf.keras.utils.image_dataset_from_directory") as mock_loader,
+            pytest.raises(ModelRunError, match="at least two classes, but found: pets"),
+        ):
+            _run("test_model", db)
+
+        mock_loader.assert_not_called()
+
+
 class TestTabularValidationData:
     def test_tabular_model_run_passes_validation_data_to_fit(self):
         import pandas as pd

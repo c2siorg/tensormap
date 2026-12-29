@@ -5,7 +5,7 @@
 ### Data Upload
 | Method | Endpoint | Description |
 |--------|----------|-------------|
-| POST | /api/v1/data/upload/file | Upload a CSV file |
+| POST | /api/v1/data/upload/file | Upload a CSV file, or a ZIP of images with one folder per class. A parent folder around the class folders is removed. |
 | GET | /api/v1/data/upload/file | List uploaded files |
 | DELETE | /api/v1/data/upload/file/{file_id} | Delete a file |
 
@@ -65,7 +65,7 @@
 | POST | /api/v1/model/training-job/{job_id}/resume | Resume a failed or cancelled job from its last fully trained epoch (202 Accepted). An epoch interrupted by a cancellation runs again. |
 | GET | /api/v1/model/compare | Compare training metrics across multiple jobs (max 5) |
 
-Use `accuracy` for classification (including images) and `mse` for regression. Before creating a job, `POST /api/v1/model/run` returns 400 if the saved metric is incompatible or a single flat input expects a different number of features from the CSV after excluding the target column.
+Use `accuracy` for classification (including images) and `mse` for regression. Before creating a job, `POST /api/v1/model/run` returns 400 if the saved metric is incompatible or a single flat input expects a different number of features from the CSV after excluding the target column. An image run fails if the dataset has images from fewer than two classes.
 
 The run request accepts a learning rate override (`lr`) and the optional flags `early_stopping` and `reduce_lr_on_plateau`. The training screen offers loss and the selected metric as monitors, plus their validation counterparts when a validation split is available.
 

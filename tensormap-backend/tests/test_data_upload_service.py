@@ -963,6 +963,73 @@ class TestDataUploadSecurityAndZipEdges:
         )
         assert extracted_files == ["cats/real.png"]
 
+    @staticmethod
+    def _upload_zip(tmp_path, members):
+        import io
+        from pathlib import Path
+
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w") as zf:
+            for member in members:
+                zf.writestr(member, b"pngbytes")
+        zip_bytes = buf.getvalue()
+
+        fw = MagicMock()
+        fw.filename = "images.zip"
+        fw.file = io.BytesIO(zip_bytes)
+        fw.save = lambda p: Path(p).write_bytes(zip_bytes)
+
+        with patch("app.services.data_upload.get_settings") as ms:
+            ms.return_value.upload_folder = str(tmp_path)
+            ms.return_value.max_content_length = 10 * 1024 * 1024
+            return add_file_service(MagicMock(), fw)
+
+    @pytest.mark.parametrize(
+        ("members", "expected"),
+        [
+            pytest.param(["pets/cats/1.png", "pets/dogs/1.png"], ["cats/1.png", "dogs/1.png"], id="one-parent"),
+            pytest.param(["a/pets/cats/1.png", "a/pets/dogs/1.png"], ["cats/1.png", "dogs/1.png"], id="two-parents"),
+            pytest.param(
+                ["pets/", "pets/.DS_Store", "pets/cats/1.png", "pets/dogs/1.png", "__MACOSX/pets/cats/._1.png"],
+                ["cats/1.png", "dogs/1.png"],
+                id="macos-archive",
+            ),
+            pytest.param(
+                ["pets/pets/1.png", "pets/dogs/1.png"], ["dogs/1.png", "pets/1.png"], id="class-named-as-parent"
+            ),
+            pytest.param(
+                ["README.md", "docs/a.txt", "pets/cats/1.png", "pets/dogs/1.png"],
+                ["cats/1.png", "dogs/1.png"],
+                id="other-files-beside-parent",
+            ),
+            pytest.param(["cats/1.png", "dogs/1.png"], ["cats/1.png", "dogs/1.png"], id="no-parent"),
+            pytest.param(["pets/cats/1.png"], ["pets/cats/1.png"], id="single-class"),
+            pytest.param(["pets/1.png", "pets/cats/2.png"], ["pets/1.png", "pets/cats/2.png"], id="images-in-parent"),
+            pytest.param(["cats/a/1.png", "dogs/b/1.png"], ["cats/a/1.png", "dogs/b/1.png"], id="nested-classes"),
+            pytest.param(
+                ["pets/train/cats/1.png", "pets/test/cats/1.png"],
+                ["pets/test/cats/1.png", "pets/train/cats/1.png"],
+                id="train-test-splits",
+            ),
+        ],
+    )
+    def test_zip_class_folders_are_moved_out_of_parent_folders(self, tmp_path, members, expected):
+        body, status = self._upload_zip(tmp_path, members)
+
+        assert status == 201, body
+        extract_dirs = [p for p in tmp_path.iterdir() if p.is_dir()]
+        assert len(extract_dirs) == 1
+        root = extract_dirs[0]
+        assert sorted(p.relative_to(root).as_posix() for p in root.rglob("*") if p.is_file()) == expected
+
+    def test_zip_failure_while_moving_class_folders_leaves_nothing_behind(self, tmp_path):
+        with patch("app.services.data_upload.os.rename", side_effect=OSError("disk error")):
+            body, status = self._upload_zip(tmp_path, ["pets/cats/1.png", "pets/dogs/1.png"])
+
+        assert status == 500
+        assert body["success"] is False
+        assert list(tmp_path.iterdir()) == []
+
     def test_zip_allows_root_directory_entry(self, tmp_path):
         import io
         import zipfile

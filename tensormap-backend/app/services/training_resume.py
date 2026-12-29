@@ -5,6 +5,7 @@ configuration are unchanged since the first run, so the resumed epochs use the
 same data and schedule as the original ones.
 """
 
+import math
 from datetime import UTC, datetime
 from typing import Any
 
@@ -87,8 +88,13 @@ def _validate_resume_against_snapshot(db: Session, job: TrainingJob, model: Mode
             "Start a new training run instead.",
         )
 
+    raw_epochs = config.get("epochs")
+    if isinstance(raw_epochs, bool) or (
+        isinstance(raw_epochs, float) and (not math.isfinite(raw_epochs) or not raw_epochs.is_integer())
+    ):
+        raise AppException(409, "The job snapshot does not record a usable epoch count.")
     try:
-        total_epochs = int(config.get("epochs"))
+        total_epochs = int(raw_epochs)
     except (TypeError, ValueError):
         raise AppException(409, "The job snapshot does not record a usable epoch count.") from None
     if total_epochs <= 0:

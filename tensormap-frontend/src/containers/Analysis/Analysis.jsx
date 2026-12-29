@@ -135,14 +135,7 @@ export default function Analysis() {
   }, [loadModels]);
 
   useEffect(() => {
-    if (selectedModel) {
-      loadJobs(selectedModel);
-    } else {
-      jobsRequestRef.current += 1;
-      setJobs([]);
-      setSelectedJobId("");
-      setLoadingJobs(false);
-    }
+    loadJobs(selectedModel);
     return () => {
       jobsRequestRef.current += 1;
     };

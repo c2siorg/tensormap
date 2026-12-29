@@ -1,7 +1,9 @@
 import contextlib
 import csv
 import os
+import posixpath
 import shutil
+import tempfile
 import uuid as uuid_pkg
 import zipfile
 import zlib
@@ -17,6 +19,7 @@ from werkzeug.utils import secure_filename
 from app.config import get_settings
 from app.models import DataFile, DataProcess, ImageProperties, ModelBasic
 from app.models.project import Project
+from app.services.image_process import ALLOWED_IMAGE_EXTENSIONS
 from app.shared.csv_columns import read_csv_columns
 from app.shared.logging_config import get_logger
 from app.utils.df_cache import invalidate_csv_cache
@@ -27,6 +30,18 @@ logger = get_logger(__name__)
 def _resp(status_code: int, success: bool, message: str, data: Any = None) -> tuple:
     """Build a standard API response tuple of (body_dict, status_code)."""
     return {"success": success, "message": message, "data": data}, status_code
+
+
+def _wrapper_folder(members: list[str]) -> PurePosixPath | None:
+    """Return the parent folder that wraps every class folder of an image archive, if there is one."""
+    paths = [PurePosixPath(member) for member in members]
+    image_folders = {path.parent for path in paths if path.suffix.lower() in ALLOWED_IMAGE_EXTENSIONS}
+    if not image_folders:
+        return None
+    common = PurePosixPath(posixpath.commonpath(image_folders))
+    if not common.parts or common in image_folders:
+        return None
+    return common if any(folder.parent == common for folder in image_folders) else None
 
 
 def add_file_service(db: Session, file_wrapper: Any, project_id: uuid_pkg.UUID | None = None) -> tuple:
@@ -150,6 +165,14 @@ def add_file_service(db: Session, file_wrapper: Any, project_id: uuid_pkg.UUID |
                     members_to_extract.append(member)
 
                 zf.extractall(extract_path, members=members_to_extract)
+
+            wrapper = _wrapper_folder(members_to_extract)
+            if wrapper is not None:
+                with tempfile.TemporaryDirectory(dir=upload_folder) as staging:
+                    class_root = os.path.join(staging, extract_dir_name)
+                    os.rename(os.path.join(extract_path, wrapper), class_root)
+                    shutil.rmtree(extract_path)
+                    os.rename(class_root, extract_path)
             success = True
         except RuntimeError as exc:
             msg = str(exc).lower()

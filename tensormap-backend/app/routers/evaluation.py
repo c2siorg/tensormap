@@ -1,11 +1,10 @@
 """API endpoints for holdout model evaluation, error diagnostics, and batch prediction."""
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import StreamingResponse
-from sqlmodel import Session
 
-from app.database import get_db
+from app.database import get_session
 from app.schemas.evaluation import (
     BatchEvaluationRequest,
     BatchEvaluationResponse,
@@ -22,6 +21,47 @@ router = APIRouter(prefix="/model/analysis", tags=["evaluation"])
 _service = EvaluationService()
 
 
+def _evaluate_in_thread(
+    job_id: str,
+    payload: BatchEvaluationRequest,
+) -> BatchEvaluationResponse:
+    with get_session() as worker_session:
+        return _service.evaluate_holdout_dataset(
+            job_id=job_id,
+            file_id=payload.file_id,
+            target_field=payload.target_field,
+            batch_size=payload.batch_size,
+            session=worker_session,
+        )
+
+
+def _batch_predict_in_thread(
+    job_id: str,
+    payload: BatchPredictionRequest,
+) -> BatchPredictionResponse:
+    with get_session() as worker_session:
+        _, response = _service.run_batch_prediction(
+            job_id=job_id,
+            file_id=payload.file_id,
+            batch_size=payload.batch_size,
+            session=worker_session,
+        )
+        return response
+
+
+def _export_batch_predictions_in_thread(
+    job_id: str,
+    payload: BatchPredictionRequest,
+) -> str:
+    with get_session() as worker_session:
+        return _service.export_batch_predictions_csv(
+            job_id=job_id,
+            file_id=payload.file_id,
+            batch_size=payload.batch_size,
+            session=worker_session,
+        )
+
+
 @router.post(
     "/{job_id}/evaluate",
     response_model=BatchEvaluationResponse,
@@ -30,7 +70,6 @@ _service = EvaluationService()
 async def evaluate_holdout_dataset(
     job_id: str,
     payload: BatchEvaluationRequest,
-    session: Session = Depends(get_db),
 ) -> BatchEvaluationResponse:
     """Evaluates a trained model against an uploaded test or validation dataset.
 
@@ -39,14 +78,7 @@ async def evaluate_holdout_dataset(
     identifies top 10 misclassified or largest residual error samples.
     """
     logger.info("Evaluating job %s on dataset %s", job_id, payload.file_id)
-    return await run_in_threadpool(
-        _service.evaluate_holdout_dataset,
-        job_id=job_id,
-        file_id=payload.file_id,
-        target_field=payload.target_field,
-        batch_size=payload.batch_size,
-        session=session,
-    )
+    return await run_in_threadpool(_evaluate_in_thread, job_id, payload)
 
 
 @router.post(
@@ -57,18 +89,10 @@ async def evaluate_holdout_dataset(
 async def run_batch_prediction(
     job_id: str,
     payload: BatchPredictionRequest,
-    session: Session = Depends(get_db),
 ) -> BatchPredictionResponse:
     """Generates batch predictions on an uploaded dataset and returns preview rows."""
     logger.info("Running batch predictions for job %s on dataset %s", job_id, payload.file_id)
-    _, response = await run_in_threadpool(
-        _service.run_batch_prediction,
-        job_id=job_id,
-        file_id=payload.file_id,
-        batch_size=payload.batch_size,
-        session=session,
-    )
-    return response
+    return await run_in_threadpool(_batch_predict_in_thread, job_id, payload)
 
 
 @router.post(
@@ -78,17 +102,10 @@ async def run_batch_prediction(
 async def export_batch_predictions(
     job_id: str,
     payload: BatchPredictionRequest,
-    session: Session = Depends(get_db),
 ) -> StreamingResponse:
     """Runs batch predictions and streams the full scored dataset as a downloadable CSV."""
     logger.info("Exporting batch prediction CSV for job %s on dataset %s", job_id, payload.file_id)
-    csv_content = await run_in_threadpool(
-        _service.export_batch_predictions_csv,
-        job_id=job_id,
-        file_id=payload.file_id,
-        batch_size=payload.batch_size,
-        session=session,
-    )
+    csv_content = await run_in_threadpool(_export_batch_predictions_in_thread, job_id, payload)
     filename = f"predictions_{job_id[:8]}.csv"
     return StreamingResponse(
         iter([csv_content]),

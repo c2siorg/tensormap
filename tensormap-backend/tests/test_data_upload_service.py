@@ -462,7 +462,6 @@ class TestAddFileService:
 
         with (
             patch("app.services.data_upload.get_settings") as ms,
-            patch("app.services.data_upload.os.makedirs"),
             patch("app.services.data_upload.zipfile.ZipFile") as mzf,
         ):
             ms.return_value.max_content_length = 200 * 1024 * 1024
@@ -474,7 +473,9 @@ class TestAddFileService:
             mock_zf.namelist.return_value = ["img/cat.png"]
             mock_info = MagicMock()
             mock_info.file_size = 500
+            mock_info.is_dir.return_value = False
             mock_zf.getinfo.return_value = mock_info
+            mock_zf.open.return_value.__enter__.return_value.read.side_effect = [b"png", b""]
             mzf.return_value = mock_zf
 
             body, status = add_file_service(db, fw)
@@ -585,7 +586,6 @@ class TestAddFileService:
 
         with (
             patch("app.services.data_upload.get_settings") as ms,
-            patch("app.services.data_upload.os.makedirs"),
             patch("app.services.data_upload.os.remove") as mock_remove,
             patch("app.services.data_upload.shutil.rmtree") as mock_rmtree,
             patch("app.services.data_upload.zipfile.ZipFile") as mzf,
@@ -599,7 +599,9 @@ class TestAddFileService:
             mock_zf.namelist.return_value = ["img/cat.png"]
             mock_info = MagicMock()
             mock_info.file_size = 500
+            mock_info.is_dir.return_value = False
             mock_zf.getinfo.return_value = mock_info
+            mock_zf.open.return_value.__enter__.return_value.read.side_effect = [b"png", b""]
             mzf.return_value = mock_zf
 
             body, status = add_file_service(db, fw)
@@ -642,10 +644,7 @@ class TestAddFileService:
         fw = self._make_fw("corrupt_archive.zip", size=500)
         fw.save = MagicMock(side_effect=lambda path: self._write_file(path, "dummy archive data"))
 
-        def _fake_extractall(target_dir):
-            os.makedirs(target_dir, exist_ok=True)
-            with open(os.path.join(target_dir, "partial.txt"), "w") as f:
-                f.write("partial content")
+        def _fake_open(info, mode="r"):
             raise exc
 
         mock_zf = MagicMock()
@@ -654,8 +653,9 @@ class TestAddFileService:
         mock_zf.namelist.return_value = ["img.png"]
         mock_info = MagicMock()
         mock_info.file_size = 100
+        mock_info.is_dir.return_value = False
         mock_zf.getinfo.return_value = mock_info
-        mock_zf.extractall.side_effect = _fake_extractall
+        mock_zf.open.side_effect = _fake_open
 
         with (
             patch("app.services.data_upload.get_settings") as ms,
@@ -676,10 +676,7 @@ class TestAddFileService:
         fw = self._make_fw("dataset.zip", size=500)
         fw.save = MagicMock(side_effect=lambda path: self._write_file(path, "dummy zip bytes"))
 
-        def _fake_extractall(target_dir):
-            os.makedirs(target_dir, exist_ok=True)
-            with open(os.path.join(target_dir, "partial.txt"), "w") as f:
-                f.write("partial content")
+        def _fake_open(info, mode="r"):
             raise OSError("Disk I/O error during extraction")
 
         mock_zf = MagicMock()
@@ -688,8 +685,9 @@ class TestAddFileService:
         mock_zf.namelist.return_value = ["img.png"]
         mock_info = MagicMock()
         mock_info.file_size = 100
+        mock_info.is_dir.return_value = False
         mock_zf.getinfo.return_value = mock_info
-        mock_zf.extractall.side_effect = _fake_extractall
+        mock_zf.open.side_effect = _fake_open
 
         with (
             patch("app.services.data_upload.get_settings") as ms,
@@ -742,8 +740,9 @@ class TestAddFileService:
         mock_zf.namelist.return_value = ["img.png"]
         mock_info = MagicMock()
         mock_info.file_size = 100
+        mock_info.is_dir.return_value = False
         mock_zf.getinfo.return_value = mock_info
-        mock_zf.extractall.side_effect = RuntimeError("File 'img.png' is encrypted, password required for extraction")
+        mock_zf.open.side_effect = RuntimeError("File 'img.png' is encrypted, password required for extraction")
 
         with (
             patch("app.services.data_upload.get_settings") as ms,
@@ -972,3 +971,38 @@ class TestDataUploadSecurityAndZipEdges:
         assert status == 400
         assert body["success"] is False
         assert "escapes upload directory" in body["message"]
+
+    def test_zip_spoofed_file_size_bomb_aborts_and_cleans_up(self, tmp_path):
+        """Spoofed ZipInfo.file_size must not bypass the extraction limit during streaming."""
+        from pathlib import Path
+
+        fw = MagicMock()
+        fw.filename = "bomb.zip"
+        fw.file.seek = MagicMock()
+        fw.file.tell = MagicMock(return_value=200)
+        fw.save = MagicMock(side_effect=lambda path: Path(path).write_bytes(b"dummy zip bytes"))
+
+        mock_zf = MagicMock()
+        mock_zf.__enter__ = MagicMock(return_value=mock_zf)
+        mock_zf.__exit__ = MagicMock(return_value=False)
+        mock_zf.namelist.return_value = ["classes/a/bomb.bin"]
+        mock_info = MagicMock()
+        mock_info.file_size = 10  # Spoof header below limit while stream expands to 2048 bytes
+        mock_info.is_dir.return_value = False
+        mock_zf.getinfo.return_value = mock_info
+        mock_zf.open.return_value.__enter__.return_value.read.side_effect = [b"A" * 2048, b""]
+
+        db = MagicMock()
+        with (
+            patch("app.services.data_upload.get_settings") as ms,
+            patch("app.services.data_upload.MAX_EXTRACTED_ZIP_BYTES", 1024),
+            patch("app.services.data_upload.zipfile.ZipFile", return_value=mock_zf),
+        ):
+            ms.return_value.upload_folder = str(tmp_path)
+            ms.return_value.max_content_length = 10 * 1024 * 1024
+            body, status = add_file_service(db, fw)
+
+        assert status == 413
+        assert body["success"] is False
+        assert "2 gb" in body["message"].lower()
+        assert list(tmp_path.iterdir()) == []

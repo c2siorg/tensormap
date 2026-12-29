@@ -285,7 +285,7 @@ def _train_in_thread(
                     TrainingStatus.FAILED,
                     session,
                     error_message=str(e),
-                    allowed_statuses=(TrainingStatus.RUNNING,),
+                    allowed_statuses=(TrainingStatus.PENDING, TrainingStatus.RUNNING),
                 )
             except Exception:  # noqa: BLE001
                 logger.exception("Failed to mark job %s as failed", job_id)

@@ -244,7 +244,7 @@ def test_cancellation_no_stop_when_running(training_session_factory):
     assert cb.cancelled is False
 
 
-def test_job_stores_error_on_exception(training_session_factory):
+def test_job_stores_error_when_model_run_fails_before_fit(training_session_factory):
     job_id = _seed_job(training_session_factory)
 
     with patch("app.services.model_run.model_run", side_effect=RuntimeError("boom")):

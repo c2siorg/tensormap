@@ -257,6 +257,20 @@ class TestTransformationCorrectness:
         result_df = _run_df(df, "Z-score Standardization", "col")
         assert result_df["col"].tolist() == [0.0, 0.0, 0.0]
 
+    @pytest.mark.parametrize("strategy", ["auto", "mean", "median"])
+    @pytest.mark.parametrize("bad_val", [np.inf, -np.inf])
+    def test_fill_missing_rejects_infinite_statistics(self, strategy, bad_val):
+        df = pd.DataFrame({"col": [10.0, np.nan, bad_val]})
+        result, status = _run(df, "Fill Missing Values", "col", params={"strategy": strategy})
+        assert status == 422
+        assert "non-finite" in result["message"]
+
+    @pytest.mark.parametrize("strategy", ["auto", "mean", "median"])
+    def test_fill_missing_allows_nan_with_finite_values(self, strategy):
+        df = pd.DataFrame({"col": [10.0, np.nan, 20.0]})
+        result = _run_df(df, "Fill Missing Values", "col", params={"strategy": strategy})
+        assert result["col"].tolist() == [10.0, 15.0, 20.0]
+
     def test_fill_missing_unknown_strategy_rejected(self):
         df = pd.DataFrame({"col": [1.0, None, 3.0]})
         result, status_code = _run(df, "Fill Missing Values", "col", params={"strategy": "interpolate"})

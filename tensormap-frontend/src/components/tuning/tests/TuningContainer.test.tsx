@@ -117,4 +117,35 @@ describe("TuningContainer", () => {
       screen.getByRole("button", { name: /Start Hyperparameter Tuning/i }),
     ).toBeInTheDocument();
   });
+
+  it("resets active tuning session state when modelName prop changes", async () => {
+    const user = userEvent.setup();
+    vi.mocked(startTuning).mockResolvedValue({
+      data: {
+        success: true,
+        data: {
+          tuning_id: "tune-model-a",
+          status: "pending",
+          estimated_seconds: 120,
+          n_trials: 1,
+        },
+      },
+    } as any);
+
+    const { rerender } = render(<TuningContainer modelName="model_a" />);
+
+    await user.click(screen.getByRole("button", { name: /Start Hyperparameter Tuning/i }));
+    await waitFor(() => {
+      expect(screen.getByText("Tuning Progress")).toBeInTheDocument();
+    });
+
+    rerender(<TuningContainer modelName="model_b" />);
+
+    await waitFor(() => {
+      expect(screen.queryByText("Tuning Progress")).not.toBeInTheDocument();
+    });
+    expect(
+      screen.getByRole("button", { name: /Start Hyperparameter Tuning/i }),
+    ).toBeInTheDocument();
+  });
 });

@@ -82,20 +82,67 @@ def _compute_numeric_psi(
         raw_edges = np.percentile(vals_base, percentiles)
     bin_edges = np.unique(raw_edges)
 
-    # If all baseline values are identical, create trivial bins
+    # If all baseline values are identical, create trivial bins.
+    constant_baseline_edges = False
+    constant_edge_side = "right"
+    float_max = np.finfo(float).max
     if len(bin_edges) < 2:
         val = float(bin_edges[0])
-        bin_edges = np.array([val - 1.0, val, val + 1.0])
+        lower, upper = val - 1.0, val + 1.0
+        if math.isfinite(lower) and math.isfinite(upper) and lower < val < upper:
+            bin_edges = np.array([lower, val, upper])
+        else:
+            # At large magnitudes, adding or subtracting one may round back to val.
+            # Use the observed range when the target differs; otherwise use adjacent
+            # representable values, keeping edges finite at the float limits.
+            target_min = float(np.min(vals_target))
+            target_max = float(np.max(vals_target))
+            if target_min < val or target_max > val:
+                low = min(val, target_min)
+                high = max(val, target_max)
+                high_next = math.inf if high == float_max else np.nextafter(high, math.inf)
+                if math.isfinite(high_next):
+                    bin_edges = np.array([low, high, high_next])
+                    constant_edge_side = "right"
+                else:
+                    low_previous = -math.inf if low == -float_max else np.nextafter(low, -math.inf)
+                    if math.isfinite(low_previous):
+                        bin_edges = np.array([low_previous, low, high])
+                        constant_edge_side = "left"
+                    else:
+                        midpoint = low / 2.0 + high / 2.0
+                        bin_edges = np.array([low, midpoint, high])
+                        constant_edge_side = "right"
+                constant_baseline_edges = True
+            else:
+                low = -math.inf if val == -float_max else np.nextafter(val, -math.inf)
+                high = math.inf if val == float_max else np.nextafter(val, math.inf)
+                if not math.isfinite(low):
+                    bin_edges = np.array([val, high])
+                elif not math.isfinite(high):
+                    bin_edges = np.array([low, val])
+                else:
+                    bin_edges = np.array([low, val, high])
+                constant_baseline_edges = True
 
     # Extend endpoints to capture target range as well
-    min_val = min(float(np.min(vals_base)), float(np.min(vals_target)))
-    max_val = max(float(np.max(vals_base)), float(np.max(vals_target)))
-    bin_edges[0] = min(bin_edges[0], min_val)
-    bin_edges[-1] = max(bin_edges[-1], max_val)
+    if not constant_baseline_edges:
+        min_val = min(float(np.min(vals_base)), float(np.min(vals_target)))
+        max_val = max(float(np.max(vals_base)), float(np.max(vals_target)))
+        bin_edges[0] = min(bin_edges[0], min_val)
+        bin_edges[-1] = max(bin_edges[-1], max_val)
 
     # Bin counts
-    base_counts, _ = np.histogram(vals_base, bins=bin_edges)
-    target_counts, _ = np.histogram(vals_target, bins=bin_edges)
+    if constant_baseline_edges:
+        base_counts = np.bincount(
+            np.searchsorted(bin_edges[1:-1], vals_base, side=constant_edge_side), minlength=len(bin_edges) - 1
+        )
+        target_counts = np.bincount(
+            np.searchsorted(bin_edges[1:-1], vals_target, side=constant_edge_side), minlength=len(bin_edges) - 1
+        )
+    else:
+        base_counts, _ = np.histogram(vals_base, bins=bin_edges)
+        target_counts, _ = np.histogram(vals_target, bins=bin_edges)
 
     n_base = float(len(vals_base))
     n_target = float(len(vals_target))

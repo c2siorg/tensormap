@@ -6,9 +6,10 @@ hyperparameter combinations.  Progress is streamed via Socket.IO to a
 """
 
 import asyncio
+import uuid as uuid_pkg
 from datetime import UTC, datetime
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Query
 from fastapi.responses import JSONResponse, Response
 from sqlalchemy import update
 from sqlmodel import Session, select
@@ -46,13 +47,17 @@ def _envelope(message: str, data) -> dict:
 async def start_tuning(
     model_name: str,
     body: TuningStartRequest,
+    project_id: uuid_pkg.UUID | None = Query(None, description="Optional project ID to scope model lookup."),
     db: Session = Depends(get_db),
 ) -> JSONResponse:
     """Create a tuning session and fire the background tuning loop.
 
     Returns 202 with the session ID, estimated duration, and trial count.
     """
-    model = db.exec(select(ModelBasic).where(ModelBasic.model_name == model_name)).first()
+    model_stmt = select(ModelBasic).where(ModelBasic.model_name == model_name)
+    if project_id is not None:
+        model_stmt = model_stmt.where(ModelBasic.project_id == project_id)
+    model = db.exec(model_stmt).first()
     if model is None:
         raise AppException(404, "Model not found")
     if model.file_id is None or model.epochs is None or model.training_split is None:

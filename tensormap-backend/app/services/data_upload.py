@@ -21,6 +21,7 @@ from app.models import DataFile, DataProcess, ImageProperties, ModelBasic
 from app.models.project import Project
 from app.services.image_process import ALLOWED_IMAGE_EXTENSIONS
 from app.shared.csv_columns import read_csv_columns
+from app.shared.dataset_lock import dataset_operation_lock
 from app.shared.logging_config import get_logger
 from app.utils.df_cache import invalidate_csv_cache
 
@@ -331,6 +332,12 @@ def get_all_files_service(
 
 
 def delete_one_file_by_id_service(db: Session, file_id: uuid_pkg.UUID) -> tuple:
+    """Delete a dataset while excluding concurrent preprocessing or revert operations."""
+    with dataset_operation_lock(file_id):
+        return _delete_one_file_by_id_locked(db, file_id)
+
+
+def _delete_one_file_by_id_locked(db: Session, file_id: uuid_pkg.UUID) -> tuple:
     """Delete a file from disk and remove its DB record."""
     settings = get_settings()
     upload_folder = settings.upload_folder

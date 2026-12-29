@@ -16,6 +16,7 @@ from app.models.project import Project
 from app.models.training_job import TrainingJob, TrainingStatus
 from app.schemas.project import ProjectCreateRequest, ProjectUpdateRequest
 from app.shared.constants import MODEL_GENERATION_LOCATION, MODEL_GENERATION_TYPE
+from app.shared.dataset_lock import dataset_operation_lock
 from app.shared.datetimes import isoformat_utc
 from app.shared.logging_config import get_logger
 
@@ -300,28 +301,31 @@ def delete_project_service(db: Session, project_id: uuid_pkg.UUID) -> tuple:
 
     n_files = 0
     for file in data_files:
-        file_path = os.path.join(upload_folder, file.disk_name)
-        if not _is_contained(upload_folder, file_path):
-            logger.warning("Path traversal blocked for disk_name=%s", file.disk_name)
-            continue
-        with contextlib.suppress(FileNotFoundError):
-            os.remove(file_path)
-            # Only files that were actually present and removed are counted.
-            n_files += 1
-
-        bak_path = file_path + ".bak"
-        if _is_contained(upload_folder, bak_path) and os.path.isfile(bak_path):
+        # Lock one dataset at a time so preprocessing/revert cannot recreate or
+        # replace its files while this project's cleanup is removing them.
+        with dataset_operation_lock(file.id):
+            file_path = os.path.join(upload_folder, file.disk_name)
+            if not _is_contained(upload_folder, file_path):
+                logger.warning("Path traversal blocked for disk_name=%s", file.disk_name)
+                continue
             with contextlib.suppress(FileNotFoundError):
-                os.remove(bak_path)
+                os.remove(file_path)
+                # Only files that were actually present and removed are counted.
+                n_files += 1
 
-        if file.file_type == "zip" and "." in file.disk_name:
-            # The extraction directory is derived from the ZIP's disk_name by
-            # stripping the extension (e.g. data_abc123.zip -> data_abc123/).
-            # This mirrors the convention in add_file_service in data_upload.py.
-            extract_dir_name = file.disk_name.rsplit(".", 1)[0]
-            extract_path = os.path.join(upload_folder, extract_dir_name)
-            if _is_contained(upload_folder, extract_path):
-                shutil.rmtree(extract_path, ignore_errors=True)
+            bak_path = file_path + ".bak"
+            if _is_contained(upload_folder, bak_path) and os.path.isfile(bak_path):
+                with contextlib.suppress(FileNotFoundError):
+                    os.remove(bak_path)
+
+            if file.file_type == "zip" and "." in file.disk_name:
+                # The extraction directory is derived from the ZIP's disk_name by
+                # stripping the extension (e.g. data_abc123.zip -> data_abc123/).
+                # This mirrors the convention in add_file_service in data_upload.py.
+                extract_dir_name = file.disk_name.rsplit(".", 1)[0]
+                extract_path = os.path.join(upload_folder, extract_dir_name)
+                if _is_contained(upload_folder, extract_path):
+                    shutil.rmtree(extract_path, ignore_errors=True)
 
     # Remove generated model JSON files from disk.
     n_models = 0

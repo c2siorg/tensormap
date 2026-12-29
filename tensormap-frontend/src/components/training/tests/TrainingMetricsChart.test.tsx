@@ -483,4 +483,32 @@ describe("TrainingMetricsChart Integration", () => {
     expect(screen.getAllByText("Loss:")).toHaveLength(2);
     expect(screen.getAllByText("0.4000")).toHaveLength(2);
   });
+
+  it("parses timezone-free startedAt timestamps as UTC", () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2024-01-01T00:00:10Z"));
+    vi.stubEnv("TZ", "America/Los_Angeles");
+    vi.mocked(useTrainingMetrics).mockReturnValue({
+      metrics: [{ epoch: 1, loss: 0.8 }],
+      status: "running",
+      currentEpoch: 1,
+      totalEpochs: 10,
+      cancel: vi.fn(),
+      cancelRequested: false,
+      startedAt: "2024-01-01T00:00:00",
+      error: null,
+      isCompleted: false,
+      isCancelled: false,
+      resumable: false,
+      checkpointEpoch: null,
+    });
+
+    try {
+      render(<TrainingMetricsChart jobId="job-utc" totalEpochs={10} />);
+      expect(screen.getByText("00:10")).toBeInTheDocument();
+    } finally {
+      vi.useRealTimers();
+      vi.unstubAllEnvs();
+    }
+  });
 });

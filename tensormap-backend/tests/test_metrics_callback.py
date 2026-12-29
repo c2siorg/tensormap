@@ -5,6 +5,7 @@ in-memory DB, which is reliable and fast. A genuine end-to-end Keras run lives
 in test_training_e2e.py behind the ``slow`` marker.
 """
 
+from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 from sqlmodel import select
@@ -25,14 +26,18 @@ def _seed_job(factory, status=TrainingStatus.PENDING) -> str:
         return job.id
 
 
-def test_metrics_persist_after_training(training_session_factory):
+def test_metrics_persist_after_training(training_session_factory, tmp_path):
     job_id = _seed_job(training_session_factory)
-    cb = MetricsCallback(job_id, training_session_factory, MagicMock(), loop=None)
+    cb = MetricsCallback(job_id, training_session_factory, MagicMock(), loop=None, defer_completion=True)
+    model = MagicMock()
+    model.optimizer = None
+    cb.set_model(model)
 
-    cb.on_train_begin()
-    cb.on_epoch_end(0, {"loss": 0.5, "accuracy": 0.8, "val_loss": 0.6, "val_accuracy": 0.7})
-    cb.on_epoch_end(1, {"loss": 0.3, "accuracy": 0.9, "val_loss": 0.4, "val_accuracy": 0.85})
-    cb.on_train_end()
+    with patch("app.services.model_export.EXPORTS_BASE", tmp_path):
+        cb.on_train_begin()
+        cb.on_epoch_end(0, {"loss": 0.5, "accuracy": 0.8, "val_loss": 0.6, "val_accuracy": 0.7})
+        cb.on_epoch_end(1, {"loss": 0.3, "accuracy": 0.9, "val_loss": 0.4, "val_accuracy": 0.85})
+        cb.on_train_end()
 
     with training_session_factory() as session:
         rows = session.exec(select(TrainingMetric).where(TrainingMetric.job_id == job_id)).all()
@@ -44,7 +49,7 @@ def test_metrics_persist_after_training(training_session_factory):
 
 def test_metrics_omit_missing_validation_metrics(training_session_factory):
     job_id = _seed_job(training_session_factory)
-    cb = MetricsCallback(job_id, training_session_factory, MagicMock(), loop=None)
+    cb = MetricsCallback(job_id, training_session_factory, MagicMock(), loop=None, defer_completion=True)
     # No val_* metrics in logs -> only loss + accuracy persisted.
     cb.on_epoch_end(0, {"loss": 0.5, "accuracy": 0.8})
 
@@ -64,11 +69,22 @@ def test_job_status_running_during_training(training_session_factory):
         assert job.started_at is not None
 
 
-def test_job_status_completed_after_training(training_session_factory):
+def test_job_status_completed_after_evaluation(training_session_factory, tmp_path):
     job_id = _seed_job(training_session_factory)
-    cb = MetricsCallback(job_id, training_session_factory, MagicMock(), loop=None)
+    cb = MetricsCallback(job_id, training_session_factory, MagicMock(), loop=None, defer_completion=True)
+    model = MagicMock()
+    model.save.side_effect = lambda path: Path(path).write_bytes(b"keras")
+    cb.set_model(model)
     cb.on_train_begin()
-    cb.on_train_end()
+
+    with patch("app.services.model_export.EXPORTS_BASE", tmp_path):
+        cb.on_train_end()
+        with training_session_factory() as session:
+            job = session.get(TrainingJob, job_id)
+            assert job.status == TrainingStatus.RUNNING
+            assert job.completed_at is None
+        cb.model.evaluate()
+        cb.finalize_training(cb.model)
 
     with training_session_factory() as session:
         job = session.get(TrainingJob, job_id)
@@ -200,12 +216,14 @@ def test_terminal_status_event_has_structured_success_envelope(training_session_
     sio = MagicMock()
     loop = MagicMock()
     loop.is_running.return_value = True
-    cb = MetricsCallback(job_id, training_session_factory, sio, loop=loop)
+    cb = MetricsCallback(job_id, training_session_factory, sio, loop=loop, defer_completion=True)
     cb.set_model(MagicMock())
 
     with patch("app.callbacks.metrics_callback.asyncio.run_coroutine_threadsafe"):
         cb.on_train_begin()
         cb.on_train_end()
+        with patch("app.callbacks.metrics_callback.save_model_artifact"):
+            cb.finalize_training(cb.model)
 
     event = sio.emit.call_args.args[1]
     assert event["type"] == "status"
@@ -256,23 +274,27 @@ def test_job_stores_error_when_model_run_fails_before_fit(training_session_facto
         assert "boom" in job.error_message
 
 
-def test_metrics_persist_regression_and_custom_metrics(training_session_factory):
+def test_metrics_persist_regression_and_custom_metrics(training_session_factory, tmp_path):
     job_id = _seed_job(training_session_factory)
     cb = MetricsCallback(job_id, training_session_factory, MagicMock(), loop=None)
+    model = MagicMock()
+    model.optimizer = None
+    cb.set_model(model)
 
-    cb.on_train_begin()
-    cb.on_epoch_end(
-        0,
-        {
-            "loss": 0.45,
-            "mae": 0.32,
-            "mse": 0.18,
-            "val_loss": 0.48,
-            "val_mae": 0.35,
-            "val_mse": 0.20,
-        },
-    )
-    cb.on_train_end()
+    with patch("app.services.model_export.EXPORTS_BASE", tmp_path):
+        cb.on_train_begin()
+        cb.on_epoch_end(
+            0,
+            {
+                "loss": 0.45,
+                "mae": 0.32,
+                "mse": 0.18,
+                "val_loss": 0.48,
+                "val_mae": 0.35,
+                "val_mse": 0.20,
+            },
+        )
+        cb.on_train_end()
 
     with training_session_factory() as session:
         rows = session.exec(select(TrainingMetric).where(TrainingMetric.job_id == job_id)).all()

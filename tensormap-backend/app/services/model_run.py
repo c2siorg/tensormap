@@ -373,10 +373,9 @@ def _build_training_callbacks(
     from app.services.training_service import make_session
 
     loop = _training_loop_ctx.get()
-    callbacks: list[tf.keras.callbacks.Callback] = [
-        MetricsCallback(job_id, make_session, sio, loop, defer_completion=True),
-        CancellationCheckCallback(job_id, make_session),
-    ]
+    # Cancellation checks run first. MetricsCallback runs after scheduler and
+    # best-weight callbacks so persisted metrics and saved artifacts are current.
+    callbacks: list[tf.keras.callbacks.Callback] = [CancellationCheckCallback(job_id, make_session)]
 
     hyperparams = hyperparams or {}
     monitor_metric = "val_loss" if has_validation else "loss"
@@ -429,6 +428,8 @@ def _build_training_callbacks(
     )
     if lr_cb is not None:
         callbacks.append(lr_cb)
+
+    callbacks.append(MetricsCallback(job_id, make_session, sio, loop, defer_completion=True))
 
     return callbacks
 

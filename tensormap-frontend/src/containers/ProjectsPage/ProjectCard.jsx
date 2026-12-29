@@ -115,6 +115,20 @@ export default function ProjectCard({ project, onDeleted, onUpdated }) {
   return (
     <>
       <Card className="relative transition-shadow hover:shadow-md">
+        <CardHeader className="pr-10">
+          <CardTitle className="text-lg">
+            <Link
+              to={`/workspace/${project.id}/datasets`}
+              className="after:absolute after:inset-0 after:rounded-lg focus-visible:outline-none focus-visible:after:ring-2 focus-visible:after:ring-ring"
+            >
+              {project.name}
+            </Link>
+          </CardTitle>
+          {project.description && (
+            <CardDescription className="line-clamp-2">{project.description}</CardDescription>
+          )}
+        </CardHeader>
+
         <div className="absolute right-3 top-3 z-10">
           <DropdownMenu>
             <DropdownMenuTrigger asChild>
@@ -123,7 +137,7 @@ export default function ProjectCard({ project, onDeleted, onUpdated }) {
                 size="icon"
                 className="h-7 w-7"
                 onClick={(e) => e.stopPropagation()}
-                aria-label="Project options"
+                aria-label={`Options for ${project.name}`}
               >
                 <MoreVertical className="h-4 w-4" />
               </Button>
@@ -141,19 +155,6 @@ export default function ProjectCard({ project, onDeleted, onUpdated }) {
           </DropdownMenu>
         </div>
 
-        <CardHeader className="pr-10">
-          <CardTitle className="text-lg">
-            <Link
-              to={`/workspace/${project.id}/datasets`}
-              className="after:absolute after:inset-0 after:rounded-lg focus-visible:outline-none focus-visible:after:ring-2 focus-visible:after:ring-ring"
-            >
-              {project.name}
-            </Link>
-          </CardTitle>
-          {project.description && (
-            <CardDescription className="line-clamp-2">{project.description}</CardDescription>
-          )}
-        </CardHeader>
         <CardContent>
           <div className="flex gap-3">
             <Badge variant="secondary" className="flex items-center gap-1">

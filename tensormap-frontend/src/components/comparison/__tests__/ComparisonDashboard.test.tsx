@@ -12,10 +12,12 @@ import { getTrainingJobs, compareJobs } from "@/services/comparisonService";
 
 function deferred() {
   let resolve: (value: any) => void = () => {};
-  const promise = new Promise<any>((resolvePromise) => {
+  let reject: (reason: Error) => void = () => {};
+  const promise = new Promise<any>((resolvePromise, rejectPromise) => {
     resolve = resolvePromise;
+    reject = rejectPromise;
   });
-  return { promise, resolve };
+  return { promise, resolve, reject };
 }
 
 describe("ComparisonDashboard", () => {
@@ -200,9 +202,7 @@ describe("ComparisonDashboard", () => {
         ],
       },
     } as any);
-    vi.mocked(compareJobs)
-      .mockReturnValueOnce(first.promise)
-      .mockReturnValueOnce(second.promise);
+    vi.mocked(compareJobs).mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise);
 
     render(<ComparisonDashboard modelName="model_a" />);
     const checkboxes = await screen.findAllByRole("checkbox");
@@ -247,4 +247,55 @@ describe("ComparisonDashboard", () => {
     expect(screen.getByText("sgd")).toBeInTheDocument();
     expect(screen.queryByText("adam")).not.toBeInTheDocument();
   });
+
+  it.each(["succeeds", "fails"])(
+    "clears loading immediately when the last run is deselected and the old comparison %s",
+    async (outcome) => {
+      const user = userEvent.setup();
+      const pending = deferred();
+      vi.mocked(getTrainingJobs).mockResolvedValue({
+        data: {
+          success: true,
+          data: [{ job_id: "job-aaaa", status: "completed", started_at: null }],
+        },
+      } as any);
+      vi.mocked(compareJobs).mockReturnValueOnce(pending.promise);
+
+      render(<ComparisonDashboard modelName="model_a" />);
+      const checkbox = await screen.findByRole("checkbox");
+      await user.click(checkbox);
+      expect(screen.getByText("Loading comparison data...")).toBeInTheDocument();
+
+      await user.click(checkbox);
+      const emptyMessage = "Select training runs above to compare their metrics";
+      expect(screen.getByText(emptyMessage)).toBeInTheDocument();
+      expect(screen.queryByText("Loading comparison data...")).not.toBeInTheDocument();
+      expect(compareJobs).toHaveBeenCalledTimes(1);
+
+      await act(async () => {
+        if (outcome === "succeeds") {
+          pending.resolve({
+            data: {
+              data: {
+                jobs: [
+                  {
+                    job_id: "job-aaaa",
+                    hyperparams: { optimizer: "adam" },
+                    metrics: [{ epoch: 1, val_loss: 0.2 }],
+                  },
+                ],
+              },
+            },
+          });
+        } else {
+          pending.reject(new Error("Comparison failed"));
+        }
+        await pending.promise.catch(() => {});
+      });
+
+      expect(screen.getByText(emptyMessage)).toBeInTheDocument();
+      expect(screen.queryByText("Comparison Summary")).not.toBeInTheDocument();
+      expect(screen.queryByText("Failed to fetch comparison data")).not.toBeInTheDocument();
+    },
+  );
 });

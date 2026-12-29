@@ -83,6 +83,7 @@ export default function ComparisonDashboard({ modelName }: ComparisonDashboardPr
     const fetchComparison = async () => {
       if (selectedJobIds.length === 0) {
         setComparisonData([]);
+        setLoading(false);
         return;
       }
 

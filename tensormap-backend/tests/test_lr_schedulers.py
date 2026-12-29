@@ -80,7 +80,7 @@ def test_create_lr_scheduler_fallback_when_no_validation_data():
 
 def test_callback_records_lr_in_logs_on_epoch_end():
     """ReduceLROnPlateauCallback injects current learning rate into epoch logs."""
-    model = tf.keras.Sequential([tf.keras.layers.Dense(1, input_shape=(2,))])
+    model = tf.keras.Sequential([tf.keras.Input(shape=(2,)), tf.keras.layers.Dense(1)])
     opt = tf.keras.optimizers.SGD(learning_rate=0.01)
     model.compile(optimizer=opt, loss="mse")
 
@@ -100,7 +100,7 @@ def test_callback_emits_event_on_reduction(monkeypatch):
     emit_mock = MagicMock()
     monkeypatch.setattr("app.callbacks.lr_schedulers.schedule_room_emit", emit_mock)
 
-    model = tf.keras.Sequential([tf.keras.layers.Dense(1, input_shape=(2,))])
+    model = tf.keras.Sequential([tf.keras.Input(shape=(2,)), tf.keras.layers.Dense(1)])
     opt = tf.keras.optimizers.Adam(learning_rate=0.01)
     model.compile(optimizer=opt, loss="mse")
 

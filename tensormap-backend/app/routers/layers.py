@@ -56,23 +56,34 @@ class GraphValidationResponse(BaseModel):
     errors: list[dict[str, Any]] | None = None
 
 
+class ValidateGraphRequest(BaseModel):
+    """Request schema for POST /layers/validate-graph."""
+
+    graph_ir: dict[str, Any] | None = None
+
+
+class AnalyzeGraphRequest(BaseModel):
+    """Request schema for POST /layers/analyze-graph."""
+
+    graph_ir: dict[str, Any] | None = None
+    canvas: dict[str, Any] | None = None
+
+
 @router.post(
     "/validate-graph",
     response_model=GraphValidationResponse,
     response_model_exclude_none=True,
     responses={400: {"model": GraphValidationResponse}},
 )
-async def validate_graph_endpoint(body: dict[str, Any]):
+async def validate_graph_endpoint(body: ValidateGraphRequest):
     """
     Receives {"graph_ir": {...}}
     Deserializes to IRGraph -> validate_topology -> returns {valid: bool, errors: [...]}
     """
-    if "graph_ir" not in body:
+    if "graph_ir" not in body.model_fields_set:
         raise HTTPException(status_code=400, detail="Missing 'graph_ir' in request body.")
-    graph_ir_data = body["graph_ir"]
-
     try:
-        graph = IRGraph.model_validate(graph_ir_data)
+        graph = IRGraph.model_validate(body.graph_ir)
     except ValidationError as e:
         raise HTTPException(status_code=422, detail=e.errors()) from e
 
@@ -88,7 +99,7 @@ async def validate_graph_endpoint(body: dict[str, Any]):
 
 
 @router.post("/analyze-graph", response_model=GraphAnalysis)
-async def analyze_graph_endpoint(body: dict[str, Any]):
+async def analyze_graph_endpoint(body: AnalyzeGraphRequest):
     """
     Statically analyses a graph without building it in TensorFlow.
 
@@ -98,15 +109,14 @@ async def analyze_graph_endpoint(body: dict[str, Any]):
     Always returns 200 with the analysis: per-node output shapes and parameter counts, model totals, and
     diagnostics naming the layer that causes each problem. An invalid graph is a result, not an HTTP error.
     """
-    if "graph_ir" in body:
+    if "graph_ir" in body.model_fields_set:
         try:
-            return analyze_graph(IRGraph.model_validate(body["graph_ir"]))
+            return analyze_graph(IRGraph.model_validate(body.graph_ir))
         except ValidationError as e:
             raise HTTPException(status_code=422, detail=e.errors()) from e
-    canvas = body.get("canvas")
-    if not isinstance(canvas, dict):
+    if body.canvas is None:
         raise HTTPException(status_code=400, detail="Provide either 'graph_ir' or 'canvas' in the request body.")
-    return analyze_canvas(canvas)
+    return analyze_canvas(body.canvas)
 
 
 @router.post("/compare-graphs")

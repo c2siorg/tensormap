@@ -22,6 +22,7 @@ from app.models.tuning_session import TuningSession, TuningStatus, TuningStrateg
 from app.schemas.tuning import TuningStartRequest
 from app.services.training_service import update_job_status
 from app.services.tuning_service import (
+    admit_tuning_session,
     check_tuning_concurrency_limit,
     launch_tuning_session,
     resolve_trial_metric,
@@ -82,8 +83,9 @@ async def start_tuning(
     else:
         n_trials = body.max_trials
 
-    # Create the tuning session.
-    session_obj = TuningSession(
+    # Atomically re-check concurrency limit and create the tuning session.
+    session_obj = admit_tuning_session(
+        db,
         model_id=model.id,
         strategy=strategy,
         search_space=body.search_space,
@@ -93,9 +95,6 @@ async def start_tuning(
         early_stop_threshold=body.early_stop_threshold,
         total_trials=n_trials,
     )
-    db.add(session_obj)
-    db.commit()
-    db.refresh(session_obj)
 
     # Estimate duration.
     estimated_seconds = tuning_service.estimate_session_duration(model.id, n_trials)

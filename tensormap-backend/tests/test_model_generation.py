@@ -1327,6 +1327,44 @@ class TestTensorFlowGeneratorAddAndDanglingInput:
         ):
             TensorFlowGenerator().build_model(graph)
 
+    def test_duplicate_node_id_raises_generator_error(self):
+        from app.generators.tensorflow_generator import TensorFlowGenerator, TensorFlowGeneratorError
+        from app.ir.schema import DenseParams, InputParams, IREdge, IRGraph, IRNode
+
+        graph = IRGraph(
+            nodes=[
+                IRNode(id="dup", node_params=InputParams(layer_type="input", shape=8)),
+                IRNode(id="dup", node_params=DenseParams(layer_type="dense", units=4)),
+            ],
+            edges=[IREdge(id="e1", source_id="dup", target_id="dup")],
+        )
+        with pytest.raises(TensorFlowGeneratorError, match="Duplicate node id in graph: dup"):
+            TensorFlowGenerator().build_model(graph)
+
+    def test_model_validate_and_save_services_reject_duplicate_node_ids(self):
+        from unittest.mock import MagicMock
+
+        from app.services.deep_learning import model_save_service, model_validate_service
+
+        canvas = {
+            "nodes": [
+                {"id": "a", "type": "input", "data": {"params": {"shape": 4}}},
+                {"id": "b", "type": "dense", "data": {"params": {"units": 8}}},
+                {"id": "b", "type": "dense", "data": {"params": {"units": 2}}},
+            ],
+            "edges": [{"id": "e1", "source": "a", "target": "b"}],
+        }
+
+        val_body, val_status = model_validate_service(MagicMock(), {"model": canvas})
+        assert val_status == 400
+        assert val_body["success"] is False
+        assert "Duplicate node ID: b" in val_body["message"]
+
+        save_body, save_status = model_save_service(MagicMock(), canvas, "dup-node-test")
+        assert save_status == 400
+        assert save_body["success"] is False
+        assert "Duplicate node ID: b" in save_body["message"]
+
 
 def test_build_layer_rejects_non_positive_dimensions():
     """Dense units, MaxPool pool_size/stride, and Conv2D filter/kernel/stride must be >= 1."""

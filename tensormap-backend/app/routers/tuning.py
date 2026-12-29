@@ -43,16 +43,22 @@ def _envelope(message: str, data) -> dict:
     return {"success": True, "message": message, "data": data}
 
 
-@router.post("/tuning/{model_name}", status_code=202)
+@router.post(
+    "/tuning/{model_name}",
+    status_code=202,
+    responses={200: {"description": "Dry-run validation result when dry_run=true"}},
+)
 async def start_tuning(
     model_name: str,
     body: TuningStartRequest,
     project_id: uuid_pkg.UUID | None = Query(None, description="Optional project ID to scope model lookup."),
+    dry_run: bool = Query(False, description="Validate search space and estimate trials/duration without starting."),
     db: Session = Depends(get_db),
 ) -> JSONResponse:
     """Create a tuning session and fire the background tuning loop.
 
-    Returns 202 with the session ID, estimated duration, and trial count.
+    When ``dry_run=true``, validates the search space and returns the exact
+    trial count and duration estimate (HTTP 200) without creating a session.
     """
     model_stmt = select(ModelBasic).where(ModelBasic.model_name == model_name)
     if project_id is not None:
@@ -66,8 +72,9 @@ async def start_tuning(
             "Training configuration not set. Please configure training parameters first.",
         )
 
-    # Reject early if we're already at the concurrency limit (raises 429).
-    check_tuning_concurrency_limit(db)
+    if not dry_run:
+        # Reject early if we're already at the concurrency limit (raises 429).
+        check_tuning_concurrency_limit(db)
 
     strategy = TuningStrategy(body.strategy)
 
@@ -81,6 +88,24 @@ async def start_tuning(
         n_trials = len(combos)
     else:
         n_trials = body.max_trials
+
+    # Estimate duration.
+    estimated_seconds = tuning_service.estimate_session_duration(model.id, n_trials)
+
+    if dry_run:
+        return JSONResponse(
+            status_code=200,
+            content=_envelope(
+                "Tuning dry run validated",
+                {
+                    "dry_run": True,
+                    "strategy": strategy.value,
+                    "total_trials": n_trials,
+                    "n_trials": n_trials,
+                    "estimated_seconds": estimated_seconds,
+                },
+            ),
+        )
 
     # Create the tuning session.
     session_obj = TuningSession(
@@ -96,9 +121,6 @@ async def start_tuning(
     db.add(session_obj)
     db.commit()
     db.refresh(session_obj)
-
-    # Estimate duration.
-    estimated_seconds = tuning_service.estimate_session_duration(model.id, n_trials)
 
     logger.info(
         "Tuning session %s created for model '%s' (%s, %d trials)",

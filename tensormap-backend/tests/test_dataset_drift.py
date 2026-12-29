@@ -430,3 +430,60 @@ def test_drift_endpoint_rejects_out_of_range_seed(client: TestClient):
         params={"split_strategy": "random", "seed": -1},
     )
     assert response.status_code == 422
+
+
+def test_drift_extreme_finite_values_do_not_overflow_json(client: TestClient, tmp_path, db_session):
+    """Extreme finite floats (e.g. +-1e200, +-1e308) must not overflow std/mean/percentile into HTTP 500."""
+    baseline_df = pd.DataFrame({"extreme": [1e200, -1e200, 1e200, -1e200, 1e200, -1e200]})
+    target_df = pd.DataFrame({"extreme": [1e308, -1e308, 1e308, -1e308, 1e308, -1e308]})
+
+    baseline_path = tmp_path / "base_ext.csv"
+    target_path = tmp_path / "target_ext.csv"
+    baseline_path.write_text(baseline_df.to_csv(index=False), encoding="utf-8")
+    target_path.write_text(target_df.to_csv(index=False), encoding="utf-8")
+
+    base_rec = DataFile(
+        file_name="base_ext.csv", disk_name=baseline_path.name, file_type="csv", row_count=6, columns=["extreme"]
+    )
+    target_rec = DataFile(
+        file_name="target_ext.csv", disk_name=target_path.name, file_type="csv", row_count=6, columns=["extreme"]
+    )
+    db_session.add_all([base_rec, target_rec])
+    db_session.commit()
+    db_session.refresh(base_rec)
+    db_session.refresh(target_rec)
+
+    with patch("app.services.dataset_drift.get_settings") as settings:
+        settings.return_value.upload_folder = str(tmp_path)
+        response = client.get(
+            f"/api/v1/data/process/drift/{target_rec.id}", params={"baseline_file_id": str(base_rec.id)}
+        )
+
+    assert response.status_code == 200
+    payload = response.json()
+    assert payload["success"] is True
+    feat = payload["data"]["features"][0]
+    assert np.isfinite(feat["stats"]["baseline"]["std"])
+    assert np.isfinite(feat["stats"]["target"]["std"])
+    assert np.isfinite(feat["stats"]["baseline"]["mean"])
+    assert np.isfinite(feat["stats"]["target"]["mean"])
+    assert feat["stats"]["baseline"]["std"] == 1e200
+    assert feat["stats"]["target"]["std"] == 1e308
+    assert feat["normalized_wasserstein"] is not None
+    assert np.isfinite(feat["normalized_wasserstein"])
+    assert feat["normalized_wasserstein"] > 0.0
+
+
+def test_compute_numeric_psi_ordinary_integers_unchanged_by_target_max():
+    """Ordinary integer data is not scaled before np.percentile, so bins do not depend on target max."""
+    from app.services.dataset_drift import _compute_numeric_psi
+
+    vals_base = np.array([1, 2, 3, 4, 5] * 10, dtype=float)
+    psi_normal, bins_normal = _compute_numeric_psi(vals_base, vals_base, n_bins=3)
+    _, bins_large_target = _compute_numeric_psi(vals_base, np.array([275.0] * 50), n_bins=3)
+
+    assert psi_normal == 0.0
+    assert [b["baseline_count"] for b in bins_normal] == [b["baseline_count"] for b in bins_large_target]
+    assert [b["bin_start"] for b in bins_normal] == [b["bin_start"] for b in bins_large_target]
+    assert [b["bin_end"] for b in bins_normal[:-1]] == [b["bin_end"] for b in bins_large_target[:-1]]
+    assert bins_large_target[-1]["bin_end"] == 275.0

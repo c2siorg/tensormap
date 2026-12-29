@@ -2,7 +2,7 @@ from typing import Any
 
 from fastapi import APIRouter, HTTPException, Query
 from fastapi.responses import JSONResponse
-from pydantic import ValidationError
+from pydantic import BaseModel, ValidationError
 
 from app.ir.analysis import GraphAnalysis, analyze_canvas, analyze_graph
 from app.ir.schema import IRGraph, validate_ir_graph
@@ -48,7 +48,19 @@ async def get_layer_registry(
     }
 
 
-@router.post("/validate-graph")
+class GraphValidationResponse(BaseModel):
+    """Typed response model for POST /layers/validate-graph."""
+
+    valid: bool
+    errors: list[dict[str, Any]] | None = None
+
+
+@router.post(
+    "/validate-graph",
+    response_model=GraphValidationResponse,
+    response_model_exclude_none=True,
+    responses={400: {"model": GraphValidationResponse}},
+)
 async def validate_graph_endpoint(body: dict[str, Any]):
     """
     Receives {"graph_ir": {...}}
@@ -66,8 +78,9 @@ async def validate_graph_endpoint(body: dict[str, Any]):
     try:
         errors = validate_ir_graph(graph)
         if errors:
-            return JSONResponse(status_code=400, content={"valid": False, "errors": [err.to_dict() for err in errors]})
-        return {"valid": True}
+            payload = GraphValidationResponse(valid=False, errors=[err.to_dict() for err in errors])
+            return JSONResponse(status_code=400, content=payload.model_dump())
+        return GraphValidationResponse(valid=True)
     except Exception as e:
         logger.exception("Unexpected error during graph validation")
         raise HTTPException(status_code=500, detail="Graph validation failed.") from e

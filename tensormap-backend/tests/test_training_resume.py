@@ -399,6 +399,56 @@ def test_linked_checkpoint_paths_are_skipped(export_base, linked_job):
     assert original.read_bytes() == b"checkpoint"
 
 
+@pytest.mark.parametrize("bad_epochs", [True, False, 3.5, float("inf"), float("nan"), 0, -2, "abc", None])
+def test_validate_resume_rejects_unusable_snapshot_epochs(bad_epochs):
+    """_validate_resume_against_snapshot rejects bool, non-integer float, and non-positive epochs."""
+    from app.exceptions import AppException
+    from app.services.training_resume import _validate_resume_against_snapshot
+
+    file_id = uuid.uuid4()
+    model = MagicMock()
+    model.file_id = file_id
+    model.training_split = 80.0
+    model.target_field = "y"
+    model.model_type = ProblemType.CLASSIFICATION
+    model.batch_size = 32
+    model.optimizer = "adam"
+    model.epochs = bad_epochs
+    model.loss = "sparse_categorical_crossentropy"
+    model.metric = "accuracy"
+
+    job = MagicMock()
+    job.hyperparams = {}
+    job.reproducibility = {
+        "dataset": {"file_id": str(file_id), "fingerprint": "sha256:abc"},
+        "training_config": {
+            "training_split": 80.0,
+            "target_field": "y",
+            "problem_type_id": ProblemType.CLASSIFICATION,
+            "batch_size": 32,
+            "optimizer": "adam",
+            "epochs": bad_epochs,
+            "loss": "sparse_categorical_crossentropy",
+            "metric": "accuracy",
+        },
+    }
+
+    with (
+        patch(
+            "app.services.training_resume.resolve_dataset_snapshot",
+            return_value={"file_id": str(file_id), "fingerprint": "sha256:abc"},
+        ),
+        pytest.raises(AppException) as exc_info,
+    ):
+        _validate_resume_against_snapshot(MagicMock(), job, model)
+
+    assert exc_info.value.status_code == 409
+    if isinstance(bad_epochs, float) and bad_epochs != bad_epochs:
+        assert "epochs" in exc_info.value.message
+    else:
+        assert "usable epoch count" in exc_info.value.message
+
+
 def test_latest_checkpoint_skips_symlinks(export_base):
     """latest_checkpoint ignores symlinked checkpoint files."""
     first = _write_checkpoint(export_base, "job-sym", 1)

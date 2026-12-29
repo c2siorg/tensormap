@@ -30,6 +30,8 @@ class ModelBasic(SQLModel, table=True):
     metric: str | None = Field(default=None, max_length=50, nullable=True)
     epochs: int | None = Field(default=None, nullable=True)
     batch_size: int | None = Field(default=None, nullable=True)
+    # Saved learning rate. NULL means the optimizer's own default is used.
+    learning_rate: float | None = Field(default=None, nullable=True)
     loss: str | None = Field(default=None, max_length=50, nullable=True)
     class_weight_mode: str | None = Field(default=None, max_length=50, nullable=True)
     # sa_column is required here because SQLModel infers nullable from the

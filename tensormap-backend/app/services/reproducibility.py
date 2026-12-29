@@ -188,6 +188,8 @@ def capture_reproducibility_snapshot(
         learning_rate = hp.get("lr")
     elif hp.get("learning_rate") is not None:
         learning_rate = hp.get("learning_rate")
+    elif model.learning_rate is not None:
+        learning_rate = model.learning_rate
     elif optimizer:
         learning_rate = DEFAULT_OPTIMIZER_LR.get(str(optimizer).lower())
     else:

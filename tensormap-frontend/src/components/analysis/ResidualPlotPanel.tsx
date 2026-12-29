@@ -18,12 +18,12 @@ import {
 } from "recharts";
 
 interface ResidualPlotPanelProps {
-  yPred: number[];
-  yTrue: number[];
-  residuals: number[];
-  mae: number;
-  mse: number;
-  rmse?: number;
+  yPred: Array<number | null>;
+  yTrue: Array<number | null>;
+  residuals: Array<number | null>;
+  mae: number | null;
+  mse: number | null;
+  rmse?: number | null;
   r2?: number | null;
 }
 
@@ -36,17 +36,27 @@ export default function ResidualPlotPanel({
   rmse,
   r2,
 }: ResidualPlotPanelProps) {
-  // Prepare data for scatter plot (predicted vs actual)
-  const scatterData = yPred.map((pred, idx) => ({
-    predicted: pred,
-    actual: yTrue[idx],
-    residual: residuals[idx],
-  }));
+  // Prepare data for scatter plot (predicted vs actual), skipping non-finite pairs
+  const scatterData = yPred
+    .map((pred, idx) => ({
+      predicted: pred,
+      actual: yTrue[idx],
+      residual: residuals[idx],
+    }))
+    .filter(
+      (pt): pt is { predicted: number; actual: number; residual: number | null } =>
+        typeof pt.predicted === "number" &&
+        Number.isFinite(pt.predicted) &&
+        typeof pt.actual === "number" &&
+        Number.isFinite(pt.actual),
+    );
 
-  // Find min/max for reference line
-  const allValues = [...yPred, ...yTrue];
-  const minVal = Math.min(...allValues);
-  const maxVal = Math.max(...allValues);
+  const droppedCount = yPred.length - scatterData.length;
+
+  // Find min/max for reference line from finite points only
+  const allValues = scatterData.flatMap((pt) => [pt.predicted, pt.actual]);
+  const minVal = allValues.length > 0 ? Math.min(...allValues) : 0;
+  const maxVal = allValues.length > 0 ? Math.max(...allValues) : 0;
 
   return (
     <Card>
@@ -54,13 +64,17 @@ export default function ResidualPlotPanel({
         <div className="flex items-center justify-between">
           <CardTitle className="text-base">Predicted vs Actual</CardTitle>
           <div className="flex gap-2">
-            <Badge variant="outline" className="bg-blue-50 text-blue-700 border-blue-200">
-              MAE: {mae.toFixed(4)}
-            </Badge>
-            <Badge variant="outline" className="bg-purple-50 text-purple-700 border-purple-200">
-              MSE: {mse.toFixed(4)}
-            </Badge>
-            {typeof rmse === "number" && (
+            {typeof mae === "number" && Number.isFinite(mae) && (
+              <Badge variant="outline" className="bg-blue-50 text-blue-700 border-blue-200">
+                MAE: {mae.toFixed(4)}
+              </Badge>
+            )}
+            {typeof mse === "number" && Number.isFinite(mse) && (
+              <Badge variant="outline" className="bg-purple-50 text-purple-700 border-purple-200">
+                MSE: {mse.toFixed(4)}
+              </Badge>
+            )}
+            {typeof rmse === "number" && Number.isFinite(rmse) && (
               <Badge
                 variant="outline"
                 className="bg-emerald-50 text-emerald-700 border-emerald-200"
@@ -68,7 +82,7 @@ export default function ResidualPlotPanel({
                 RMSE: {rmse.toFixed(4)}
               </Badge>
             )}
-            {typeof r2 === "number" && (
+            {typeof r2 === "number" && Number.isFinite(r2) && (
               <Badge variant="outline" className="bg-amber-50 text-amber-700 border-amber-200">
                 R²: {r2.toFixed(4)}
               </Badge>
@@ -77,6 +91,12 @@ export default function ResidualPlotPanel({
         </div>
       </CardHeader>
       <CardContent>
+        {droppedCount > 0 && (
+          <p className="mb-3 text-sm text-amber-700" role="alert">
+            {droppedCount} non-finite prediction{droppedCount === 1 ? "" : "s"} excluded from
+            metrics and plot.
+          </p>
+        )}
         <ResponsiveContainer width="100%" height={400}>
           <ScatterChart margin={{ top: 20, right: 20, bottom: 20, left: 20 }}>
             <CartesianGrid strokeDasharray="3 3" />

@@ -47,12 +47,12 @@ export interface ComputingStatus {
 
 /** Response from regression analysis. */
 export interface RegressionAnalysisData {
-  residuals: number[];
-  y_pred: number[];
-  y_true: number[];
-  mae: number;
-  mse: number;
-  rmse: number;
+  residuals: Array<number | null>;
+  y_pred: Array<number | null>;
+  y_true: Array<number | null>;
+  mae: number | null;
+  mse: number | null;
+  rmse: number | null;
   r2: number | null;
   analysis_type: "regression";
   cached: boolean;

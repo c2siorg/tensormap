@@ -71,6 +71,10 @@ async def start_tuning(
 
     strategy = TuningStrategy(body.strategy)
 
+    # Keep the service boundary protected even if this route is called with a
+    # request object constructed outside normal Pydantic request validation.
+    tuning_service.validate_max_trials(body.max_trials, strategy)
+
     # Validate the whole search space so malformed/misconfigured inputs return
     # a clear 400 instead of silently failing or leaving the session stuck.
     tuning_service.validate_search_space(body.search_space, strategy)

@@ -3,7 +3,7 @@
 from functools import lru_cache
 from urllib.parse import urlparse
 
-from pydantic import field_validator
+from pydantic import Field, field_validator
 from pydantic_settings import BaseSettings
 
 
@@ -15,6 +15,7 @@ class Settings(BaseSettings):
     cors_allowed_origins: str = "http://localhost:3300"
     upload_folder: str = "./data"
     max_content_length: int = 200 * 1024 * 1024
+    max_random_search_trials: int = Field(default=1000, gt=0)
     api_base: str = "/api/v1"
     api_key: str | None = None
     debug: bool = False

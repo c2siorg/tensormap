@@ -50,14 +50,13 @@ describe("ProjectCard", () => {
     renderCard();
 
     await user.tab();
-    await user.tab();
     expect(screen.getByRole("link", { name: project.name })).toHaveFocus();
 
     await user.keyboard("{Enter}");
     expect(screen.getByText("datasets page")).toBeInTheDocument();
   });
 
-  it("opens the project when the card is clicked", async () => {
+  it("opens the project when its name is clicked", async () => {
     const user = userEvent.setup();
     renderCard();
 
@@ -65,11 +64,31 @@ describe("ProjectCard", () => {
     expect(screen.getByText("datasets page")).toBeInTheDocument();
   });
 
+  it("stretches the link over the whole card", () => {
+    renderCard();
+
+    expect(screen.getByRole("link", { name: project.name })).toHaveClass(
+      "after:absolute",
+      "after:inset-0",
+    );
+  });
+
+  it("reaches the project name before its options button", async () => {
+    const user = userEvent.setup();
+    renderCard();
+
+    await user.tab();
+    expect(screen.getByRole("link", { name: project.name })).toHaveFocus();
+
+    await user.tab();
+    expect(screen.getByRole("button", { name: `Options for ${project.name}` })).toHaveFocus();
+  });
+
   it("does not open the project from the options menu", async () => {
     const user = userEvent.setup();
     renderCard();
 
-    await user.click(screen.getByRole("button", { name: "Project options" }));
+    await user.click(screen.getByRole("button", { name: `Options for ${project.name}` }));
     expect(await screen.findByText("Edit")).toBeInTheDocument();
     expect(screen.queryByText("datasets page")).not.toBeInTheDocument();
   });

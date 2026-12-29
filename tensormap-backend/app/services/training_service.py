@@ -13,6 +13,7 @@ import io
 import json
 import os
 import re
+import threading
 import uuid as uuid_pkg
 from datetime import UTC, datetime
 
@@ -55,6 +56,11 @@ _background_tasks: set[asyncio.Task] = set()
 # the same job.
 _active_job_tasks: dict[str, asyncio.Task] = {}
 
+# Shared admission state across persisted training jobs (PENDING/RUNNING) and
+# ephemeral in-process runs (such as the LR range finder).
+_slot_lock = threading.Lock()
+_active_ephemeral_slots = 0
+
 
 def _utcnow() -> datetime:
     return datetime.now(UTC)
@@ -75,11 +81,15 @@ def create_training_job(
     hyperparams: dict | None,
     session: Session,
     reproducibility: dict | None = None,
+    *,
+    enforce_limit: bool = False,
 ) -> TrainingJob:
     """Persist a new job in the PENDING state and return it.
 
     Snapshot capture runs asynchronously in the background training thread
     (model_run) to keep the job creation request path fast and unblocked.
+    When ``enforce_limit`` is True, admission is checked atomically under
+    ``_slot_lock`` before inserting the job row.
     """
     job = TrainingJob(
         model_id=model_id,
@@ -88,8 +98,21 @@ def create_training_job(
         status=TrainingStatus.PENDING,
         reproducibility=reproducibility,
     )
-    session.add(job)
-    session.commit()
+    if enforce_limit:
+        with _slot_lock:
+            active = session.exec(
+                select(TrainingJob).where(TrainingJob.status.in_((TrainingStatus.PENDING, TrainingStatus.RUNNING)))
+            ).all()
+            if len(active) + _active_ephemeral_slots >= MAX_CONCURRENT_TRAINING_JOBS:
+                raise AppException(
+                    429,
+                    f"Max concurrent training jobs reached ({MAX_CONCURRENT_TRAINING_JOBS}). Try again shortly.",
+                )
+            session.add(job)
+            session.commit()
+    else:
+        session.add(job)
+        session.commit()
     session.refresh(job)
     return job
 
@@ -196,16 +219,40 @@ def export_job_metrics(job: TrainingJob, fmt: str, session: Session) -> tuple[st
     return buf.getvalue(), "text/csv", f"{safe_name}_metrics.csv"
 
 
-def check_concurrency_limit(session: Session) -> None:
-    """Raise HTTP 429 if the active-job limit is already reached."""
-    active = session.exec(
-        select(TrainingJob).where(TrainingJob.status.in_((TrainingStatus.PENDING, TrainingStatus.RUNNING)))
-    ).all()
-    if len(active) >= MAX_CONCURRENT_TRAINING_JOBS:
-        raise AppException(
-            429,
-            f"Max concurrent training jobs reached ({MAX_CONCURRENT_TRAINING_JOBS}). Try again shortly.",
-        )
+def check_concurrency_limit(session: Session, limit: int | None = None) -> None:
+    """Raise HTTP 429 if the active-job + ephemeral-slot limit is already reached."""
+    effective_limit = MAX_CONCURRENT_TRAINING_JOBS if limit is None else limit
+    with _slot_lock:
+        active = session.exec(
+            select(TrainingJob).where(TrainingJob.status.in_((TrainingStatus.PENDING, TrainingStatus.RUNNING)))
+        ).all()
+        if len(active) + _active_ephemeral_slots >= effective_limit:
+            raise AppException(
+                429,
+                f"Max concurrent training jobs reached ({effective_limit}). Try again shortly.",
+            )
+
+
+@contextlib.contextmanager
+def reserve_ephemeral_slot(session: Session, limit: int | None = None):
+    """Context manager reserving a concurrency slot shared with training start/resume."""
+    global _active_ephemeral_slots
+    effective_limit = MAX_CONCURRENT_TRAINING_JOBS if limit is None else limit
+    with _slot_lock:
+        active = session.exec(
+            select(TrainingJob).where(TrainingJob.status.in_((TrainingStatus.PENDING, TrainingStatus.RUNNING)))
+        ).all()
+        if len(active) + _active_ephemeral_slots >= effective_limit:
+            raise AppException(
+                429,
+                f"Max concurrent training jobs reached ({effective_limit}). Try again shortly.",
+            )
+        _active_ephemeral_slots += 1
+    try:
+        yield
+    finally:
+        with _slot_lock:
+            _active_ephemeral_slots = max(0, _active_ephemeral_slots - 1)
 
 
 def orphan_recovery(session: Session | None = None) -> int:

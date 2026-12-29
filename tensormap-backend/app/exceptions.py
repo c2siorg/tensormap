@@ -1,5 +1,7 @@
 """Custom exception classes and global exception handlers for the API."""
 
+import math
+
 from fastapi import HTTPException, Request
 from fastapi.responses import JSONResponse
 from pydantic import ValidationError
@@ -40,6 +42,19 @@ async def integrity_error_handler(request: Request, exc: IntegrityError) -> JSON
     )
 
 
+def _sanitize_json_value(value: object) -> object:
+    """Recursively convert non-finite floats and non-JSON values into JSON-safe values."""
+    if isinstance(value, float) and not math.isfinite(value):
+        return str(value)
+    if isinstance(value, dict):
+        return {str(k): _sanitize_json_value(v) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_sanitize_json_value(v) for v in value]
+    if isinstance(value, (str, int, float, bool)) or value is None:
+        return value
+    return str(value)
+
+
 async def validation_exception_handler(request: Request, exc: ValidationError) -> JSONResponse:
     """Handle Pydantic ValidationError and FastAPI RequestValidationError,
     returning a 422 response with field-level details."""
@@ -59,7 +74,7 @@ async def validation_exception_handler(request: Request, exc: ValidationError) -
             "type": error.get("type"),
             "loc": error.get("loc"),
             "msg": error.get("msg"),
-            "input": error.get("input"),
+            "input": _sanitize_json_value(error.get("input")),
         }
         # Convert ctx values to strings to avoid serialization issues
         if "ctx" in error and error["ctx"] is not None:

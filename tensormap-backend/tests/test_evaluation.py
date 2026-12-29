@@ -1189,30 +1189,41 @@ def test_extract_finite_feature_matrix_filters_non_finite_and_rejects_empty():
 
 
 def test_evaluate_regression_holdout_filters_inf_targets_and_features(
-    eval_regression_setup, client: TestClient, tmp_path: Path
+    eval_regression_setup, db_session: Session, client: TestClient
 ):
     """Holdout regression evaluation drops rows with inf/-inf in features or target."""
     setup = eval_regression_setup
-    holdout_csv = setup["upload_dir"] / "inf_holdout.csv"
+    upload_folder = setup["upload_folder"]
+    exports_base = setup["export_dir"].parent
+    holdout_csv = upload_folder / "inf_holdout.csv"
     holdout_csv.write_text(
-        "f1,f2,target\n1.0,2.0,3.0\ninf,2.0,3.0\n1.0,-inf,3.0\n1.0,2.0,inf\n2.0,3.0,5.0\n",
+        "size,rooms,price\n100.0,2.0,250.0\ninf,2.0,250.0\n100.0,-inf,250.0\n100.0,2.0,inf\n150.0,3.0,350.0\n",
         encoding="utf-8",
     )
     df_rec = DataFile(
         file_name="inf_holdout",
         file_type="csv",
         disk_name="inf_holdout.csv",
-        project_id=setup["project_id"],
-        columns=["f1", "f2", "target"],
+        project_id=setup["model"].project_id,
+        columns=["size", "rooms", "price"],
         row_count=5,
     )
-    setup["db"].add(df_rec)
-    setup["db"].commit()
-    setup["db"].refresh(df_rec)
+    db_session.add(df_rec)
+    db_session.commit()
+    db_session.refresh(df_rec)
 
-    resp = client.post(
-        f"/api/v1/model/analysis/{setup['job_id']}/evaluate",
-        json={"file_id": str(df_rec.id), "batch_size": 32},
-    )
+    from unittest.mock import MagicMock
+
+    mock_settings = MagicMock()
+    mock_settings.upload_folder = str(upload_folder)
+
+    with (
+        patch("app.services.evaluation_service.EXPORTS_BASE", exports_base),
+        patch("app.services.evaluation_service.get_settings", return_value=mock_settings),
+    ):
+        resp = client.post(
+            f"/api/v1/model/analysis/{setup['job_id']}/evaluate",
+            json={"file_id": str(df_rec.id), "batch_size": 32},
+        )
     assert resp.status_code == 200, resp.text
-    assert resp.json()["sample_count"] == 2
+    assert resp.json()["total_samples"] == 2

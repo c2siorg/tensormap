@@ -395,6 +395,23 @@ class IRValidationError(ValueError):
         }
 
 
+def parse_reshape_target_shape(raw_shape: object) -> list[int]:
+    """Parse and validate a Reshape target_shape string into integer dimensions."""
+    if not raw_shape:
+        raise ValueError("Reshape node requires a target_shape")
+    shape_str = str(raw_shape).strip().strip("()[] ")
+    parts = [p.strip() for p in shape_str.split(",") if p.strip()]
+    if not parts:
+        raise ValueError("Reshape node requires a target_shape")
+    try:
+        dims = [int(p) for p in parts]
+    except ValueError as exc:
+        raise ValueError(f"Reshape target_shape must contain integers, got {raw_shape!r}") from exc
+    if dims.count(-1) > 1 or any(d == 0 or d < -1 for d in dims):
+        raise ValueError(f"Reshape target_shape dimensions must be >= 1 (with at most one -1), got {raw_shape!r}")
+    return dims
+
+
 def validate_ir_graph(graph: IRGraph) -> list[IRValidationError]:
     """
     Validate the IR graph structure and constraints.
@@ -497,7 +514,15 @@ def validate_ir_graph(graph: IRGraph) -> list[IRValidationError]:
     for node in graph.nodes:
         if node.node_params.layer_type == "reshape":
             shape = getattr(node.node_params, "target_shape", None)
-            if not shape:
-                errors.append(IRValidationError(message="Reshape node requires a target_shape", node_id=node.id))
+            try:
+                parse_reshape_target_shape(shape)
+            except ValueError as exc:
+                errors.append(
+                    IRValidationError(
+                        message=str(exc),
+                        node_id=node.id,
+                        field_name="target_shape",
+                    )
+                )
 
     return errors

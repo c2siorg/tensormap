@@ -1139,3 +1139,63 @@ def get_model_graph_ir(model_id: int, session: Session) -> "IRGraph | None":  # 
             raise ValueError(f"Cannot load graph for model {model_id}") from e
 
     raise ValueError(f"No graph data found for model {model_id}")
+
+
+def rename_model_service(db: Session, model_id: int, new_name: str) -> tuple:
+    """Rename a saved ModelBasic record and its Keras JSON file on disk."""
+    cleaned = (new_name or "").strip()
+    if not cleaned or len(cleaned) > 50 or "/" in cleaned or "\\" in cleaned or ".." in cleaned:
+        return _resp(400, False, "Invalid model name")
+
+    model = db.get(ModelBasic, model_id)
+    if model is None:
+        return _resp(404, False, "Model not found")
+
+    old_name = model.model_name
+    if cleaned == old_name:
+        return _resp(
+            200,
+            True,
+            "Model name unchanged",
+            {"id": model.id, "old_name": old_name, "model_name": model.model_name},
+        )
+
+    existing = db.exec(select(ModelBasic).where(ModelBasic.model_name == cleaned)).first()
+    if existing is not None:
+        return _resp(409, False, f"Model '{cleaned}' already exists")
+
+    try:
+        old_path = _validate_model_path(old_name)
+        new_path = _validate_model_path(cleaned)
+    except ValueError as exc:
+        return _resp(400, False, str(exc))
+
+    raw_old = os.path.join(os.path.realpath(MODEL_GENERATION_LOCATION), old_name + MODEL_GENERATION_TYPE)
+    raw_new = os.path.join(os.path.realpath(MODEL_GENERATION_LOCATION), cleaned + MODEL_GENERATION_TYPE)
+    if os.path.islink(raw_old) or os.path.islink(raw_new):
+        return _resp(400, False, "Invalid model path: symlinks are not allowed")
+
+    renamed_file = False
+    try:
+        if os.path.isfile(old_path):
+            os.replace(old_path, new_path)
+            renamed_file = True
+
+        model.model_name = cleaned
+        db.add(model)
+        db.commit()
+        db.refresh(model)
+    except (SQLAlchemyError, OSError):
+        db.rollback()
+        if renamed_file and os.path.isfile(new_path):
+            with contextlib.suppress(OSError):
+                os.replace(new_path, old_path)
+        logger.exception("Failed to rename model id=%s", model_id)
+        return _resp(500, False, "An error occurred while renaming the model")
+
+    return _resp(
+        200,
+        True,
+        f"Model renamed to '{cleaned}'",
+        {"id": model.id, "old_name": old_name, "model_name": model.model_name},
+    )

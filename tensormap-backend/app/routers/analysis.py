@@ -713,3 +713,23 @@ async def get_layer_diagnostics(
         raise HTTPException(status_code=500, detail="Layer diagnostics computation failed") from exc
 
     return JSONResponse(status_code=200, content={**result, "cached": was_cached})
+
+
+@router.get("/{job_id}/learning-curve")
+def get_learning_curve(
+    job_id: str,
+    db: Session = Depends(get_db),
+):
+    """Return per-epoch learning curve series, generalization gap, and convergence diagnosis."""
+    from app.services.learning_curve_service import compute_learning_curve_diagnostics
+
+    try:
+        result = compute_learning_curve_diagnostics(job_id, db)
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    return JSONResponse(
+        status_code=200, content={"success": True, "message": "Learning curve retrieved", "data": result}
+    )

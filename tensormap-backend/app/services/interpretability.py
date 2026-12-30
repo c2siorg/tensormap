@@ -275,11 +275,16 @@ class InterpretabilityService:
     async def _offload_sync_with_session(
         self, compute: Callable[..., Any], session: Session, *args: Any, **kwargs: Any
     ) -> Any:
+        """Run ``compute`` in a worker thread with a dedicated session on the same engine.
+
+        When ``session`` is not bound to an external ``Connection`` and has an open
+        transaction, ``session.commit()`` is called first to release its pooled
+        connection before the worker checks out another. Callers should note that this
+        also persists any pending staged changes on ``session`` and expires loaded
+        ORM objects.
+        """
         bind = session.get_bind()
-        engine = bind.engine if isinstance(bind, Connection) else bind
-        # Release the request session's pooled connection before the worker
-        # checks out a dedicated session (skip when bound to an external
-        # Connection so caller-managed transactions stay intact).
+        engine = self._get_session_engine(session)
         if not isinstance(bind, Connection) and session.in_transaction():
             session.commit()
         return await asyncio.to_thread(self._run_sync_with_session, compute, engine, *args, **kwargs)

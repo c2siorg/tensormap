@@ -83,6 +83,13 @@ def _compute_numeric_psi(
         raw_edges = np.percentile(vals_base, percentiles)
     bin_edges = np.unique(raw_edges)
 
+    # Percentile edges merge rare values into one bin (e.g. a 0/1 column with 2% ones),
+    # which hides any shift between them. Give each value its own bin instead.
+    distinct = np.unique(vals_base)
+    if 2 <= len(distinct) <= n_bins:
+        midpoints = distinct[:-1] / 2 + distinct[1:] / 2
+        bin_edges = np.concatenate(([distinct[0]], midpoints, [distinct[-1]]))
+
     # If all baseline values are identical, create trivial bins
     if len(bin_edges) < 2:
         val = float(bin_edges[0])

@@ -11,7 +11,7 @@ from datetime import UTC, datetime
 
 from fastapi import APIRouter, Depends, Query
 from fastapi.responses import JSONResponse, Response
-from sqlalchemy import update
+from sqlalchemy import func, update
 from sqlmodel import Session, select
 
 from app.database import get_db
@@ -130,9 +130,12 @@ async def start_tuning(
 def list_tuning_sessions(
     model_name: str = Query(...),
     project_id: uuid_pkg.UUID | None = Query(None, description="Optional project ID to scope model lookup."),
+    status: TuningStatus | None = Query(None, description="Optional filter by tuning session status"),
+    offset: int = Query(0, ge=0),
+    limit: int = Query(50, ge=1, le=100),
     db: Session = Depends(get_db),
 ) -> JSONResponse:
-    """List all tuning sessions for a model, most recently created first."""
+    """List tuning sessions for a model with optional status filtering and pagination."""
     model_stmt = select(ModelBasic).where(ModelBasic.model_name == model_name)
     if project_id is not None:
         model_stmt = model_stmt.where(ModelBasic.project_id == project_id)
@@ -140,10 +143,13 @@ def list_tuning_sessions(
     if model is None:
         raise AppException(404, "Model not found")
 
+    base_stmt = select(TuningSession).where(TuningSession.model_id == model.id)
+    if status is not None:
+        base_stmt = base_stmt.where(TuningSession.status == status)
+
+    total = db.exec(select(func.count()).select_from(base_stmt.subquery())).one()
     sessions = db.exec(
-        select(TuningSession)
-        .where(TuningSession.model_id == model.id)
-        .order_by(TuningSession.created_at.desc(), TuningSession.id.desc())
+        base_stmt.order_by(TuningSession.created_at.desc(), TuningSession.id.desc()).offset(offset).limit(limit)
     ).all()
 
     data = []
@@ -175,7 +181,9 @@ def list_tuning_sessions(
                 "completed_at": isoformat_utc(ts.completed_at),
             }
         )
-    return JSONResponse(status_code=200, content=_envelope("Tuning sessions retrieved", data))
+    body = _envelope("Tuning sessions retrieved", data)
+    body["pagination"] = {"total": total, "offset": offset, "limit": limit}
+    return JSONResponse(status_code=200, content=body)
 
 
 @router.get("/tuning/{tuning_id}")

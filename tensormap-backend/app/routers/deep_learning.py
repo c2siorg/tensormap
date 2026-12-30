@@ -106,7 +106,7 @@ def get_model_graph(
 
 
 @router.delete("/model/{model_id}")
-async def delete_model(
+def delete_model(
     model_id: int,
     db: Session = Depends(get_db),
 ):

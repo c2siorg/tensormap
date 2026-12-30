@@ -35,7 +35,11 @@ docker run -d \
    DATABASE_URL=postgresql+psycopg2://c2si:c2si@localhost:5432/c2si_db
    SECRET_KEY=changeme
    CORS_ALLOWED_ORIGINS=http://localhost:3300
+   MAX_RANDOM_SEARCH_TRIALS=1000
    ```
+
+`MAX_RANDOM_SEARCH_TRIALS` limits the requested trial count for random tuning
+sessions. Grid tuning continues to use `MAX_GRID_COMBINATIONS`.
 4. Run database migrations:
    ```bash
    uv run alembic upgrade head

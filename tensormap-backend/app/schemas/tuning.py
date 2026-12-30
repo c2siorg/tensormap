@@ -5,7 +5,9 @@ from __future__ import annotations
 import math
 from datetime import datetime
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
+
+from app.config import get_settings
 
 
 class TuningStartRequest(BaseModel):
@@ -28,6 +30,14 @@ class TuningStartRequest(BaseModel):
     metric: str = Field(default="val_accuracy", min_length=1)
     direction: str = Field(default="maximize", pattern="^(maximize|minimize)$")
     early_stop_threshold: float | None = None
+
+    @model_validator(mode="after")
+    def validate_random_trial_limit(self) -> TuningStartRequest:
+        """Reject oversized random searches before entering the API route."""
+        limit = get_settings().max_random_search_trials
+        if self.strategy == "random" and self.max_trials > limit:
+            raise ValueError(f"max_trials for random search cannot exceed MAX_RANDOM_SEARCH_TRIALS ({limit})")
+        return self
 
     @field_validator("early_stop_threshold", mode="before")
     @classmethod

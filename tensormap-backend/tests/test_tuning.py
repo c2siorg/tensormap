@@ -10,8 +10,10 @@ from unittest.mock import AsyncMock, patch
 
 import numpy as np
 import pytest
-from sqlmodel import Session
+from sqlalchemy import func
+from sqlmodel import Session, select
 
+from app.config import Settings, get_settings
 from app.models.data import DataFile
 from app.models.ml import ModelBasic
 from app.models.project import Project
@@ -19,6 +21,7 @@ from app.models.training_job import TrainingJob, TrainingStatus
 from app.models.training_metric import TrainingMetric
 from app.models.tuning_session import TuningSession, TuningStrategy
 from app.models.tuning_session import TuningStatus as TuningSessionStatus
+from app.schemas.tuning import TuningStartRequest
 from app.services import tuning_service as tuning_service_module
 from app.services.tuning_service import (
     TuningService,
@@ -272,6 +275,54 @@ class TestRandomSampling:
             assert combo["optimizer"] in ["adam", "sgd"]
 
 
+class TestRandomTrialLimit:
+    """Tests for the configurable random-search trial limit."""
+
+    def test_random_trial_limit_reads_environment_setting(self, monkeypatch):
+        monkeypatch.setenv("MAX_RANDOM_SEARCH_TRIALS", "7")
+
+        settings = Settings(_env_file=None, database_url="sqlite:///./test.db", secret_key="test")
+
+        assert settings.max_random_search_trials == 7
+
+    def test_request_accepts_random_trial_limit_boundary(self):
+        limit = get_settings().max_random_search_trials
+        request = TuningStartRequest(
+            model_name="model",
+            search_space={"optimizer": ["adam"]},
+            max_trials=limit,
+        )
+
+        assert request.max_trials == limit
+
+    def test_request_rejects_random_trials_above_limit(self):
+        from pydantic import ValidationError
+
+        limit = get_settings().max_random_search_trials
+        with pytest.raises(ValidationError, match="MAX_RANDOM_SEARCH_TRIALS"):
+            TuningStartRequest(
+                model_name="model",
+                search_space={"optimizer": ["adam"]},
+                max_trials=limit + 1,
+            )
+
+    def test_service_rejects_oversized_random_search_but_allows_grid(self, monkeypatch):
+        from types import SimpleNamespace
+
+        from app.exceptions import AppException
+
+        monkeypatch.setattr(
+            tuning_service_module,
+            "get_settings",
+            lambda: SimpleNamespace(max_random_search_trials=3),
+        )
+
+        with pytest.raises(AppException) as exc_info:
+            TuningService.validate_max_trials(4, TuningStrategy.RANDOM)
+        assert exc_info.value.status_code == 400
+        TuningService.validate_max_trials(4, TuningStrategy.GRID)
+
+
 class TestSearchSpaceValidation:
     """Tests for validate_search_space."""
 
@@ -444,6 +495,69 @@ class TestSearchSpaceValidation:
 
 class TestStartTuning:
     """Tests for POST /model/tuning/{model_name}."""
+
+    def test_oversized_random_request_does_not_create_session_or_launch(
+        self, client, db_session, _no_background_tuning
+    ):
+        model = _seed_model(db_session, "oversized_random_model")
+        before_count = db_session.exec(select(func.count()).select_from(TuningSession)).one()
+        limit = get_settings().max_random_search_trials
+
+        resp = client.post(
+            f"{BASE}/tuning/{model.model_name}",
+            json={
+                "model_name": model.model_name,
+                "strategy": "random",
+                "search_space": {"optimizer": ["adam", "sgd"]},
+                "max_trials": limit + 1,
+            },
+        )
+
+        assert resp.status_code == 422
+        assert db_session.exec(select(func.count()).select_from(TuningSession)).one() == before_count
+        _no_background_tuning.assert_not_called()
+
+    def test_service_limit_rejects_before_session_or_background_launch(
+        self, client, db_session, monkeypatch, _no_background_tuning
+    ):
+        from types import SimpleNamespace
+
+        model = _seed_model(db_session, "service_limited_model")
+        monkeypatch.setattr(
+            tuning_service_module,
+            "get_settings",
+            lambda: SimpleNamespace(max_random_search_trials=3),
+        )
+        before_count = db_session.exec(select(func.count()).select_from(TuningSession)).one()
+        resp = client.post(
+            f"{BASE}/tuning/{model.model_name}",
+            json={
+                "model_name": model.model_name,
+                "strategy": "random",
+                "search_space": {"optimizer": ["adam", "sgd"]},
+                "max_trials": 4,
+            },
+        )
+
+        assert resp.status_code == 400
+        assert db_session.exec(select(func.count()).select_from(TuningSession)).one() == before_count
+        _no_background_tuning.assert_not_called()
+
+    def test_grid_search_is_not_limited_by_random_trial_cap(self, client, db_session):
+        model = _seed_model(db_session, "grid_ignores_random_trial_cap")
+        limit = get_settings().max_random_search_trials
+        resp = client.post(
+            f"{BASE}/tuning/{model.model_name}",
+            json={
+                "model_name": model.model_name,
+                "strategy": "grid",
+                "search_space": {"optimizer": ["adam", "sgd"]},
+                "max_trials": limit + 1,
+            },
+        )
+
+        assert resp.status_code == 202
+        assert resp.json()["data"]["n_trials"] == 2
 
     def test_tuning_session_created_on_post(self, client, db_session):
         """POST creates a tuning_session row in the DB."""

@@ -20,6 +20,7 @@ import numpy as np
 from sqlalchemy import func, update
 from sqlmodel import Session, select
 
+from app.config import get_settings
 from app.database import engine
 from app.exceptions import AppException
 from app.models.ml import ModelBasic
@@ -123,6 +124,16 @@ class TuningService:
     # ------------------------------------------------------------------
     # Combination generators
     # ------------------------------------------------------------------
+
+    @staticmethod
+    def validate_max_trials(max_trials: int, strategy: TuningStrategy) -> None:
+        """Reject random-search counts above the configured resource limit."""
+        limit = get_settings().max_random_search_trials
+        if strategy == TuningStrategy.RANDOM and max_trials > limit:
+            raise AppException(
+                400,
+                f"Random search max_trials cannot exceed MAX_RANDOM_SEARCH_TRIALS ({limit}).",
+            )
 
     def generate_grid_combinations(self, search_space: dict) -> list[dict]:
         """Generate all Cartesian-product combinations for discrete parameters.

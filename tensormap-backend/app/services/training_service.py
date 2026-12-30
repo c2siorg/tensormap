@@ -16,7 +16,9 @@ import re
 import uuid as uuid_pkg
 from datetime import UTC, datetime
 
+from sqlalchemy import delete as sa_delete
 from sqlalchemy import update
+from sqlalchemy import update as sa_update
 from sqlmodel import Session, select
 
 from app.database import engine
@@ -24,6 +26,7 @@ from app.exceptions import AppException
 from app.models.ml import ModelBasic
 from app.models.training_job import TrainingJob, TrainingStatus
 from app.models.training_metric import TrainingMetric
+from app.models.tuning_session import TuningSession, TuningStatus
 from app.shared.logging_config import get_logger
 
 logger = get_logger(__name__)
@@ -206,6 +209,50 @@ def check_concurrency_limit(session: Session) -> None:
             429,
             f"Max concurrent training jobs reached ({MAX_CONCURRENT_TRAINING_JOBS}). Try again shortly.",
         )
+
+
+def delete_training_job(job_id: str, session: Session) -> None:
+    """Permanently delete a finished training job, its metrics, and its export artifacts.
+
+    Active (PENDING/RUNNING or in-flight worker) jobs are rejected with HTTP 409.
+    Export directory cleanup runs only after the DB commit succeeds.
+    """
+    job = session.get(TrainingJob, job_id)
+    if job is None:
+        raise AppException(404, "Training job not found")
+
+    if job.status in (TrainingStatus.PENDING, TrainingStatus.RUNNING) or is_training_active(job_id):
+        raise AppException(
+            409,
+            f"Cannot delete an active training job (status: {job.status.value}). Cancel it first.",
+        )
+
+    if job.tuning_session_id is not None:
+        tuning_session = session.get(TuningSession, job.tuning_session_id)
+        if tuning_session is not None and tuning_session.status in (TuningStatus.PENDING, TuningStatus.RUNNING):
+            raise AppException(
+                409,
+                "Cannot delete a training run belonging to an active tuning session.",
+            )
+
+    finished_statuses = (TrainingStatus.COMPLETED, TrainingStatus.FAILED, TrainingStatus.CANCELLED)
+    result = session.exec(
+        sa_delete(TrainingJob).where(
+            TrainingJob.id == job_id,
+            TrainingJob.status.in_(finished_statuses),
+        )
+    )
+    if result.rowcount == 0:
+        session.rollback()
+        raise AppException(409, "Cannot delete an active training job. Cancel it first.")
+
+    session.exec(sa_update(TuningSession).where(TuningSession.best_job_id == job_id).values(best_job_id=None))
+    session.exec(sa_delete(TrainingMetric).where(TrainingMetric.job_id == job_id))
+    session.commit()
+
+    from app.services.model_export import delete_exports_for_job_ids
+
+    delete_exports_for_job_ids([job_id])
 
 
 def orphan_recovery(session: Session | None = None) -> int:

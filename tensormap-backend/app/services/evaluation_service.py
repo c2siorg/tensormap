@@ -285,16 +285,12 @@ class EvaluationService:
         try:
             X_numeric = clean_df[feature_names].apply(pd.to_numeric, errors="coerce")
             X_float64 = X_numeric.to_numpy(dtype=np.float64)
-            finite_mask = np.isfinite(X_float64).all(axis=1)
+            float32_max = float(np.finfo(np.float32).max)
+            finite_mask = (np.isfinite(X_float64) & (np.abs(X_float64) <= float32_max)).all(axis=1)
             if not np.all(finite_mask):
                 clean_df = clean_df.iloc[finite_mask].copy()
                 X_numeric = X_numeric.iloc[finite_mask].copy()
             X_mat = X_numeric.to_numpy(dtype=np.float32)
-            float32_finite_mask = np.isfinite(X_mat).all(axis=1)
-            if not np.all(float32_finite_mask):
-                clean_df = clean_df.iloc[float32_finite_mask].copy()
-                X_numeric = X_numeric.iloc[float32_finite_mask].copy()
-                X_mat = X_mat[float32_finite_mask]
         except Exception as err:
             raise AppException(400, f"Failed to convert feature matrix to numeric values: {err}") from err
 
@@ -526,15 +522,13 @@ class EvaluationService:
         clean_df = df.dropna(subset=feature_names).copy()
         try:
             X_numeric = clean_df[feature_names].apply(pd.to_numeric, errors="coerce")
-            finite_mask = np.isfinite(X_numeric.to_numpy(dtype=np.float64)).all(axis=1)
+            X_float64 = X_numeric.to_numpy(dtype=np.float64)
+            float32_max = float(np.finfo(np.float32).max)
+            finite_mask = (np.isfinite(X_float64) & (np.abs(X_float64) <= float32_max)).all(axis=1)
             if not np.all(finite_mask):
                 clean_df = clean_df.iloc[finite_mask].copy()
                 X_numeric = X_numeric.iloc[finite_mask].copy()
             X_mat = X_numeric.to_numpy(dtype=np.float32)
-            float32_finite_mask = np.isfinite(X_mat).all(axis=1)
-            if not np.all(float32_finite_mask):
-                clean_df = clean_df.iloc[float32_finite_mask].copy()
-                X_mat = X_mat[float32_finite_mask]
         except Exception as err:
             raise AppException(400, f"Failed to convert feature matrix to numeric values: {err}") from err
 

@@ -14,8 +14,7 @@ def deep_learning_model():
     X = pd.get_dummies(X, dtype="float32").astype("float32")
     y = features["{{data.dataset.target_field}}"]
 
-    with open("{{data.dl_model.json_file}}") as f:
-        json_string = f.read()
+    json_string = {{data.dl_model.model_json}}
     model = tf.keras.models.model_from_json(json_string, custom_objects=None)
 
     # CategoricalCrossentropy requires one-hot encoded targets matching model output width;

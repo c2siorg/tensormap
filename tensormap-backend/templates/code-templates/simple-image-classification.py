@@ -35,8 +35,7 @@ def deep_learning_model():
         train_data = tf.keras.utils.image_dataset_from_directory(directory, **dataset_kwargs)
         test_data = None
 
-    with open("{{data.dl_model.json_file}}") as f:
-        json_string = f.read()
+    json_string = {{data.dl_model.model_json}}
     model = tf.keras.models.model_from_json(json_string, custom_objects=None)
 
     model.compile(

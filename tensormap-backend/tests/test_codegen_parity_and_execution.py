@@ -14,6 +14,14 @@ from app.services.code_generation import generate_code
 from app.shared.enums import LossFunction, ProblemType
 
 
+@pytest.fixture(autouse=True)
+def saved_model_dir(tmp_path, monkeypatch):
+    """The saved model JSON stays on the server, so keep it out of the folder the script runs in."""
+    model_dir = tmp_path / "json-model"
+    model_dir.mkdir()
+    monkeypatch.setattr("app.services.code_generation.MODEL_GENERATION_LOCATION", str(model_dir))
+
+
 def _mock_db_sequence(*items):
     db = MagicMock()
     db.exec.return_value.first.side_effect = list(items)
@@ -64,7 +72,7 @@ def _write_sequential_model_json(
     layers.append(tf.keras.layers.Dense(output_units, activation=activation))
     model = tf.keras.Sequential(layers)
     model_json = model.to_json()
-    json_path = directory / f"{model_name}.json"
+    json_path = directory / "json-model" / f"{model_name}.json"
     json_path.write_text(model_json)
     return model_json
 
@@ -82,8 +90,11 @@ class TestCodeGenerationImageParity:
         ],
     )
     def test_generated_image_script_resolves_label_mode_from_loss(
-        self, configured_label_mode, loss, expected_label_mode
+        self, tmp_path, configured_label_mode, loss, expected_label_mode
     ):
+        _write_sequential_model_json(
+            tmp_path, "img_parity_model", input_dim=(64, 64, 3), output_units=2, activation="softmax"
+        )
         model = _make_model_config(
             model_name="img_parity_model",
             model_type=ProblemType.IMAGE_CLASSIFICATION,

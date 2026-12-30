@@ -20,7 +20,7 @@ from app.shared.constants import (
     MODEL_EPOCHS,
     MODEL_GENERATION_LOCATION,
     MODEL_GENERATION_TYPE,
-    MODEL_JSON_FILE,
+    MODEL_JSON,
     MODEL_LOSS,
     MODEL_LOSS_EXPRESSION,
     MODEL_METRIC,
@@ -58,33 +58,24 @@ def _resolve_safe_model_json_path(model_name: str) -> str:
     return json_path
 
 
-def _model_emits_logits(model_name: str, model_configs: ModelBasic) -> bool:
-    """Determine whether the model's output layer emits logits (True) or probabilities (False)."""
-    json_path = _resolve_safe_model_json_path(model_name)
-    json_str: str | None = None
-    if os.path.isfile(json_path):
-        try:
-            with open(json_path) as f:
-                json_str = f.read()
-        except OSError as e:
-            logger.warning("Failed to read model JSON file for %r at %s: %s", model_name, json_path, e)
+def _read_model_json(model_name: str) -> dict:
+    """Load the saved Keras model JSON so it can be embedded in the generated script."""
+    try:
+        with open(_resolve_safe_model_json_path(model_name)) as f:
+            model_json = json.load(f)
+        if not isinstance(model_json, dict):
+            raise ValueError("not a JSON object")
+        return model_json
+    except (OSError, ValueError) as e:
+        logger.warning("Model JSON for %r not readable: %s", model_name, e)
+        raise CodeGenerationError("Model architecture not found. Please save the model again.") from e
 
-    if not json_str and model_configs.graph_json:
-        if isinstance(model_configs.graph_json, str):
-            json_str = model_configs.graph_json
-        elif isinstance(model_configs.graph_json, dict):
-            try:
-                json_str = json.dumps(model_configs.graph_json)
-            except (TypeError, ValueError) as e:
-                logger.warning("Failed to serialize graph_json for model %r: %s", model_name, e)
 
-    if json_str:
-        try:
-            return _emits_logits(json_str)
-        except (json.JSONDecodeError, KeyError, TypeError, ValueError) as e:
-            logger.warning("Failed to parse model JSON or detect logits for %r: %s", model_name, e)
-
-    return True
+def _model_json_literal(model_json: dict) -> str:
+    """Return a Python string literal that holds the model JSON, pretty-printed for readability."""
+    pretty = json.dumps(model_json, indent=2)
+    # A raw triple-quoted string is easy to read; use repr() if the JSON itself contains three single quotes.
+    return f"r'''{pretty}'''" if "'''" not in pretty else repr(pretty)
 
 
 def _loss_expression(loss: str, from_logits: bool = True) -> str:
@@ -110,8 +101,9 @@ def generate_code(model_name: str, db: Session) -> str:
     if file is None:
         raise CodeGenerationError(f"Dataset file not found (id={model_configs.file_id})")
 
+    model_json = _read_model_json(model_name)
     loss = model_configs.loss or default_loss_for_problem_type(model_configs.model_type)
-    from_logits = _model_emits_logits(model_name, model_configs)
+    from_logits = _emits_logits(model_json)
 
     data = {
         DATASET: {
@@ -120,7 +112,7 @@ def generate_code(model_name: str, db: Session) -> str:
             MODEL_TRAINING_SPLIT: model_configs.training_split,
         },
         LEARNING_MODEL: {
-            MODEL_JSON_FILE: model_name + MODEL_GENERATION_TYPE,
+            MODEL_JSON: _model_json_literal(model_json),
             MODEL_OPTIMIZER: model_configs.optimizer,
             MODEL_METRIC: model_configs.metric,
             MODEL_EPOCHS: model_configs.epochs,

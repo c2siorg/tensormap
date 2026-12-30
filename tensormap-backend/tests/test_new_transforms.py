@@ -208,6 +208,38 @@ class TestFillMissingValues:
         assert result_df["age"].isna().sum() == 0
         assert result_df["age"].iloc[1] == pytest.approx(20.0)
 
+    @pytest.mark.parametrize("strategy", ["mean", "auto"])
+    def test_mean_fill_does_not_overflow_on_extreme_finite_values(self, strategy):
+        df = pd.DataFrame({"val": [1e308, 1e308, None]})
+        result_df = _run_df(df, "Fill Missing Values", "val", params={"strategy": strategy})
+        assert result_df["val"].iloc[2] == pytest.approx(1e308)
+
+    def test_mean_fill_negative_extreme_finite_values(self):
+        df = pd.DataFrame({"val": [-1e308, -1e308, None]})
+        result_df = _run_df(df, "Fill Missing Values", "val", params={"strategy": "mean"})
+        assert result_df["val"].iloc[2] == pytest.approx(-1e308)
+
+    def test_mean_fill_mixed_sign_extreme_finite_values(self):
+        df = pd.DataFrame({"val": [1e308, 1e308, -1e308, None]})
+        result_df = _run_df(df, "Fill Missing Values", "val", params={"strategy": "mean"})
+        assert result_df["val"].iloc[3] == pytest.approx(1e308 / 3)
+
+    def test_median_fill_does_not_overflow_on_extreme_finite_values(self):
+        df = pd.DataFrame({"val": [1e308, 1e308, None]})
+        result_df = _run_df(df, "Fill Missing Values", "val", params={"strategy": "median"})
+        assert result_df["val"].iloc[2] == pytest.approx(1e308)
+
+    def test_median_fill_negative_extreme_finite_values(self):
+        df = pd.DataFrame({"val": [-1e308, -1e308, None]})
+        result_df = _run_df(df, "Fill Missing Values", "val", params={"strategy": "median"})
+        assert result_df["val"].iloc[2] == pytest.approx(-1e308)
+
+    @pytest.mark.parametrize("strategy", ["mean", "median"])
+    def test_mean_median_fill_all_zero_column(self, strategy):
+        df = pd.DataFrame({"val": [0.0, 0.0, None]})
+        result_df = _run_df(df, "Fill Missing Values", "val", params={"strategy": strategy})
+        assert result_df["val"].iloc[2] == 0.0
+
 
 class TestTransformationValidation:
     """Ensure the registry accepts all valid names and rejects unknown ones."""

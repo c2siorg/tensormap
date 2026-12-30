@@ -1058,8 +1058,20 @@ def _fill_missing(df: pd.DataFrame, col: str, params: dict | None) -> pd.DataFra
             raise ValueError(
                 f"Fill Missing Values: Column '{col}' contains only missing values and has no {strategy} to impute."
             )
-    if strategy == "median":
-        df[col] = df[col].fillna(df[col].median())
+    if strategy in {"mean", "median"}:
+        # A plain mean sums first, and a median averages the two middle
+        # values, so finite values near the float limit overflow to inf
+        # and that inf would be written into the dataset. Scale by the
+        # largest magnitude first; both statistics are unchanged in
+        # exact arithmetic. Non-finite inputs are rejected above.
+        values = df[col].dropna()
+        scale = float(values.abs().max())
+        if scale > 0:
+            scaled = values / scale
+            fill = float((scaled.mean() if strategy == "mean" else scaled.median()) * scale)
+        else:
+            fill = 0.0
+        df[col] = df[col].fillna(fill)
     elif strategy == "mode":
         mode_vals = df[col].mode()
         if mode_vals.empty:
@@ -1067,8 +1079,6 @@ def _fill_missing(df: pd.DataFrame, col: str, params: dict | None) -> pd.DataFra
                 f"Fill Missing Values: Column '{col}' contains only missing values and has no mode to impute."
             )
         df[col] = df[col].fillna(mode_vals[0])
-    elif strategy == "mean":
-        df[col] = df[col].fillna(df[col].mean())
     elif strategy == "constant":
         fill_val = (params or {}).get("fill_value")
         if fill_val is None:

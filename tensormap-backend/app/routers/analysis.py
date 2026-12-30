@@ -167,7 +167,7 @@ async def get_confusion_matrix(
         raise HTTPException(status_code=404, detail="Model artifact or dataset not found") from exc
     except (ValueError, OSError) as exc:
         logger.exception("Confusion matrix computation failed for job %s", job_id)
-        raise HTTPException(status_code=500, detail=f"Analysis computation failed: {exc}") from exc
+        raise HTTPException(status_code=500, detail="Analysis computation failed") from exc
     return JSONResponse(status_code=200, content={**result, "cached": False})
 
 
@@ -235,7 +235,7 @@ async def get_roc_curve(
         raise HTTPException(status_code=404, detail="Model artifact or dataset not found") from exc
     except (ValueError, OSError) as exc:
         logger.exception("ROC curve computation failed for job %s", job_id)
-        raise HTTPException(status_code=500, detail=f"Analysis computation failed: {exc}") from exc
+        raise HTTPException(status_code=500, detail="Analysis computation failed") from exc
     return JSONResponse(status_code=200, content={**result, "cached": False})
 
 
@@ -309,7 +309,7 @@ async def get_calibration_curve(
         raise HTTPException(status_code=404, detail="Model artifact or dataset not found") from exc
     except (ValueError, OSError) as exc:
         logger.exception("Calibration curve computation failed for job %s", job_id)
-        raise HTTPException(status_code=500, detail=f"Analysis computation failed: {exc}") from exc
+        raise HTTPException(status_code=500, detail="Analysis computation failed") from exc
     return JSONResponse(status_code=200, content={**result, "cached": False})
 
 
@@ -533,7 +533,7 @@ async def get_predictions(
         raise HTTPException(status_code=404, detail="Model artifact or dataset not found") from exc
     except (ValueError, OSError) as exc:
         logger.exception("Predictions computation failed for job %s", job_id)
-        raise HTTPException(status_code=500, detail=f"Predictions computation failed: {exc}") from exc
+        raise HTTPException(status_code=500, detail="Predictions computation failed") from exc
 
     return JSONResponse(status_code=200, content=result)
 
@@ -590,7 +590,7 @@ async def get_residuals(
         raise HTTPException(status_code=404, detail="Model artifact or dataset not found") from exc
     except (ValueError, OSError) as exc:
         logger.exception("Regression analysis computation failed for job %s", job_id)
-        raise HTTPException(status_code=500, detail=f"Analysis computation failed: {exc}") from exc
+        raise HTTPException(status_code=500, detail="Analysis computation failed") from exc
 
     return JSONResponse(status_code=200, content={**result, "cached": False})
 

@@ -85,6 +85,7 @@ async def start_tuning(
     # Create the tuning session.
     session_obj = TuningSession(
         model_id=model.id,
+        project_id=model.project_id,
         strategy=strategy,
         search_space=body.search_space,
         max_trials=body.max_trials,

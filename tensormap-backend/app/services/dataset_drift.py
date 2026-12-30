@@ -73,95 +73,82 @@ def _compute_numeric_psi(
     if n_bins is None:
         n_bins = min(10, max(3, int(min(len(vals_base), len(vals_target)) / 15)))
 
-    # Decile percentiles on baseline (only scale for extreme magnitudes to avoid overflow)
-    percentiles = np.linspace(0, 100, n_bins + 1)
-    base_peak = float(np.max(np.abs(vals_base)))
-    if math.isfinite(base_peak) and base_peak > 1e100:
-        raw_edges = np.percentile(vals_base / base_peak, percentiles) * base_peak
-    else:
-        raw_edges = np.percentile(vals_base, percentiles)
-    bin_edges = np.unique(raw_edges)
+    bin_specs = []
+    if np.all(vals_base == vals_base[0]):
+        baseline_value = float(vals_base[0])
+        base_masks = (vals_base < baseline_value, vals_base == baseline_value, vals_base > baseline_value)
+        target_masks = (vals_target < baseline_value, vals_target == baseline_value, vals_target > baseline_value)
+        categories = (
+            ("below", "Below baseline", base_masks[0], target_masks[0]),
+            ("equal", "Equal to baseline", base_masks[1], target_masks[1]),
+            ("above", "Above baseline", base_masks[2], target_masks[2]),
+        )
 
-    # If all baseline values are identical, create trivial bins.
-    constant_baseline_edges = False
-    constant_edge_side = "right"
-    float_max = np.finfo(float).max
-    if len(bin_edges) < 2:
-        val = float(bin_edges[0])
-        lower, upper = val - 1.0, val + 1.0
-        if math.isfinite(lower) and math.isfinite(upper) and lower < val < upper:
-            bin_edges = np.array([lower, val, upper])
-        else:
-            # At large magnitudes, adding or subtracting one may round back to val.
-            # Use the observed range when the target differs; otherwise use adjacent
-            # representable values, keeping edges finite at the float limits.
-            target_min = float(np.min(vals_target))
-            target_max = float(np.max(vals_target))
-            if target_min < val or target_max > val:
-                low = min(val, target_min)
-                high = max(val, target_max)
-                high_next = math.inf if high == float_max else np.nextafter(high, math.inf)
-                if math.isfinite(high_next):
-                    bin_edges = np.array([low, high, high_next])
-                    constant_edge_side = "right"
-                else:
-                    low_previous = -math.inf if low == -float_max else np.nextafter(low, -math.inf)
-                    if math.isfinite(low_previous):
-                        bin_edges = np.array([low_previous, low, high])
-                        constant_edge_side = "left"
-                    else:
-                        midpoint = low / 2.0 + high / 2.0
-                        bin_edges = np.array([low, midpoint, high])
-                        constant_edge_side = "right"
-                constant_baseline_edges = True
+        for category, label, base_mask, target_mask in categories:
+            baseline_count = int(np.count_nonzero(base_mask))
+            target_count = int(np.count_nonzero(target_mask))
+            if baseline_count + target_count == 0:
+                continue
+
+            if category == "below":
+                start = min(
+                    float(np.min(vals_base[base_mask])) if baseline_count else baseline_value,
+                    float(np.min(vals_target[target_mask])) if target_count else baseline_value,
+                )
+                end = baseline_value
+                bin_label = f"{label} (< {baseline_value:.17g})"
+            elif category == "equal":
+                start = end = baseline_value
+                bin_label = f"{label} (= {baseline_value:.17g})"
             else:
-                low = -math.inf if val == -float_max else np.nextafter(val, -math.inf)
-                high = math.inf if val == float_max else np.nextafter(val, math.inf)
-                if not math.isfinite(low):
-                    bin_edges = np.array([val, high])
-                elif not math.isfinite(high):
-                    bin_edges = np.array([low, val])
-                else:
-                    bin_edges = np.array([low, val, high])
-                constant_baseline_edges = True
+                start = baseline_value
+                end = max(
+                    float(np.max(vals_base[base_mask])) if baseline_count else baseline_value,
+                    float(np.max(vals_target[target_mask])) if target_count else baseline_value,
+                )
+                bin_label = f"{label} (> {baseline_value:.17g})"
 
-    # Extend endpoints to capture target range as well
-    if not constant_baseline_edges:
+            bin_specs.append((bin_label, start, end, baseline_count, target_count))
+    else:
+        # Decile percentiles on baseline (only scale for extreme magnitudes to avoid overflow)
+        percentiles = np.linspace(0, 100, n_bins + 1)
+        base_peak = float(np.max(np.abs(vals_base)))
+        if math.isfinite(base_peak) and base_peak > 1e100:
+            raw_edges = np.percentile(vals_base / base_peak, percentiles) * base_peak
+        else:
+            raw_edges = np.percentile(vals_base, percentiles)
+        bin_edges = np.unique(raw_edges)
+
+        # Extend endpoints to capture target range as well
         min_val = min(float(np.min(vals_base)), float(np.min(vals_target)))
         max_val = max(float(np.max(vals_base)), float(np.max(vals_target)))
         bin_edges[0] = min(bin_edges[0], min_val)
         bin_edges[-1] = max(bin_edges[-1], max_val)
 
-    # Bin counts
-    if constant_baseline_edges:
-        base_counts = np.bincount(
-            np.searchsorted(bin_edges[1:-1], vals_base, side=constant_edge_side), minlength=len(bin_edges) - 1
-        )
-        target_counts = np.bincount(
-            np.searchsorted(bin_edges[1:-1], vals_target, side=constant_edge_side), minlength=len(bin_edges) - 1
-        )
-    else:
         base_counts, _ = np.histogram(vals_base, bins=bin_edges)
         target_counts, _ = np.histogram(vals_target, bins=bin_edges)
+        for i in range(len(base_counts)):
+            b_start = round(float(bin_edges[i]), 4)
+            b_end = round(float(bin_edges[i + 1]), 4)
+            label = f"[{b_start:.2f}, {b_end:.2f}]" if i == 0 else f"({b_start:.2f}, {b_end:.2f}]"
+            bin_specs.append((label, b_start, b_end, int(base_counts[i]), int(target_counts[i])))
 
     n_base = float(len(vals_base))
     n_target = float(len(vals_target))
-    k = float(len(base_counts))
+    k = float(len(bin_specs))
 
     psi_total = 0.0
     distribution_bins = []
 
-    for i in range(len(base_counts)):
-        b_start = round(float(bin_edges[i]), 4)
-        b_end = round(float(bin_edges[i + 1]), 4)
-        label = f"[{b_start:.2f}, {b_end:.2f}]" if i == 0 else f"({b_start:.2f}, {b_end:.2f}]"
-
-        b_pct_raw = base_counts[i] / n_base
-        t_pct_raw = target_counts[i] / n_target
+    for label, raw_start, raw_end, baseline_count, target_count in bin_specs:
+        b_start = round(float(raw_start), 4)
+        b_end = round(float(raw_end), 4)
+        b_pct_raw = baseline_count / n_base
+        t_pct_raw = target_count / n_target
 
         # Laplace smoothing to avoid division by zero or log(0) in PSI
-        b_pct_smooth = (base_counts[i] + 0.5) / (n_base + 0.5 * k)
-        t_pct_smooth = (target_counts[i] + 0.5) / (n_target + 0.5 * k)
+        b_pct_smooth = (baseline_count + 0.5) / (n_base + 0.5 * k)
+        t_pct_smooth = (target_count + 0.5) / (n_target + 0.5 * k)
 
         bin_psi = (t_pct_smooth - b_pct_smooth) * math.log(t_pct_smooth / b_pct_smooth)
         psi_total += bin_psi
@@ -171,8 +158,8 @@ def _compute_numeric_psi(
                 "bin_label": label,
                 "bin_start": b_start,
                 "bin_end": b_end,
-                "baseline_count": int(base_counts[i]),
-                "target_count": int(target_counts[i]),
+                "baseline_count": baseline_count,
+                "target_count": target_count,
                 "baseline_pct": round(float(b_pct_raw), 4),
                 "target_pct": round(float(t_pct_raw), 4),
             }

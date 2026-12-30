@@ -487,3 +487,46 @@ def test_compute_numeric_psi_ordinary_integers_unchanged_by_target_max():
     assert [b["bin_start"] for b in bins_normal] == [b["bin_start"] for b in bins_large_target]
     assert [b["bin_end"] for b in bins_normal[:-1]] == [b["bin_end"] for b in bins_large_target[:-1]]
     assert bins_large_target[-1]["bin_end"] == 275.0
+
+
+def _binary_csv(ones: int, total: int = 1000) -> str:
+    """Return a CSV with one 0/1 column holding the given number of ones."""
+    return pd.DataFrame({"flag": [1] * ones + [0] * (total - ones)}).to_csv(index=False)
+
+
+def test_drift_detects_rate_change_in_rare_binary_column(tmp_path):
+    """A 0/1 column whose rate rises from 2% to 11% is reported as moderate drift."""
+    body, status = _run_drift(tmp_path, target_content=_binary_csv(110), baseline_content=_binary_csv(20))
+
+    assert status == 200
+    feature = body["data"]["features"][0]
+    assert feature["data_type"] == "numeric"
+    assert feature["psi"] >= 0.10
+    assert feature["drift_detected"] is True
+    assert feature["drift_severity"] == "moderate"
+    assert [b["baseline_count"] for b in feature["distribution"]] == [980, 20]
+    assert [b["target_count"] for b in feature["distribution"]] == [890, 110]
+
+
+def test_drift_ignores_rare_binary_column_with_stable_rate(tmp_path):
+    """A rare 0/1 column with an unchanged rate is not reported as drift."""
+    body, status = _run_drift(tmp_path, target_content=_binary_csv(20), baseline_content=_binary_csv(20))
+
+    assert status == 200
+    feature = body["data"]["features"][0]
+    assert feature["psi"] == 0.0
+    assert feature["drift_detected"] is False
+
+
+def test_compute_numeric_psi_keeps_few_distinct_values_in_separate_bins():
+    """A shift between two uncommon values is not hidden by a shared last bin."""
+    from app.services.dataset_drift import _compute_numeric_psi
+
+    vals_base = np.array([0.0] * 800 + [1.0] * 90 + [2.0] * 110)
+    vals_target = np.array([0.0] * 800 + [1.0] * 190 + [2.0] * 10)
+
+    psi, bins = _compute_numeric_psi(vals_base, vals_target)
+
+    assert [b["baseline_count"] for b in bins] == [800, 90, 110]
+    assert [b["target_count"] for b in bins] == [800, 190, 10]
+    assert psi >= 0.10

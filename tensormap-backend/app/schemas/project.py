@@ -36,3 +36,15 @@ class ProjectUpdateRequest(BaseModel):
         if value is None:
             raise ValueError("name cannot be null")
         return _strip_str(value)
+
+
+class ProjectDuplicateRequest(BaseModel):
+    """Request body for duplicating an existing project."""
+
+    name: str | None = Field(default=None, min_length=1, max_length=100)
+    include_models: bool = Field(default=True)
+
+    @field_validator("name", mode="before")
+    @classmethod
+    def strip_name(cls, value: Any) -> Any:
+        return _strip_str(value)

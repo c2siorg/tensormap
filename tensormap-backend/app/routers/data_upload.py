@@ -17,6 +17,7 @@ from app.services.data_upload import (
     add_file_service,
     delete_one_file_by_id_service,
     get_all_files_service,
+    preview_file_service,
 )
 from app.shared.logging_config import get_logger
 
@@ -106,6 +107,17 @@ def get_all_files(
 ):
     """List uploaded files, optionally filtered by project."""
     body, status_code = get_all_files_service(db, project_id=project_id, offset=offset, limit=limit)
+    return JSONResponse(status_code=status_code, content=body)
+
+
+@router.get("/data/upload/file/{file_id}/preview")
+def preview_file(
+    file_id: uuid_pkg.UUID,
+    rows: int = Query(20, ge=1, le=100),
+    db: Session = Depends(get_db),
+):
+    """Return a JSON preview of the first N rows of an uploaded CSV dataset."""
+    body, status_code = preview_file_service(db, file_id=file_id, rows=rows)
     return JSONResponse(status_code=status_code, content=body)
 
 

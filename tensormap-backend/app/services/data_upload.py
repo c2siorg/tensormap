@@ -1,5 +1,6 @@
 import contextlib
 import csv
+import math
 import os
 import posixpath
 import shutil
@@ -397,3 +398,71 @@ def delete_one_file_by_id_service(db: Session, file_id: uuid_pkg.UUID) -> tuple:
         return _resp(200, True, "File record deleted, but the physical file could not be removed from storage")
 
     return _resp(200, True, "File deleted successfully")
+
+
+def _sanitize_cell(val: Any) -> Any:
+    """Convert non-finite floats (NaN, inf, -inf) and numpy scalars to JSON-safe values."""
+    if val is None:
+        return None
+    if hasattr(val, "item"):
+        val = val.item()
+    if isinstance(val, float) and not math.isfinite(val):
+        return None
+    return val
+
+
+def preview_file_service(db: Session, file_id: uuid_pkg.UUID, rows: int = 20) -> tuple:
+    """Return column names, total row count, and the first N rows of an uploaded CSV dataset."""
+    if not (1 <= rows <= 100):
+        return _resp(400, False, "Invalid rows parameter: must be between 1 and 100")
+
+    file = db.exec(select(DataFile).where(DataFile.id == file_id)).first()
+    if file is None:
+        return _resp(404, False, "Dataset was not found.")
+
+    if file.file_type.lower() != "csv":
+        return _resp(400, False, "Preview is only supported for CSV datasets")
+
+    upload_folder = get_settings().upload_folder
+    real_upload = os.path.realpath(upload_folder)
+    raw_path = os.path.join(real_upload, file.disk_name)
+    if os.path.islink(raw_path):
+        return _resp(400, False, "Invalid file path: escapes upload directory")
+    file_path = os.path.realpath(raw_path)
+    if os.path.commonpath([real_upload, file_path]) != real_upload or file_path == real_upload:
+        return _resp(400, False, "Invalid file path: escapes upload directory")
+
+    if not os.path.isfile(file_path):
+        return _resp(404, False, "Dataset file not found on disk")
+
+    try:
+        df = pd.read_csv(file_path, nrows=rows)
+    except (pd.errors.EmptyDataError, pd.errors.ParserError, UnicodeDecodeError, ValueError, OSError) as exc:
+        return _resp(400, False, f"Unable to parse CSV file: {exc}")
+
+    columns = [str(c) for c in df.columns]
+    records = [
+        {str(col): _sanitize_cell(val) for col, val in zip(columns, row, strict=True)}
+        for row in df.itertuples(index=False, name=None)
+    ]
+
+    total_rows = file.row_count
+    if total_rows is None:
+        try:
+            total_rows = sum(chunk.shape[0] for chunk in pd.read_csv(file_path, chunksize=10_000))
+        except (pd.errors.EmptyDataError, pd.errors.ParserError, UnicodeDecodeError, OSError):
+            total_rows = len(records)
+
+    return _resp(
+        200,
+        True,
+        "File preview retrieved successfully",
+        {
+            "file_id": str(file.id),
+            "file_name": file.file_name,
+            "columns": columns,
+            "total_rows": total_rows,
+            "preview_rows": len(records),
+            "rows": records,
+        },
+    )

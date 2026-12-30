@@ -32,7 +32,7 @@ def _single_input_shape(graph_ir: dict | None) -> tuple[bool, int | None, Any] |
     if isinstance(shape, int) and shape > 0:
         return (True, shape, shape)
     if isinstance(shape, list):
-        if len(shape) == 1 and isinstance(shape[0], int) and shape[0] > 0:
+        if len(shape) == 1 and isinstance(shape[0], int) and not isinstance(shape[0], bool) and shape[0] > 0:
             return (True, shape[0], shape)
         return (False, None, shape)
     return (False, None, shape)
@@ -68,9 +68,14 @@ def model_dataset_shape_error(
         return None
     is_flat, expected, shape = result
     if not is_flat:
+        if isinstance(shape, list) and len(shape) > 1:
+            return (
+                f"Model expects a multi-dimensional input shape {shape!r}, but tabular CSV datasets "
+                "provide a flat feature vector."
+            )
         return (
-            f"Model expects a multi-dimensional input shape {shape!r}, but tabular CSV datasets "
-            "provide a flat feature vector."
+            f"Model has an invalid input shape {shape!r}; tabular CSV datasets require a positive integer "
+            "feature count."
         )
 
     columns = report.get("summary", {}).get("columns")

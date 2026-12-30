@@ -16,6 +16,8 @@ from app.utils.df_cache import read_csv_cached
 
 logger = get_logger(__name__)
 
+MAX_REPORTED_CLASS_LABELS = 20
+
 
 def _response(status_code: int, success: bool, message: str, data: Any = None) -> tuple:
     """Build the standard API response tuple."""
@@ -283,12 +285,13 @@ def analyze_dataset_quality(
                             "error",
                             (
                                 f"Numeric classification target '{selected_target}' must use contiguous "
-                                "zero-based integer labels (0 to n-1). Apply Categorical to Numerical "
-                                "to encode the class labels before training."
+                                "zero-based integer labels (0 to n-1). Drop rows with missing or infinite "
+                                "values first, then apply Categorical to Numerical to encode the class "
+                                "labels before training."
                             ),
                             [selected_target],
                             blocking=True,
-                            class_labels=class_labels.tolist(),
+                            class_labels=class_labels[:MAX_REPORTED_CLASS_LABELS].tolist(),
                         )
         elif problem_type_id == int(ProblemType.REGRESSION) and (
             not pd.api.types.is_numeric_dtype(target_values) or pd.api.types.is_bool_dtype(target_values)

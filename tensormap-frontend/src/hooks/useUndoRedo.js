@@ -158,5 +158,13 @@ export default function useUndoRedo(setNodes, setEdges, nodesRef, edgesRef) {
     return true;
   }, [setNodes, setEdges, nodesRef, edgesRef, syncState]);
 
-  return { takeSnapshot, undo, redo, canUndo, canRedo };
+  /** Clear both undo and redo stacks (e.g., when switching projects). */
+  const resetHistory = useCallback(() => {
+    pastRef.current = [];
+    futureRef.current = [];
+    lastSnapshotTimeRef.current = 0;
+    syncState();
+  }, [syncState]);
+
+  return { takeSnapshot, undo, redo, resetHistory, canUndo, canRedo };
 }

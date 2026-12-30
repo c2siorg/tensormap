@@ -1,7 +1,7 @@
 import { render, screen, fireEvent, act, waitFor } from "@testing-library/react";
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { RecoilRoot, useRecoilValue } from "recoil";
-import { MemoryRouter } from "react-router-dom";
+import { MemoryRouter, Route, Routes, useNavigate } from "react-router-dom";
 import Canvas from "./Canvas";
 import { getAllModels, saveModel } from "../../services/ModelServices";
 import { trainingHistory as trainingHistoryAtom, modelListSelector } from "../../shared/atoms";
@@ -529,5 +529,67 @@ describe("Canvas — trainingHistory atom shape after saveModel", () => {
         id: 7,
       },
     ]);
+  });
+});
+
+describe("Canvas — cross-project draft isolation", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.clearAllMocks();
+    localStorage.clear();
+  });
+
+  it("does not overwrite Project B's draft with Project A's nodes when switching projects", async () => {
+    vi.useFakeTimers();
+
+    const projectADraft = {
+      nodes: [{ id: "node-a", type: "custominput", position: { x: 10, y: 20 }, data: {} }],
+      edges: [],
+      modelName: "model_a",
+    };
+    localStorage.setItem("tensormap_draft_project-a", JSON.stringify(projectADraft));
+
+    // Keep Project B's DB lookup pending past the 500ms draft-save debounce.
+    getAllModels.mockImplementation((pid) => {
+      if (pid === "project-b") {
+        return new Promise(() => {});
+      }
+      return Promise.resolve([]);
+    });
+
+    let navigateTo;
+    function NavHelper() {
+      navigateTo = useNavigate();
+      return null;
+    }
+
+    render(
+      <RecoilRoot>
+        <MemoryRouter initialEntries={["/projects/project-a/canvas"]}>
+          <NavHelper />
+          <Routes>
+            <Route path="/projects/:projectId/canvas" element={<Canvas />} />
+          </Routes>
+        </MemoryRouter>
+      </RecoilRoot>,
+    );
+
+    // Project A's draft is loaded.
+    expect(reactFlowProps.current.nodes).toHaveLength(1);
+    expect(reactFlowProps.current.nodes[0].id).toBe("node-a");
+
+    // Switch directly to Project B while Canvas remains mounted.
+    act(() => {
+      navigateTo("/projects/project-b/canvas");
+    });
+
+    // Advance past the 500ms draft-saver debounce while Project B is still loading.
+    act(() => {
+      vi.advanceTimersByTime(600);
+    });
+
+    expect(localStorage.getItem("tensormap_draft_project-b")).toBeNull();
+    expect(reactFlowProps.current.nodes).toEqual([]);
+    expect(JSON.parse(localStorage.getItem("tensormap_draft_project-a")).modelName).toBe("model_a");
   });
 });

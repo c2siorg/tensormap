@@ -67,6 +67,8 @@ def _sanitize_model_name(name: str) -> str:
     name = name.strip()
     if not name or not re.fullmatch(r"[A-Za-z0-9_\-]+", name):
         raise ValueError(f"Invalid model name: {name!r}. Only alphanumeric, hyphens, and underscores are allowed.")
+    if len(name) > 100:
+        raise ValueError("Model name must be 100 characters or fewer.")
     return name
 
 

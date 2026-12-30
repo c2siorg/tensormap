@@ -24,7 +24,7 @@ class ModelBasic(SQLModel, table=True):
         sa_column=Column(PgUUID(as_uuid=True), ForeignKey("project.id", ondelete="CASCADE"), index=True, nullable=True)
     )
     model_type: int | None = Field(default=None, nullable=True)
-    target_field: str | None = Field(default=None, max_length=50)
+    target_field: str | None = Field(default=None)
     training_split: float | None = Field(default=None, nullable=True)
     optimizer: str | None = Field(default=None, max_length=50, nullable=True)
     metric: str | None = Field(default=None, max_length=50, nullable=True)

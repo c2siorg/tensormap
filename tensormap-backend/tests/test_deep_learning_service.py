@@ -150,6 +150,13 @@ class TestCheckModelNameService:
         assert status_code == 400
         assert body["success"] is False
 
+    @pytest.mark.parametrize(("length", "expected_status"), [(100, 200), (101, 400)])
+    def test_limits_name_to_the_column_length(self, mock_db, length, expected_status):
+        """A model name longer than the database column should return 400."""
+        mock_db.exec.return_value.first.return_value = None
+        _, status_code = check_model_name_service(mock_db, "m" * length)
+        assert status_code == expected_status
+
     def test_strips_whitespace(self, mock_db):
         """Leading/trailing whitespace should be stripped before checking."""
         mock_db.exec.return_value.first.return_value = None

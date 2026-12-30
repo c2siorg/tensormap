@@ -121,6 +121,43 @@ async def compare_graphs_endpoint(body: dict[str, Any]):
     return {"success": True, "message": "Graph comparison completed successfully", "data": comparison}
 
 
+_MAX_BATCH_CANDIDATES = 10
+
+
+@router.post("/analyze-graph/batch", response_model=list[GraphAnalysis])
+async def analyze_graph_batch_endpoint(body: dict[str, Any]):
+    """Statically analyse up to 10 candidate graph_ir / canvas payloads in one request."""
+    candidates = body.get("candidates")
+    if not isinstance(candidates, list) or not candidates:
+        raise HTTPException(status_code=400, detail="Provide a non-empty 'candidates' list in the request body.")
+    if len(candidates) > _MAX_BATCH_CANDIDATES:
+        raise HTTPException(
+            status_code=400,
+            detail=f"At most {_MAX_BATCH_CANDIDATES} candidates may be analyzed per batch request.",
+        )
+
+    results: list[GraphAnalysis] = []
+    for idx, item in enumerate(candidates):
+        if not isinstance(item, dict):
+            raise HTTPException(status_code=400, detail=f"Candidate at index {idx} must be an object.")
+        if "graph_ir" in item:
+            try:
+                results.append(analyze_graph(IRGraph.model_validate(item["graph_ir"])))
+            except ValidationError as e:
+                raise HTTPException(
+                    status_code=422,
+                    detail={"candidate_index": idx, "errors": e.errors(include_context=False)},
+                ) from e
+        elif isinstance(item.get("canvas"), dict):
+            results.append(analyze_canvas(item["canvas"]))
+        else:
+            raise HTTPException(
+                status_code=400,
+                detail=f"Candidate at index {idx} must provide either 'graph_ir' or 'canvas'.",
+            )
+    return results
+
+
 @router.get("/{type_key}")
 async def get_layer_spec(type_key: str):
     """

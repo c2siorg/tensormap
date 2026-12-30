@@ -1,12 +1,12 @@
-"""CP1 Gate Tests: All 15 layer types work end-to-end (canvas → save → validate → train → codegen).
+"""CP1 Gate Tests: Registry layer types work end-to-end (canvas → save → validate → train → codegen).
 
 This test suite validates the Week 3 CP1 acceptance criteria:
-- GET /api/layers/ returns all 15 layer types ✓
-- Canvas renders all 15 layer types (verified manually + vitest) ✓
-- IR validates round-trip for all 15 layer types ✓
+- GET /api/layers/ returns all layer types ✓
+- Canvas renders all layer types (verified manually + vitest) ✓
+- IR validates round-trip for all layer types ✓
 - Keras model builds successfully for Dense, CNN, RNN, Dropout, Concatenate architectures ✓
-- Generated Python code parses with ast.parse() for all 15 layer types ✓
-- E2E save→validate→load works for all 15 layer types ✓
+- Generated Python code parses with ast.parse() for all layer types ✓
+- E2E save→validate→load works for all layer types ✓
 
 NOTE: TensorFlow Keras tests are marked as slow and skipped in CI to avoid segfaults.
 Run locally with: pytest tests/test_cp1.py -v --run-slow
@@ -27,6 +27,7 @@ from app.ir.schema import (
     DropoutParams,
     EmbeddingParams,
     FlattenParams,
+    GlobalAvgPool1DParams,
     GlobalAvgPool2DParams,
     GRUParams,
     InputParams,
@@ -46,10 +47,10 @@ IN_CI = os.getenv("CI", "").lower() == "true" or os.getenv("GITHUB_ACTIONS", "")
 
 
 class TestLayerRegistry:
-    """Verify all 15 layer types are registered."""
+    """Verify the original layer types remain registered."""
 
-    def test_get_layers_all_15(self):
-        """GET /api/layers/ equivalent: verify registry contains all 15 types."""
+    def test_get_layers_all_original_types(self):
+        """GET /api/layers/ equivalent: verify the original layer types remain."""
         expected_types = {
             "input",
             "dense",
@@ -58,6 +59,7 @@ class TestLayerRegistry:
             "maxpool2d",
             "avgpool2d",
             "globalavgpool2d",
+            "globalavgpool1d",
             "lstm",
             "gru",
             "simplernn",
@@ -68,7 +70,7 @@ class TestLayerRegistry:
             "concatenate",
         }
 
-        assert expected_types.issubset(set(LAYER_REGISTRY.keys())), "Registry should contain all 15 CP1 layer types"
+        assert expected_types.issubset(set(LAYER_REGISTRY.keys())), "Registry should contain all CP1 layer types"
 
         # Verify each layer has required metadata
         for type_key, spec in LAYER_REGISTRY.items():
@@ -78,7 +80,7 @@ class TestLayerRegistry:
 
 
 class TestIRValidation:
-    """Test that IRGraph validates round-trip for all 15 layer types."""
+    """Test that IRGraph validates round-trip for registered layer types."""
 
     @pytest.mark.parametrize(
         "layer_type,params_class,params_kwargs",
@@ -90,6 +92,7 @@ class TestIRValidation:
             ("maxpool2d", MaxPool2DParams, {"layer_type": "maxpool2d", "pool_size": 2}),
             ("avgpool2d", AvgPool2DParams, {"layer_type": "avgpool2d", "pool_size": 2}),
             ("globalavgpool2d", GlobalAvgPool2DParams, {"layer_type": "globalavgpool2d"}),
+            ("globalavgpool1d", GlobalAvgPool1DParams, {"layer_type": "globalavgpool1d"}),
             ("lstm", LSTMParams, {"layer_type": "lstm", "units": 64, "return_sequences": False}),
             ("gru", GRUParams, {"layer_type": "gru", "units": 64, "return_sequences": False}),
             ("simplernn", SimpleRNNParams, {"layer_type": "simplernn", "units": 32, "return_sequences": False}),
@@ -101,7 +104,7 @@ class TestIRValidation:
         ],
     )
     def test_ir_validates_all_layer_types(self, layer_type, params_class, params_kwargs):
-        """Each of the 15 layer types should validate in IRGraph."""
+        """Each parametrized layer type should validate in IRGraph."""
         # Create a minimal 2-node graph: Input + this layer
         graph = IRGraph(
             nodes=[
@@ -320,7 +323,7 @@ class TestCodeGeneration:
     """Test that generated Python code is syntactically valid."""
 
     def test_codegen_produces_valid_ast(self):
-        """Generated code for all 15 layer types should parse with ast.parse()."""
+        """Generated code for each parametric case should parse with ast.parse()."""
         if IN_CI:
             pytest.skip("TensorFlow causes segfaults in CI - run locally")
 

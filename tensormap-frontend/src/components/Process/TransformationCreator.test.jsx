@@ -72,6 +72,35 @@ describe("TransformationCreator", () => {
     });
   });
 
+  it("adds text sequence preprocessing options", async () => {
+    const user = userEvent.setup();
+    const handleAdd = vi.fn();
+    render(<TransformationCreator features={["review"]} onAdd={handleAdd} />);
+
+    await user.click(screen.getAllByRole("combobox")[1]);
+    await user.click(await screen.findByRole("option", { name: "Text to Sequences" }));
+    await user.clear(screen.getByLabelText("Maximum vocabulary size"));
+    await user.type(screen.getByLabelText("Maximum vocabulary size"), "5000");
+    await user.clear(screen.getByLabelText("Sequence length"));
+    await user.type(screen.getByLabelText("Sequence length"), "120");
+    await user.click(screen.getByLabelText("Sequence padding"));
+    await user.click(await screen.findByRole("option", { name: "Pre" }));
+    await user.click(screen.getByLabelText("Sequence truncation"));
+    await user.click(await screen.findByRole("option", { name: "Pre" }));
+    await user.click(screen.getByRole("button", { name: /add transformation/i }));
+
+    expect(handleAdd).toHaveBeenCalledWith({
+      feature: "review",
+      transformation: "Text to Sequences",
+      params: {
+        max_vocab_size: 5000,
+        sequence_length: 120,
+        padding: "pre",
+        truncation: "pre",
+      },
+    });
+  });
+
   it("handles Fill Missing Values with default auto strategy in parameters", async () => {
     const user = userEvent.setup();
     const handleAdd = vi.fn();

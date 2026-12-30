@@ -1530,3 +1530,49 @@ def test_export_keras_avoids_source_model_keras_collision(tmp_path):
 
         formats_after = get_export_formats(job_id, "model", None)
         assert formats_after["keras"]["available"] is True
+
+
+def test_onnx_export_preserves_input_dtype(tmp_path):
+    """export_onnx builds TensorSpec with each model input's dtype (e.g., int64 token IDs)."""
+    import tensorflow as tf
+
+    exports_base = tmp_path / "exports"
+
+    def _run_export(name: str, model: Mock):
+        job_id = str(uuid4())
+        export_dir = exports_base / job_id
+        export_dir.mkdir(parents=True)
+        (export_dir / "model.keras").write_text("dummy")
+
+        mock_onnx_model = Mock()
+        mock_onnx_model.SerializeToString.return_value = b"onnx bytes"
+        fake_tf2onnx = Mock()
+        fake_tf2onnx.convert.from_keras.return_value = (mock_onnx_model, None)
+
+        with (
+            patch("app.services.model_export.EXPORTS_BASE", exports_base),
+            patch("app.services.model_export.validate_onnx_compatible", return_value=[]),
+            patch.dict("sys.modules", {"tf2onnx": fake_tf2onnx}),
+            patch.object(tf.keras.models, "load_model", return_value=model),
+            patch.object(tf, "TensorSpec", side_effect=lambda shape, dtype, name=None: (shape, dtype, name)),
+        ):
+            export_onnx(job_id, name, graph_ir={})
+
+        return fake_tf2onnx.convert.from_keras.call_args.kwargs["input_signature"]
+
+    single_int_model = Mock(inputs=[Mock(shape=(None, 16), dtype=tf.int64)])
+    assert _run_export("nlp_single", single_int_model) == (((None, 16), tf.int64, "input"),)
+
+    multi_model = Mock(
+        inputs=[
+            Mock(shape=(None, 16), dtype=tf.int32),
+            Mock(shape=(None, 4), dtype=tf.float32),
+        ]
+    )
+    assert _run_export("nlp_multi", multi_model) == (
+        ((None, 16), tf.int32, "input_0"),
+        ((None, 4), tf.float32, "input_1"),
+    )
+
+    fallback_model = Mock(inputs=None, input_shape=(None, 8))
+    assert _run_export("nlp_fallback", fallback_model) == (((None, 8), tf.float32, "input"),)

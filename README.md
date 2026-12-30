@@ -15,6 +15,7 @@ A web application for visually creating machine learning algorithms via drag-and
 - Post-training model evaluation and interpretability (confusion matrix, ROC curves, feature importance, probability calibration, and exportable reports)
 - Multi-format model export (SavedModel, TFLite, ONNX, and Keras)
 - CSV and image dataset upload, validation, and preprocessing with undo/revert support
+- Text-to-sequence CSV preprocessing for NLP models, with configurable vocabulary size, sequence length, padding, and truncation
 - Dataset quality and class imbalance reports, with [API endpoints](tensormap-backend/docs/API_CHANGELOG.md#data-process) for numeric outliers and dataset drift
 - Multi-run training job comparison charts
 - Live model check: inferred output shapes and parameter counts on every layer, with problems pointed at the layer that causes them (see [graph analysis](tensormap-backend/docs/GRAPH_ANALYSIS.md))
@@ -27,6 +28,12 @@ A web application for visually creating machine learning algorithms via drag-and
 - [Docker](https://docs.docker.com/get-docker/) (optional, for containerized setup)
 
 ## Getting Started
+
+### Text classification models
+
+In **Preprocess Data**, apply **Text to Sequences** to a text column. The transformation replaces the source column with fixed-length integer token columns; token ID `0` is padding, and `1` is reserved for out-of-vocabulary words. Keep `max_vocab_size` consistent with the Embedding layer's `input_dim`.
+
+On the model canvas, set the Input shape to the configured sequence length and its dtype to `int64`, then connect an Embedding layer to an LSTM or GRU. `GlobalAveragePooling1D` is also available for pooling embeddings without a recurrent layer. Remove unrelated identifier or text columns before training.
 
 ### Quick start with Docker Compose
 

@@ -45,6 +45,24 @@ from app.utils.df_cache import read_csv_cached
 logger = get_logger(__name__)
 
 
+def _cast_features_for_model(features: np.ndarray, keras_model: Any) -> np.ndarray:
+    """Cast numeric CSV features to the dtype expected by the model's first input."""
+    inputs = getattr(keras_model, "inputs", None)
+    if not isinstance(inputs, (list, tuple)) or not inputs:
+        return features.astype(np.float32)
+
+    input_dtype = np.dtype(str(inputs[0].dtype))
+    if input_dtype.kind in "iu":
+        try:
+            numeric_features = features.astype(np.float64)
+        except (TypeError, ValueError) as exc:
+            raise AppException(400, "This model expects integer token IDs in its input dataset.") from exc
+        if not np.isfinite(numeric_features).all() or not np.equal(numeric_features, np.floor(numeric_features)).all():
+            raise AppException(400, "This model expects integer token IDs in its input dataset.")
+        return numeric_features.astype(input_dtype)
+    return features.astype(input_dtype)
+
+
 def _keras_model_emits_logits(keras_model: Any) -> bool:
     """Lazily import _emits_logits so TensorFlow is not imported at module load time."""
     if not getattr(keras_model, "layers", None):
@@ -289,19 +307,22 @@ class EvaluationService:
             if not np.all(finite_mask):
                 clean_df = clean_df.iloc[finite_mask].copy()
                 X_numeric = X_numeric.iloc[finite_mask].copy()
-            X_mat = X_numeric.to_numpy(dtype=np.float32)
-            float32_finite_mask = np.isfinite(X_mat).all(axis=1)
-            if not np.all(float32_finite_mask):
-                clean_df = clean_df.iloc[float32_finite_mask].copy()
-                X_numeric = X_numeric.iloc[float32_finite_mask].copy()
-                X_mat = X_mat[float32_finite_mask]
+                X_float64 = X_float64[finite_mask]
+            # Filter values that overflow float32 before loading the model artifact,
+            # while keeping full float64 precision for integer token models.
+            if len(X_float64) > 0:
+                float32_finite_mask = np.isfinite(X_float64.astype(np.float32)).all(axis=1)
+                if not np.all(float32_finite_mask):
+                    clean_df = clean_df.iloc[float32_finite_mask].copy()
+                    X_float64 = X_float64[float32_finite_mask]
         except Exception as err:
             raise AppException(400, f"Failed to convert feature matrix to numeric values: {err}") from err
 
-        if len(X_mat) == 0:
+        if len(X_float64) == 0:
             raise AppException(400, "Evaluation dataset contains no valid finite numeric rows for features.")
 
         keras_model = self._load_model(job_id)
+        X_mat = _cast_features_for_model(X_float64, keras_model)
         raw_preds = keras_model.predict(X_mat, batch_size=batch_size, verbose=0)
 
         raw_targets = clean_df[effective_target].values
@@ -526,19 +547,23 @@ class EvaluationService:
         clean_df = df.dropna(subset=feature_names).copy()
         try:
             X_numeric = clean_df[feature_names].apply(pd.to_numeric, errors="coerce")
-            finite_mask = np.isfinite(X_numeric.to_numpy(dtype=np.float64)).all(axis=1)
+            X_float64 = X_numeric.to_numpy(dtype=np.float64)
+            finite_mask = np.isfinite(X_float64).all(axis=1)
             if not np.all(finite_mask):
                 clean_df = clean_df.iloc[finite_mask].copy()
                 X_numeric = X_numeric.iloc[finite_mask].copy()
-            X_mat = X_numeric.to_numpy(dtype=np.float32)
-            float32_finite_mask = np.isfinite(X_mat).all(axis=1)
-            if not np.all(float32_finite_mask):
-                clean_df = clean_df.iloc[float32_finite_mask].copy()
-                X_mat = X_mat[float32_finite_mask]
+                X_float64 = X_float64[finite_mask]
+            # Filter values that overflow float32 before loading the model artifact,
+            # while keeping full float64 precision for integer token models.
+            if len(X_float64) > 0:
+                float32_finite_mask = np.isfinite(X_float64.astype(np.float32)).all(axis=1)
+                if not np.all(float32_finite_mask):
+                    clean_df = clean_df.iloc[float32_finite_mask].copy()
+                    X_float64 = X_float64[float32_finite_mask]
         except Exception as err:
             raise AppException(400, f"Failed to convert feature matrix to numeric values: {err}") from err
 
-        if clean_df.empty or len(X_mat) == 0:
+        if clean_df.empty or len(X_float64) == 0:
             raise AppException(
                 400, "Prediction dataset contains no valid numeric rows for the required feature columns."
             )
@@ -546,6 +571,7 @@ class EvaluationService:
         scored_df = clean_df.copy()
 
         keras_model = self._load_model(job_id)
+        X_mat = _cast_features_for_model(X_float64, keras_model)
         raw_preds = keras_model.predict(X_mat, batch_size=batch_size, verbose=0)
 
         if problem_type == "classification":

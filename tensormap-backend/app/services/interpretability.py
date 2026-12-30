@@ -351,11 +351,14 @@ class InterpretabilityService:
         image_properties = session.get(ImageProperties, data_file.id)
         params = self._resolve_image_dataset_params(image_properties, model)
 
+        from app.services.model_run import _resolve_random_seed
+        from app.shared.enums import ProblemType
+
         test_data = tf.keras.utils.image_dataset_from_directory(
             directory,
             validation_split=params["validation_split"],
             subset="validation",
-            seed=123,
+            seed=_resolve_random_seed(job.hyperparams, ProblemType.IMAGE_CLASSIFICATION),
             image_size=params["image_size"],
             batch_size=params["batch_size"],
             color_mode=params["color_mode"],
@@ -496,7 +499,11 @@ class InterpretabilityService:
         )
         has_missing = features.isnull().any(axis=1)
         features = features[~(has_missing | has_inf)]
-        features = features.sample(frac=1, random_state=42).reset_index(drop=True)
+        from app.services.model_run import _resolve_random_seed
+
+        features = features.sample(frac=1, random_state=_resolve_random_seed(job.hyperparams, None)).reset_index(
+            drop=True
+        )
 
         training_split = model.training_split if model.training_split else 80
         split_index = int(len(features) * float(training_split) / 100)

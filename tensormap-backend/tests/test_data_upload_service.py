@@ -910,6 +910,74 @@ class TestGetAllFilesService:
         assert body["message"] == "Project not found"
         db.get.assert_called_once_with(Project, non_existent_id)
 
+    def test_applies_file_type_and_search_filters(self):
+        db = MagicMock()
+        db.exec.side_effect = [
+            MagicMock(one=MagicMock(return_value=0)),
+            MagicMock(all=MagicMock(return_value=[])),
+        ]
+
+        with patch("app.services.data_upload.get_settings") as ms:
+            ms.return_value.upload_folder = "/tmp"
+            body, status = get_all_files_service(db, file_type="csv", q="Iris")
+
+        assert status == 200
+        assert body["data"] == []
+        count_stmt = str(db.exec.call_args_list[0].args[0]).lower()
+        data_stmt = str(db.exec.call_args_list[1].args[0]).lower()
+        assert "lower(data_file.file_type)" in count_stmt
+        assert "lower(data_file.file_name)" in count_stmt
+        assert "lower(data_file.file_type)" in data_stmt
+        assert "lower(data_file.file_name)" in data_stmt
+
+    def test_filters_real_rows_csv_image_and_escaped_wildcard(self, tmp_path):
+        from sqlmodel import Session, SQLModel, create_engine
+
+        engine = create_engine("sqlite:///:memory:")
+        SQLModel.metadata.create_all(engine)
+
+        with Session(engine) as db:
+            db.add(
+                DataFile(
+                    file_name="iris_data",
+                    file_type="csv",
+                    disk_name="iris_data_1.csv",
+                )
+            )
+            db.add(
+                DataFile(
+                    file_name="catsdogs",
+                    file_type="zip",
+                    disk_name="catsdogs_2.zip",
+                )
+            )
+            db.commit()
+
+            with patch("app.services.data_upload.get_settings") as ms:
+                ms.return_value.upload_folder = str(tmp_path)
+
+                csv_body, csv_status = get_all_files_service(db, file_type="csv")
+                img_body, img_status = get_all_files_service(db, file_type="image")
+                under_body, under_status = get_all_files_service(db, q="_")
+
+        assert csv_status == 200
+        assert [row["file_name"] for row in csv_body["data"]] == ["iris_data"]
+        assert csv_body["pagination"]["total"] == 1
+
+        assert img_status == 200
+        assert [row["file_name"] for row in img_body["data"]] == ["catsdogs"]
+        assert img_body["pagination"]["total"] == 1
+
+        assert under_status == 200
+        assert [row["file_name"] for row in under_body["data"]] == ["iris_data"]
+        assert under_body["pagination"]["total"] == 1
+
+    def test_invalid_file_type_returns_400(self):
+        db = MagicMock()
+        body, status = get_all_files_service(db, file_type="parquet")
+        assert status == 400
+        assert body["success"] is False
+
 
 class TestDataUploadSecurityAndZipEdges:
     def test_rejects_filename_without_extension(self, tmp_path):

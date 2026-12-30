@@ -86,6 +86,157 @@ def test_cancellation_halt_on_test_begin(training_session_factory):
     assert model.stop_training is True
 
 
+def test_cancellation_when_job_row_deleted(training_session_factory):
+    """A job removed by a model/project cascade delete stops the orphaned training thread."""
+    job_id = _seed_job(training_session_factory, status=TrainingStatus.RUNNING)
+    cb = CancellationCheckCallback(job_id, training_session_factory, check_interval_batches=1)
+    model = MagicMock()
+    model.stop_training = False
+    cb.set_model(model)
+
+    cb.on_epoch_begin(0)
+    assert cb.cancelled is False
+
+    with training_session_factory() as session:
+        session.delete(session.get(TrainingJob, job_id))
+        session.commit()
+
+    cb.on_train_batch_begin(0)
+    assert cb.cancelled is True
+    assert model.stop_training is True
+
+
+def test_cancellation_for_unknown_job_id(training_session_factory):
+    """A callback pointed at a job that never existed halts instead of training unobserved."""
+    cb = CancellationCheckCallback(str(uuid4()), training_session_factory)
+    model = MagicMock()
+    model.stop_training = False
+    cb.set_model(model)
+
+    cb.on_train_begin()
+
+    assert cb.cancelled is True
+    assert model.stop_training is True
+
+
+def test_fit_stops_early_when_job_deleted_mid_training(training_session_factory):
+    """End to end: a real Keras fit exits after the job row is deleted mid-run."""
+    import numpy as np
+    import tensorflow as tf
+
+    job_id = _seed_job(training_session_factory, status=TrainingStatus.RUNNING)
+    epochs_run: list[int] = []
+
+    class DeleteJobAfterFirstEpoch(tf.keras.callbacks.Callback):
+        def on_epoch_end(self, epoch, logs=None):
+            epochs_run.append(epoch)
+            if epoch == 0:
+                with training_session_factory() as session:
+                    session.delete(session.get(TrainingJob, job_id))
+                    session.commit()
+
+    model = tf.keras.Sequential([tf.keras.Input(shape=(2,)), tf.keras.layers.Dense(1)])
+    model.compile(optimizer="sgd", loss="mse")
+    x = np.random.rand(8, 2).astype("float32")
+    y = np.random.rand(8, 1).astype("float32")
+
+    model.fit(
+        x,
+        y,
+        epochs=10,
+        batch_size=4,
+        verbose=0,
+        callbacks=[DeleteJobAfterFirstEpoch(), CancellationCheckCallback(job_id, training_session_factory)],
+    )
+
+    # The flag is raised at the start of epoch 1; Keras finishes that epoch and then exits.
+    assert epochs_run == [0, 1]
+
+
+def test_real_callback_stack_stops_cleanly_when_job_deleted(training_session_factory, tmp_path):
+    """The production callback stack, with foreign keys enforced, handles a deleted job.
+
+    Postgres always enforces FKs; SQLite only does with the pragma. Before the fix,
+    ``MetricsCallback`` inserted metric rows for the deleted job and ``fit`` raised
+    ``IntegrityError``; ``LatestCheckpointCallback`` also recreated the job's export directory.
+    """
+    import numpy as np
+    import tensorflow as tf
+    from sqlmodel import select
+
+    from app.callbacks.resume_checkpoint import LatestCheckpointCallback
+    from app.models.training_metric import TrainingMetric
+
+    job_id = _seed_job(training_session_factory, status=TrainingStatus.RUNNING)
+    with training_session_factory() as session:
+        session.connection().exec_driver_sql("PRAGMA foreign_keys=ON")
+        assert session.connection().exec_driver_sql("PRAGMA foreign_keys").scalar() == 1
+        session.rollback()
+
+    epochs_run: list[int] = []
+
+    class DeleteJobAfterFirstEpoch(tf.keras.callbacks.Callback):
+        def on_epoch_end(self, epoch, logs=None):
+            epochs_run.append(epoch)
+            if epoch == 0:
+                with training_session_factory() as session:
+                    session.delete(session.get(TrainingJob, job_id))
+                    session.commit()
+
+    model = tf.keras.Sequential([tf.keras.Input(shape=(2,)), tf.keras.layers.Dense(1)])
+    model.compile(optimizer="sgd", loss="mse")
+    x = np.random.rand(8, 2).astype("float32")
+    y = np.random.rand(8, 1).astype("float32")
+
+    metrics_cb = MetricsCallback(job_id, training_session_factory, MagicMock(), loop=None)
+    with patch("app.callbacks.metrics_callback.save_model_artifact") as save_artifact:
+        model.fit(
+            x,
+            y,
+            epochs=10,
+            batch_size=4,
+            verbose=0,
+            callbacks=[
+                DeleteJobAfterFirstEpoch(),
+                metrics_cb,
+                CancellationCheckCallback(job_id, training_session_factory),
+                LatestCheckpointCallback(job_id, export_base=tmp_path, session_factory=training_session_factory),
+            ],
+        )
+        assert metrics_cb.finalize_training(model) is False
+
+    assert epochs_run == [0]
+    save_artifact.assert_not_called()
+    assert list(tmp_path.iterdir()) == [], "no export directory may be recreated for a deleted job"
+    with training_session_factory() as session:
+        assert session.exec(select(TrainingMetric)).all() == []
+
+
+def test_checkpoint_is_still_saved_for_live_job_with_session_factory(training_session_factory, tmp_path):
+    """Passing a session factory must not change behaviour while the job row exists."""
+    import numpy as np
+    import tensorflow as tf
+
+    from app.callbacks.resume_checkpoint import LatestCheckpointCallback, latest_checkpoint
+
+    job_id = _seed_job(training_session_factory, status=TrainingStatus.RUNNING)
+    model = tf.keras.Sequential([tf.keras.Input(shape=(2,)), tf.keras.layers.Dense(1)])
+    model.compile(optimizer="sgd", loss="mse")
+
+    model.fit(
+        np.random.rand(8, 2).astype("float32"),
+        np.random.rand(8, 1).astype("float32"),
+        epochs=2,
+        batch_size=4,
+        verbose=0,
+        callbacks=[LatestCheckpointCallback(job_id, export_base=tmp_path, session_factory=training_session_factory)],
+    )
+
+    found = latest_checkpoint(job_id, export_base=tmp_path)
+    assert found is not None
+    assert found[1] == 2
+
+
 def test_cancellation_no_action_for_running_job(training_session_factory):
     """Callback leaves model untouched when job remains RUNNING."""
     job_id = _seed_job(training_session_factory, status=TrainingStatus.RUNNING)

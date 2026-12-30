@@ -16,6 +16,7 @@ from pathlib import Path
 
 import tensorflow as tf
 
+from app.models.training_job import TrainingJob
 from app.services.model_export import EXPORTS_BASE
 from app.shared.logging_config import get_logger
 
@@ -75,10 +76,13 @@ class LatestCheckpointCallback(tf.keras.callbacks.Callback):
     storage problem can degrade resume support but must not fail a healthy run.
     """
 
-    def __init__(self, job_id: str, export_base: Path | None = None) -> None:
+    def __init__(self, job_id: str, export_base: Path | None = None, session_factory=None) -> None:
         super().__init__()
         self.job_id = job_id
         self.export_base = export_base
+        # When given, checkpoints are skipped once the job row is gone so a deleted
+        # model or project does not get its ``exports/{job_id}/`` directory recreated.
+        self.session_factory = session_factory
         self.saved_epoch: int | None = None
         self.epoch_interrupted = False
 
@@ -86,10 +90,25 @@ class LatestCheckpointCallback(tf.keras.callbacks.Callback):
         """Record whether a stop request ends this epoch before its final batch."""
         self.epoch_interrupted = self.model.stop_training and batch + 1 != self.params["steps"]
 
+    def _job_deleted(self) -> bool:
+        """Return True when a session factory was given and the job row no longer exists."""
+        if self.session_factory is None:
+            return False
+        try:
+            with self.session_factory() as session:
+                return session.get(TrainingJob, self.job_id) is None
+        except Exception:  # noqa: BLE001 - a failed lookup must never abort training
+            logger.exception("Could not check whether job %s still exists", self.job_id)
+            return False
+
     def on_epoch_end(self, epoch: int, logs: dict | None = None) -> None:
         """Persist the epoch that just completed, replacing the previous checkpoint."""
         if self.epoch_interrupted:
             logger.info("Epoch %d of job %s was interrupted; checkpoint not updated", epoch + 1, self.job_id)
+            return
+
+        if self._job_deleted():
+            logger.info("Job %s no longer exists; checkpoint not saved", self.job_id)
             return
 
         completed_epoch = epoch + 1

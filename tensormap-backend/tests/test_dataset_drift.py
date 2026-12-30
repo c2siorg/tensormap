@@ -487,3 +487,37 @@ def test_compute_numeric_psi_ordinary_integers_unchanged_by_target_max():
     assert [b["bin_start"] for b in bins_normal] == [b["bin_start"] for b in bins_large_target]
     assert [b["bin_end"] for b in bins_normal[:-1]] == [b["bin_end"] for b in bins_large_target[:-1]]
     assert bins_large_target[-1]["bin_end"] == 275.0
+
+
+def test_drift_boolean_column_profiled_as_categorical(tmp_path):
+    """Boolean columns must be profiled as categorical (Chi-square), not numeric (KS/Wasserstein)."""
+    baseline_df = pd.DataFrame({"is_active": [True] * 80 + [False] * 20})
+    target_df = pd.DataFrame({"is_active": [True] * 20 + [False] * 80})
+
+    body, status = _run_drift(
+        tmp_path,
+        target_content=target_df.to_csv(index=False),
+        baseline_content=baseline_df.to_csv(index=False),
+    )
+
+    assert status == 200
+    feature = body["data"]["features"][0]
+    assert feature["data_type"] == "categorical"
+    assert feature["drift_detected"] is True
+    assert feature["chi2_pvalue"] < 0.05
+    assert "ks_statistic" not in feature
+    counts = {row["category"]: (row["baseline_count"], row["target_count"]) for row in feature["distribution"]}
+    assert counts == {"True": (80, 20), "False": (20, 80)}
+
+
+def test_drift_boolean_column_single_dataset_split_as_categorical(tmp_path):
+    """Train/test split drift profiling also treats boolean columns as categorical."""
+    df = pd.DataFrame({"flag": [True, False] * 25})
+
+    body, status = _run_drift(tmp_path, df.to_csv(index=False), training_split=0.8)
+
+    assert status == 200
+    feature = body["data"]["features"][0]
+    assert feature["data_type"] == "categorical"
+    assert feature["drift_detected"] is False
+    assert "chi2_statistic" in feature

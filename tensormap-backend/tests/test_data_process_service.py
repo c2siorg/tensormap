@@ -443,7 +443,7 @@ class TestGetFileData:
     @patch("app.services.data_process.get_settings")
     def test_page_two_after_multiline_record(self, mock_settings, mock_db, file_id, tmp_path):
         content = 'a,b\n1,"line one\nline two"\n2,x\n3,y\n4,z\n'
-        (tmp_path / "rows.csv").write_text(content)
+        (tmp_path / "rows.csv").write_text(content, newline="\n")
         rows_file = MagicMock(spec=DataFile)
         rows_file.file_name = "rows"
         rows_file.file_type = "csv"
@@ -463,7 +463,7 @@ class TestGetFileData:
 
     @patch("app.services.data_process.get_settings")
     def test_multiline_record_on_page_two(self, mock_settings, mock_db, file_id, tmp_path):
-        (tmp_path / "rows.csv").write_text('a,b\n1,x\n2,y\n3,"hello\nworld"\n4,z\n')
+        (tmp_path / "rows.csv").write_text('a,b\n1,x\n2,y\n3,"hello\nworld"\n4,z\n', newline="\n")
         rows_file = MagicMock(spec=DataFile)
         rows_file.file_name = "rows"
         rows_file.file_type = "csv"
@@ -521,7 +521,7 @@ class TestGetFileData:
         total_rows,
         total_pages,
     ):
-        (tmp_path / "rows.csv").write_text(content)
+        (tmp_path / "rows.csv").write_text(content, newline="\n")
         rows_file = MagicMock(spec=DataFile)
         rows_file.file_name = "rows"
         rows_file.file_type = "csv"
@@ -720,7 +720,7 @@ class TestGetFileData:
     def test_get_file_data_counts_records_not_lines(
         self, mock_settings, mock_db, file_id, tmp_path, content, expected_rows
     ):
-        (tmp_path / "rows.csv").write_text(content)
+        (tmp_path / "rows.csv").write_text(content, newline="\n")
 
         rows_file = MagicMock(spec=DataFile)
         rows_file.file_name = "rows"

@@ -6,10 +6,11 @@ from fastapi.responses import JSONResponse
 from sqlmodel import Session
 
 from app.database import get_db
-from app.schemas.project import ProjectCreateRequest, ProjectUpdateRequest
+from app.schemas.project import ProjectCreateRequest, ProjectDuplicateRequest, ProjectUpdateRequest
 from app.services.project import (
     create_project_service,
     delete_project_service,
+    duplicate_project_service,
     get_all_projects_service,
     get_project_by_id_service,
     get_project_summary_service,
@@ -62,6 +63,17 @@ def get_project(project_id: uuid_pkg.UUID, db: Session = Depends(get_db)):
 def get_project_summary(project_id: uuid_pkg.UUID, db: Session = Depends(get_db)):
     """Retrieve an aggregated summary of a project's datasets, models, and training jobs."""
     body, status_code = get_project_summary_service(db, project_id=project_id)
+    return JSONResponse(status_code=status_code, content=body)
+
+
+@router.post("/project/{project_id}/duplicate", status_code=201)
+def duplicate_project(
+    project_id: uuid_pkg.UUID,
+    request: ProjectDuplicateRequest | None = None,
+    db: Session = Depends(get_db),
+):
+    """Duplicate a project's metadata and optionally clone its saved models."""
+    body, status_code = duplicate_project_service(db, project_id=project_id, data=request)
     return JSONResponse(status_code=status_code, content=body)
 
 

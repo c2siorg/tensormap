@@ -14,7 +14,7 @@ from app.models.data import DataFile
 from app.models.ml import ModelBasic
 from app.models.project import Project
 from app.models.training_job import TrainingJob, TrainingStatus
-from app.schemas.project import ProjectCreateRequest, ProjectUpdateRequest
+from app.schemas.project import ProjectCreateRequest, ProjectDuplicateRequest, ProjectUpdateRequest
 from app.shared.constants import MODEL_GENERATION_LOCATION, MODEL_GENERATION_TYPE
 from app.shared.datetimes import isoformat_utc
 from app.shared.logging_config import get_logger
@@ -335,3 +335,109 @@ def delete_project_service(db: Session, project_id: uuid_pkg.UUID) -> tuple:
 
     logger.info("Project deleted: id=%s (%d data files, %d model files)", project_id, n_files, n_models)
     return _resp(200, True, "Project deleted successfully")
+
+
+def _unique_cloned_model_name(db: Session, base_name: str, used_names: set[str]) -> str:
+    """Generate a unique ModelBasic.model_name (<= 50 chars) for a cloned model."""
+    prefix = base_name[:40]
+    candidate = f"{prefix}_copy"
+    idx = 2
+    while (
+        candidate in used_names
+        or db.exec(select(ModelBasic).where(ModelBasic.model_name == candidate)).first() is not None
+    ):
+        suffix = f"_copy_{idx}"
+        candidate = f"{base_name[: 50 - len(suffix)]}{suffix}"
+        idx += 1
+    used_names.add(candidate)
+    return candidate
+
+
+def duplicate_project_service(
+    db: Session,
+    project_id: uuid_pkg.UUID,
+    data: ProjectDuplicateRequest | None = None,
+) -> tuple:
+    """Clone an existing project's metadata and optionally its saved models."""
+    project = db.get(Project, project_id)
+    if project is None:
+        return _resp(404, False, "Project not found")
+
+    new_name = data.name if data and data.name is not None else f"{project.name[:93]} (Copy)"
+    include_models = data.include_models if data is not None else True
+
+    model_json_dir = os.path.realpath(MODEL_GENERATION_LOCATION)
+    copied_json_paths: list[str] = []
+
+    def _safe_json_path(model_name: str) -> str | None:
+        if not model_name:
+            return None
+        candidate = os.path.join(model_json_dir, model_name + MODEL_GENERATION_TYPE)
+        if os.path.dirname(candidate) != model_json_dir or os.path.islink(candidate):
+            return None
+        resolved = os.path.realpath(candidate)
+        if os.path.commonpath([model_json_dir, resolved]) != model_json_dir or resolved == model_json_dir:
+            return None
+        return resolved
+
+    try:
+        cloned_project = Project(name=new_name, description=project.description)
+        db.add(cloned_project)
+        db.flush()
+
+        cloned_models_count = 0
+        if include_models:
+            source_models = db.exec(select(ModelBasic).where(ModelBasic.project_id == project_id)).all()
+            used_names: set[str] = set()
+            for src in source_models:
+                new_model_name = _unique_cloned_model_name(db, src.model_name, used_names)
+                db.add(
+                    ModelBasic(
+                        model_name=new_model_name,
+                        model_type=src.model_type,
+                        file_id=src.file_id,
+                        target_field=src.target_field,
+                        training_split=src.training_split,
+                        optimizer=src.optimizer,
+                        loss=src.loss,
+                        metric=src.metric,
+                        epochs=src.epochs,
+                        batch_size=src.batch_size,
+                        graph_ir=src.graph_ir,
+                        project_id=cloned_project.id,
+                    )
+                )
+                src_json = _safe_json_path(src.model_name)
+                dst_json = _safe_json_path(new_model_name)
+                if src_json and dst_json and os.path.isfile(src_json):
+                    os.makedirs(model_json_dir, exist_ok=True)
+                    shutil.copy2(src_json, dst_json)
+                    copied_json_paths.append(dst_json)
+                cloned_models_count += 1
+
+        db.commit()
+        db.refresh(cloned_project)
+        return _resp(
+            201,
+            True,
+            "Project duplicated successfully",
+            {
+                "id": str(cloned_project.id),
+                "name": cloned_project.name,
+                "description": cloned_project.description,
+                "cloned_models_count": cloned_models_count,
+                "created_on": cloned_project.created_on.replace(tzinfo=UTC).isoformat()
+                if cloned_project.created_on
+                else None,
+                "updated_on": cloned_project.updated_on.replace(tzinfo=UTC).isoformat()
+                if cloned_project.updated_on
+                else None,
+            },
+        )
+    except (SQLAlchemyError, OSError):
+        db.rollback()
+        for path in copied_json_paths:
+            with contextlib.suppress(FileNotFoundError, OSError):
+                os.remove(path)
+        logger.exception("Error duplicating project id=%s", project_id)
+        return _resp(500, False, "An error occurred while duplicating the project")

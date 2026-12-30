@@ -9,7 +9,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from app.models.data import DataFile
-from app.services.dataset_quality import analyze_dataset_quality
+from app.services.dataset_quality import MAX_REPORTED_CLASS_LABELS, analyze_dataset_quality
 
 
 def _analyze(
@@ -77,6 +77,29 @@ def test_non_contiguous_numeric_class_labels_are_blocking(tmp_path, labels):
     assert issue["blocking"] is True
     assert issue["columns"] == ["label"]
     assert "zero-based integer labels" in issue["message"]
+
+
+def test_invalid_class_labels_after_dropping_missing_feature_row_guides_drop_first(tmp_path):
+    # Class 1 appears only in a row with a missing feature, leaving usable labels [0, 2].
+    body, status = _analyze(tmp_path, "feature,label\n1,0\n,1\n2,2\n3,2\n", problem_type=1)
+
+    issue = _issues(body["data"])["invalid_class_labels"]
+    assert status == 200
+    assert body["data"]["can_train"] is False
+    assert issue["class_labels"] == [0, 2]
+    assert "Drop rows with missing or infinite values first" in issue["message"]
+    assert "Categorical to Numerical" in issue["message"]
+
+
+def test_invalid_class_labels_list_is_capped(tmp_path):
+    rows = "".join(f"{i},{100 + i}\n" for i in range(25))
+    body, status = _analyze(tmp_path, f"feature,label\n{rows}", problem_type=1)
+
+    issue = _issues(body["data"])["invalid_class_labels"]
+    assert status == 200
+    assert body["data"]["can_train"] is False
+    assert issue["class_labels"] == list(range(100, 100 + MAX_REPORTED_CLASS_LABELS))
+    assert len(issue["class_labels"]) == MAX_REPORTED_CLASS_LABELS
 
 
 def test_single_class_classification_target_is_blocking(tmp_path):

@@ -487,3 +487,80 @@ def test_compute_numeric_psi_ordinary_integers_unchanged_by_target_max():
     assert [b["bin_start"] for b in bins_normal] == [b["bin_start"] for b in bins_large_target]
     assert [b["bin_end"] for b in bins_normal[:-1]] == [b["bin_end"] for b in bins_large_target[:-1]]
     assert bins_large_target[-1]["bin_end"] == 275.0
+
+
+def test_compute_numeric_psi_detects_constant_extreme_value_shifts():
+    """Extreme, adjacent, and float-limit constant shifts remain distinguishable."""
+    from app.services.dataset_drift import _compute_numeric_psi
+
+    float_max = np.finfo(float).max
+    positive_below_max = np.nextafter(float_max, -np.inf)
+    negative_above_min = np.nextafter(-float_max, np.inf)
+    cases = [
+        (np.full(10, -1e308), np.full(10, 1e308)),
+        (np.full(10, 1e308), np.full(10, -1e308)),
+        (np.full(10, 1e308), np.full(10, np.nextafter(1e308, np.inf))),
+        (np.full(10, float_max), np.full(10, -float_max)),
+        (np.full(10, -float_max), np.full(10, float_max)),
+        (np.full(10, float_max), np.full(10, positive_below_max)),
+        (np.full(10, positive_below_max), np.full(10, float_max)),
+        (np.full(10, -float_max), np.full(10, negative_above_min)),
+        (np.full(10, negative_above_min), np.full(10, -float_max)),
+    ]
+
+    for baseline, target in cases:
+        psi, distribution = _compute_numeric_psi(baseline, target)
+
+        assert psi >= 0.25
+        assert sum(b["baseline_count"] for b in distribution) == len(baseline)
+        assert sum(b["target_count"] for b in distribution) == len(target)
+        assert any(b["baseline_count"] > 0 and b["target_count"] == 0 for b in distribution)
+        assert any(b["target_count"] > 0 and b["baseline_count"] == 0 for b in distribution)
+
+
+def test_compute_numeric_psi_constant_baseline_classifies_target_values():
+    """Constant baselines use explicit below, equal, and above categories."""
+    from app.services.dataset_drift import _compute_numeric_psi
+
+    baseline = np.full(100, 5.0)
+    psi, distribution = _compute_numeric_psi(baseline, np.full(100, 10.0))
+    assert psi >= 0.25
+    assert [item["bin_label"].split(" (")[0] for item in distribution] == ["Equal to baseline", "Above baseline"]
+    assert [item["baseline_count"] for item in distribution] == [100, 0]
+    assert [item["target_count"] for item in distribution] == [0, 100]
+
+    baseline = np.full(100, 1e17)
+    target = np.array([2e17] * 99 + [1e18])
+    psi, distribution = _compute_numeric_psi(baseline, target)
+    above_bin = next(item for item in distribution if item["bin_label"].startswith("Above baseline"))
+    assert psi >= 0.25
+    assert above_bin["baseline_count"] == 0
+    assert above_bin["target_count"] == 100
+    assert sum(item["baseline_count"] for item in distribution) == len(baseline)
+    assert sum(item["target_count"] for item in distribution) == len(target)
+
+    baseline = np.full(6, 5.0)
+    target = np.array([4.0, 5.0, 6.0, 3.0, 5.0, 7.0])
+    _, distribution = _compute_numeric_psi(baseline, target)
+    assert [item["bin_label"].split(" (")[0] for item in distribution] == [
+        "Below baseline",
+        "Equal to baseline",
+        "Above baseline",
+    ]
+    assert [item["baseline_count"] for item in distribution] == [0, 6, 0]
+    assert [item["target_count"] for item in distribution] == [2, 2, 2]
+    assert sum(item["baseline_count"] for item in distribution) == len(baseline)
+    assert sum(item["target_count"] for item in distribution) == len(target)
+
+
+def test_compute_numeric_psi_identical_constant_extreme_values_have_zero_psi():
+    """Identical extreme constants remain in the same histogram bins."""
+    from app.services.dataset_drift import _compute_numeric_psi
+
+    for value in (-1e308, 1e308, -np.finfo(float).max, np.finfo(float).max):
+        values = np.full(10, value)
+        psi, distribution = _compute_numeric_psi(values, values)
+
+        assert psi == 0.0
+        assert sum(b["baseline_count"] for b in distribution) == len(values)
+        assert sum(b["target_count"] for b in distribution) == len(values)

@@ -1,6 +1,7 @@
 """Tests for get_feature_distribution_service and GET /data/process/distribution/{file_id}."""
 
 import uuid
+import warnings
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -220,14 +221,34 @@ def test_distribution_api_endpoint(tmp_path):
 
 
 def test_histogram_extreme_finite_range(tmp_path):
-    """Finite values whose range overflows a float still produce a histogram."""
-    body, status = _run(tmp_path, "x\n1e308\n-1e308\n0\n1e308\n")
+    """Finite values whose range overflows a float still produce a histogram and finite stats."""
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always", RuntimeWarning)
+        body, status = _run(tmp_path, "x\n1e308\n-1e308\n0\n1e308\n")
 
     assert status == 200
     col = body["data"]["columns"][0]
     assert sum(b["count"] for b in col["histogram"]) == 4
     assert col["histogram"][0]["bin_start"] == -1e308
     assert col["histogram"][-1]["bin_end"] == 1e308
+    assert col["mean"] == pytest.approx(2.5e307)
+    assert col["std"] == pytest.approx(9.574271077563381e307)
+    assert col["skewness"] == pytest.approx(-0.8546)
+    assert not [w for w in caught if issubclass(w.category, RuntimeWarning)]
+
+
+def test_large_finite_scale_stats_avoid_overflow(tmp_path):
+    """Values above ~1e154 compute finite mean, std, and skew without overflow warnings."""
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always", RuntimeWarning)
+        body, status = _run(tmp_path, "x\n1e200\n2e200\n3e200\n")
+
+    assert status == 200
+    col = body["data"]["columns"][0]
+    assert col["mean"] == pytest.approx(2e200)
+    assert col["std"] == pytest.approx(1e200)
+    assert col["skewness"] == pytest.approx(0.0)
+    assert not [w for w in caught if issubclass(w.category, RuntimeWarning)]
 
 
 def test_tiny_scale_distribution_outliers(tmp_path):

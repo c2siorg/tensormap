@@ -349,10 +349,21 @@ def get_feature_distribution_service(db: Session, file_id: uuid_pkg.UUID) -> tup
             n_finite = len(finite_series)
 
             if n_finite > 0:
-                mean_val = _safe_float(finite_series.mean())
-                std_val = _safe_float(finite_series.std()) if n_finite > 1 else 0.0
-                min_val = _safe_float(finite_series.min())
-                max_val = _safe_float(finite_series.max())
+                values = finite_series.to_numpy(dtype=float)
+                min_raw = float(values.min())
+                max_raw = float(values.max())
+                max_abs = float(np.max(np.abs(values)))
+                # Scale extreme finite values before moment/histogram calculations so
+                # squaring or subtracting values (e.g. -1e308..1e308, 1e200) does not
+                # overflow float64 and emit RuntimeWarnings or return spurious None.
+                scale = max_abs if (max_abs > 0 and (max_abs > 1e150 or not math.isfinite(max_raw - min_raw))) else 1.0
+                scaled_series = finite_series if scale == 1.0 else pd.Series(values / scale, dtype=float)
+
+                mean_val = _safe_float(scaled_series.mean() * scale)
+                std_scaled = float(scaled_series.std()) if n_finite > 1 else 0.0
+                std_val = _safe_float(std_scaled * scale) if n_finite > 1 else 0.0
+                min_val = _safe_float(min_raw)
+                max_val = _safe_float(max_raw)
                 q25_raw = float(np.percentile(finite_series, 25))
                 q75_raw = float(np.percentile(finite_series, 75))
                 q25_val = _safe_float(q25_raw)
@@ -361,7 +372,8 @@ def get_feature_distribution_service(db: Session, file_id: uuid_pkg.UUID) -> tup
 
                 iqr_raw = q75_raw - q25_raw
                 iqr_val = _safe_float(iqr_raw)
-                skew_val = _safe_float(finite_series.skew()) if (n_finite > 2 and finite_series.std() > 0) else 0.0
+                # Skewness is scale-invariant, so computing it on scaled_series stays exact.
+                skew_val = _safe_float(scaled_series.skew()) if (n_finite > 2 and std_scaled > 0) else 0.0
 
                 # Fences and the outlier count use unrounded quartiles;
                 # rounded values would flag every row of a tiny-scale
@@ -389,13 +401,6 @@ def get_feature_distribution_service(db: Session, file_id: uuid_pkg.UUID) -> tup
                         )
                     else:
                         num_bins = min(12, max(5, int(np.ceil(np.sqrt(n_finite)))))
-                        values = finite_series.to_numpy(dtype=float)
-                        # A range such as -1e308..1e308 overflows to inf, which
-                        # makes np.histogram raise instead of binning. Bin in
-                        # scaled units and scale the edges back.
-                        scale = 1.0
-                        if not math.isfinite(float(values.max()) - float(values.min())):
-                            scale = float(np.max(np.abs(values)))
                         counts, bin_edges = np.histogram(values / scale, bins=num_bins)
                         bin_edges = bin_edges * scale
                         for i in range(len(counts)):

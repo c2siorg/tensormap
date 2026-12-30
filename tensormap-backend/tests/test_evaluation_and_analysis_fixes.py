@@ -1,5 +1,6 @@
 """Regression tests for analysis 404/inf handling, evaluation label/log_loss/inf fixes, and empty CSV handling."""
 
+import warnings
 from datetime import UTC, datetime
 from pathlib import Path
 from unittest.mock import MagicMock, patch
@@ -226,9 +227,11 @@ def test_batch_predict_rejects_all_inf_rows_with_400(db_session: Session, tmp_pa
 
     with patch("app.services.evaluation_service.get_settings") as ms:
         ms.return_value.upload_folder = str(upload_dir)
-        with pytest.raises(AppException) as exc_info:
+        with warnings.catch_warnings(record=True) as caught, pytest.raises(AppException) as exc_info:
+            warnings.simplefilter("always", RuntimeWarning)
             EvaluationService().run_batch_prediction(job_id, pred_file.id, 32, db_session)
         assert exc_info.value.status_code == 400
+    assert not [w for w in caught if issubclass(w.category, RuntimeWarning)]
 
 
 def test_empty_csv_upload_rejected_cleanly_and_backfill_handles_empty_data_error(tmp_path: Path):

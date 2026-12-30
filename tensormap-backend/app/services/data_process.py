@@ -16,6 +16,7 @@ from sqlmodel import Session, select
 from app.config import get_settings
 from app.models import DataFile, DataProcess, ModelBasic
 from app.shared.csv_columns import read_csv_columns
+from app.shared.dataset_lock import dataset_operation_lock
 from app.shared.logging_config import get_logger
 from app.utils.df_cache import invalidate_csv_cache, read_csv_cached
 
@@ -1131,8 +1132,14 @@ _TRANSFORMATION_REGISTRY: dict[str, Callable[..., pd.DataFrame]] = {
 
 
 def preprocess_data(db: Session, file_id: uuid_pkg.UUID, transformations: list) -> tuple:
-    """Apply column transformations to a CSV, overwriting the existing file."""
-    file = db.exec(select(DataFile).where(DataFile.id == file_id)).first()
+    """Apply transformations while excluding other mutations of this dataset."""
+    with dataset_operation_lock(file_id):
+        return _preprocess_data_locked(db, file_id, transformations)
+
+
+def _preprocess_data_locked(db: Session, file_id: uuid_pkg.UUID, transformations: list) -> tuple:
+    """Apply column transformations while holding the per-dataset operation lock."""
+    file = db.exec(select(DataFile).where(DataFile.id == file_id).with_for_update()).first()
     if not file:
         return _resp(400, False, "File doesn't exist in DB")
 
@@ -1253,12 +1260,18 @@ def preprocess_data(db: Session, file_id: uuid_pkg.UUID, transformations: list) 
 
 
 def revert_data_process_service(db: Session, file_id: uuid_pkg.UUID) -> tuple:
+    """Revert a dataset while excluding concurrent preprocess/revert operations."""
+    with dataset_operation_lock(file_id):
+        return _revert_data_process_locked(db, file_id)
+
+
+def _revert_data_process_locked(db: Session, file_id: uuid_pkg.UUID) -> tuple:
     """Revert a CSV dataset to its pre-processed state using the backup file (.bak).
 
     Atomically restores the original CSV from file_path + ".bak", removes the backup,
     refreshes the cached columns in DataFile.columns, and commits the updated record.
     """
-    file = db.exec(select(DataFile).where(DataFile.id == file_id)).first()
+    file = db.exec(select(DataFile).where(DataFile.id == file_id).with_for_update()).first()
     if not file:
         return _resp(400, False, "File doesn't exist in DB")
 

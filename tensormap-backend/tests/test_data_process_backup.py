@@ -1,7 +1,12 @@
 import os
 import uuid
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
+from threading import Barrier, Event, current_thread
+from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
+import numpy as np
 import pandas as pd
 import pytest
 
@@ -31,6 +36,308 @@ def sample_file():
 
 
 class TestPreprocessBackup:
+    def test_concurrent_preprocessing_same_dataset_is_serialized(self, sample_file, tmp_path, monkeypatch):
+        """A second same-dataset request waits until the first has replaced its CSV."""
+        from app.services import data_process as data_process_module
+
+        file_path = tmp_path / sample_file.disk_name
+        original = pd.DataFrame({"value": [1.0, 2.0, 3.0]})
+        original.to_csv(file_path, index=False)
+        sample_file.id = uuid.uuid4()
+        sample_file.columns = ["value"]
+
+        first_db, second_db = MagicMock(), MagicMock()
+        first_db.exec.return_value.first.return_value = sample_file
+        second_db.exec.return_value.first.return_value = sample_file
+
+        first_at_replace = Event()
+        release_first = Event()
+        second_lock_requested = Event()
+        second_lock_acquired = Event()
+        real_lock = data_process_module.dataset_operation_lock
+
+        @contextmanager
+        def observed_dataset_lock(file_id):
+            is_second_worker = current_thread().name.startswith("second-preprocess")
+            if is_second_worker:
+                second_lock_requested.set()
+            with real_lock(file_id):
+                if is_second_worker:
+                    second_lock_acquired.set()
+                yield
+
+        monkeypatch.setattr(data_process_module, "dataset_operation_lock", observed_dataset_lock)
+        real_replace = os.replace
+
+        def pause_first_replace(source, destination):
+            if os.fspath(source) == f"{file_path}.tmp" and os.fspath(destination) == os.fspath(file_path):
+                first_at_replace.set()
+                if not release_first.wait(timeout=5):
+                    raise TimeoutError("test did not release first preprocessing operation")
+            return real_replace(source, destination)
+
+        monkeypatch.setattr(data_process_module.os, "replace", pause_first_replace)
+
+        with (
+            patch("app.services.data_process.get_settings") as mock_settings,
+            ThreadPoolExecutor(max_workers=1, thread_name_prefix="first-preprocess") as first_pool,
+            ThreadPoolExecutor(max_workers=1, thread_name_prefix="second-preprocess") as second_pool,
+        ):
+            mock_settings.return_value.upload_folder = str(tmp_path)
+            first_future = first_pool.submit(
+                preprocess_data,
+                first_db,
+                sample_file.id,
+                [MagicMock(transformation="Min-Max Normalization", feature="value", params=None)],
+            )
+            assert first_at_replace.wait(timeout=3)
+            second_future = second_pool.submit(
+                preprocess_data,
+                second_db,
+                sample_file.id,
+                [MagicMock(transformation="Log Transform", feature="value", params=None)],
+            )
+            try:
+                assert second_lock_requested.wait(timeout=3)
+                assert not second_lock_acquired.is_set()
+            finally:
+                release_first.set()
+
+            assert first_future.result(timeout=5)[1] == 200
+            assert second_future.result(timeout=5)[1] == 200
+
+        backup_path = tmp_path / f"{sample_file.disk_name}.bak"
+        backup_frame = pd.read_csv(backup_path)
+        output_frame = pd.read_csv(file_path)
+        minmaxed = np.array([0.0, 0.5, 1.0])
+        assert np.allclose(backup_frame["value"], minmaxed)
+        assert np.allclose(output_frame["value"], np.log1p(minmaxed))
+
+        with patch("app.services.data_process.get_settings") as mock_settings:
+            mock_settings.return_value.upload_folder = str(tmp_path)
+            body, status = revert_data_process_service(first_db, sample_file.id)
+        assert status == 200
+        assert body["success"] is True
+        assert not backup_path.exists()
+        assert np.allclose(pd.read_csv(file_path)["value"], minmaxed)
+
+    def test_sqlite_delete_waits_for_preprocess_and_removes_all_artifacts(self, tmp_path, monkeypatch):
+        """SQLite deletion waits for preprocessing instead of recreating an orphan CSV."""
+        from sqlmodel import Session, SQLModel, create_engine
+
+        from app.models.data import DataFile
+        from app.services import data_process as data_process_module
+        from app.services import data_upload as data_upload_module
+
+        engine = create_engine(
+            f"sqlite:///{tmp_path / 'concurrent-delete.db'}",
+            connect_args={"check_same_thread": False},
+        )
+        SQLModel.metadata.create_all(engine)
+        disk_name = "concurrent.csv"
+        file_path = tmp_path / disk_name
+        pd.DataFrame({"value": [1.0, 2.0, 3.0]}).to_csv(file_path, index=False)
+        with Session(engine) as db:
+            file = DataFile(file_name="concurrent", file_type="csv", disk_name=disk_name)
+            db.add(file)
+            db.commit()
+            db.refresh(file)
+            file_id = file.id
+
+        preprocess_at_replace = Event()
+        release_preprocess = Event()
+        delete_lock_requested = Event()
+        delete_lock_acquired = Event()
+        real_lock = data_process_module.dataset_operation_lock
+
+        @contextmanager
+        def observed_dataset_lock(requested_file_id):
+            is_delete_worker = current_thread().name.startswith("delete-service")
+            if is_delete_worker:
+                delete_lock_requested.set()
+            with real_lock(requested_file_id):
+                if is_delete_worker:
+                    delete_lock_acquired.set()
+                yield
+
+        monkeypatch.setattr(data_process_module, "dataset_operation_lock", observed_dataset_lock)
+        monkeypatch.setattr(data_upload_module, "dataset_operation_lock", observed_dataset_lock)
+        monkeypatch.setattr(
+            data_process_module,
+            "get_settings",
+            lambda: SimpleNamespace(upload_folder=str(tmp_path)),
+        )
+        monkeypatch.setattr(
+            data_upload_module,
+            "get_settings",
+            lambda: SimpleNamespace(upload_folder=str(tmp_path)),
+        )
+        real_replace = os.replace
+
+        def pause_preprocess_replace(source, destination):
+            if os.fspath(destination) == os.fspath(file_path):
+                preprocess_at_replace.set()
+                if not release_preprocess.wait(timeout=5):
+                    raise TimeoutError("test did not release preprocessing replacement")
+            return real_replace(source, destination)
+
+        monkeypatch.setattr(data_process_module.os, "replace", pause_preprocess_replace)
+
+        def run_preprocess():
+            with Session(engine) as db:
+                transform = SimpleNamespace(transformation="Min-Max Normalization", feature="value", params=None)
+                return preprocess_data(db, file_id, [transform])
+
+        def run_delete():
+            with Session(engine) as db:
+                return delete_one_file_by_id_service(db, file_id)
+
+        delete_future = None
+        try:
+            with (
+                ThreadPoolExecutor(max_workers=1, thread_name_prefix="preprocess-service") as preprocess_pool,
+                ThreadPoolExecutor(max_workers=1, thread_name_prefix="delete-service") as delete_pool,
+            ):
+                preprocess_future = preprocess_pool.submit(run_preprocess)
+                assert preprocess_at_replace.wait(timeout=3)
+                delete_future = delete_pool.submit(run_delete)
+                try:
+                    assert delete_lock_requested.wait(timeout=3)
+                    assert not delete_lock_acquired.is_set()
+                finally:
+                    release_preprocess.set()
+
+                assert preprocess_future.result(timeout=5)[1] == 200
+                assert delete_future.result(timeout=5)[1] == 200
+
+            with Session(engine) as db:
+                assert db.get(DataFile, file_id) is None
+            assert not file_path.exists()
+            assert not (tmp_path / f"{disk_name}.bak").exists()
+            assert not (tmp_path / f"{disk_name}.tmp").exists()
+        finally:
+            release_preprocess.set()
+            engine.dispose()
+
+    def test_concurrent_preprocess_and_revert_run_in_serial_order(self, sample_file, tmp_path, monkeypatch):
+        """Revert waits for preprocessing and restores that operation's backup."""
+        from app.services import data_process as data_process_module
+
+        file_path = tmp_path / sample_file.disk_name
+        original = pd.DataFrame({"value": [1.0, 2.0, 3.0]})
+        original.to_csv(file_path, index=False)
+        sample_file.id = uuid.uuid4()
+        sample_file.columns = ["value"]
+
+        preprocess_db = MagicMock()
+        preprocess_db.exec.return_value.first.return_value = sample_file
+        revert_db = MagicMock()
+        revert_db.exec.return_value.first.return_value = sample_file
+
+        preprocess_at_replace = Event()
+        release_preprocess = Event()
+        revert_lock_requested = Event()
+        revert_lock_acquired = Event()
+        real_lock = data_process_module.dataset_operation_lock
+
+        @contextmanager
+        def observed_dataset_lock(file_id):
+            is_revert_worker = current_thread().name.startswith("revert-service")
+            if is_revert_worker:
+                revert_lock_requested.set()
+            with real_lock(file_id):
+                if is_revert_worker:
+                    revert_lock_acquired.set()
+                yield
+
+        monkeypatch.setattr(data_process_module, "dataset_operation_lock", observed_dataset_lock)
+        real_replace = os.replace
+
+        def pause_preprocess_replace(source, destination):
+            if os.fspath(source) == f"{file_path}.tmp" and os.fspath(destination) == os.fspath(file_path):
+                preprocess_at_replace.set()
+                if not release_preprocess.wait(timeout=5):
+                    raise TimeoutError("test did not release preprocessing replacement")
+            return real_replace(source, destination)
+
+        try:
+            with (
+                patch("app.services.data_process.get_settings") as mock_settings,
+                patch("app.services.data_process.os.replace", side_effect=pause_preprocess_replace),
+                ThreadPoolExecutor(max_workers=1, thread_name_prefix="preprocess-service") as preprocess_pool,
+                ThreadPoolExecutor(max_workers=1, thread_name_prefix="revert-service") as revert_pool,
+            ):
+                mock_settings.return_value.upload_folder = str(tmp_path)
+                preprocess_future = preprocess_pool.submit(
+                    preprocess_data,
+                    preprocess_db,
+                    sample_file.id,
+                    [MagicMock(transformation="Min-Max Normalization", feature="value", params=None)],
+                )
+                assert preprocess_at_replace.wait(timeout=3)
+                revert_future = revert_pool.submit(revert_data_process_service, revert_db, sample_file.id)
+                try:
+                    assert revert_lock_requested.wait(timeout=3)
+                    assert not revert_lock_acquired.is_set()
+                finally:
+                    release_preprocess.set()
+
+                assert preprocess_future.result(timeout=5)[1] == 200
+                assert revert_future.result(timeout=5)[1] == 200
+        finally:
+            release_preprocess.set()
+
+        assert np.allclose(pd.read_csv(file_path)["value"], original["value"])
+        assert not (tmp_path / f"{sample_file.disk_name}.bak").exists()
+        assert not (tmp_path / f"{sample_file.disk_name}.tmp").exists()
+
+    def test_different_datasets_can_preprocess_concurrently(self, tmp_path, monkeypatch):
+        """The per-dataset lock does not serialize work on unrelated files."""
+        from app.services import data_process as data_process_module
+
+        handler_barrier = Barrier(2)
+        original_handler = data_process_module._TRANSFORMATION_REGISTRY["Min-Max Normalization"]
+
+        def synchronized_handler(frame, column, params):
+            handler_barrier.wait(timeout=2)
+            return original_handler(frame, column, params)
+
+        monkeypatch.setitem(
+            data_process_module._TRANSFORMATION_REGISTRY,
+            "Min-Max Normalization",
+            synchronized_handler,
+        )
+        files = []
+        databases = []
+        for name in ("first.csv", "second.csv"):
+            file = MagicMock(spec=DataFile)
+            file.id = uuid.uuid4()
+            file.file_name = name.removesuffix(".csv")
+            file.file_type = "csv"
+            file.disk_name = name
+            file.columns = ["value"]
+            file.row_count = 2
+            pd.DataFrame({"value": [2.0, 4.0]}).to_csv(tmp_path / name, index=False)
+
+            db = MagicMock()
+            db.exec.return_value.first.return_value = file
+            files.append(file)
+            databases.append(db)
+
+        transformation = MagicMock(transformation="Min-Max Normalization", feature="value", params=None)
+        with patch("app.services.data_process.get_settings") as mock_settings:
+            mock_settings.return_value.upload_folder = str(tmp_path)
+            with ThreadPoolExecutor(max_workers=2) as executor:
+                results = list(
+                    executor.map(
+                        lambda pair: preprocess_data(pair[0], pair[1].id, [transformation]),
+                        zip(databases, files, strict=True),
+                    )
+                )
+
+        assert [status for _, status in results] == [200, 200]
+        assert handler_barrier.n_waiting == 0
+
     def test_backup_created_on_happy_path(self, mock_db, sample_file, tmp_path):
         csv = tmp_path / "iris.csv"
         pd.DataFrame({"col": [1.0, 2.0]}).to_csv(csv, index=False)

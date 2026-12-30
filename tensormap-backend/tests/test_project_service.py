@@ -1,9 +1,16 @@
+import os
 import uuid
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from datetime import UTC, datetime
+from threading import Event, current_thread
+from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
+import pandas as pd
 import pytest
 from sqlalchemy.exc import SQLAlchemyError
+from sqlmodel import Session, SQLModel, create_engine
 
 from app.models.data import DataFile
 from app.models.ml import ModelBasic
@@ -96,6 +103,116 @@ class TestDeleteProjectService:
         mock_db.commit.assert_called_once()
         assert not csv_path.exists()
         assert not json_path.exists()
+
+    def test_delete_project_waits_for_preprocess_before_dataset_cleanup(self, tmp_path, monkeypatch):
+        """Project cleanup waits for preprocessing, then removes all dataset artifacts."""
+        from app.models.data import DataFile
+        from app.models.project import Project
+        from app.services import data_process as data_process_module
+        from app.services import project as project_module
+        from app.services.data_process import preprocess_data
+        from app.shared.dataset_lock import dataset_operation_lock
+
+        engine = create_engine(
+            f"sqlite:///{tmp_path / 'project-delete-race.db'}",
+            connect_args={"check_same_thread": False},
+        )
+        SQLModel.metadata.create_all(engine)
+        disk_name = "project-data.csv"
+        file_path = tmp_path / disk_name
+        pd.DataFrame({"value": [1.0, 2.0, 3.0]}).to_csv(file_path, index=False)
+        with Session(engine) as db:
+            project = Project(name="delete-race-project")
+            db.add(project)
+            db.commit()
+            db.refresh(project)
+            file = DataFile(
+                file_name="project-data",
+                file_type="csv",
+                disk_name=disk_name,
+                project_id=project.id,
+            )
+            db.add(file)
+            db.commit()
+            db.refresh(file)
+            project_id, file_id = project.id, file.id
+
+        preprocess_at_replace = Event()
+        release_preprocess = Event()
+        project_lock_requested = Event()
+        project_lock_acquired = Event()
+
+        @contextmanager
+        def observe_project_lock(requested_file_id):
+            is_project_worker = current_thread().name.startswith("project-delete")
+            if is_project_worker:
+                project_lock_requested.set()
+            with dataset_operation_lock(requested_file_id):
+                if is_project_worker:
+                    project_lock_acquired.set()
+                yield
+
+        monkeypatch.setattr(project_module, "dataset_operation_lock", observe_project_lock)
+        monkeypatch.setattr(
+            data_process_module,
+            "get_settings",
+            lambda: SimpleNamespace(upload_folder=str(tmp_path)),
+        )
+        monkeypatch.setattr(
+            project_module,
+            "get_settings",
+            lambda: SimpleNamespace(upload_folder=str(tmp_path)),
+        )
+        monkeypatch.setattr(project_module, "MODEL_GENERATION_LOCATION", str(tmp_path))
+        real_replace = os.replace
+
+        def pause_preprocess_replace(source, destination):
+            if os.fspath(destination) == os.fspath(file_path):
+                preprocess_at_replace.set()
+                if not release_preprocess.wait(timeout=5):
+                    raise TimeoutError("test did not release preprocessing replacement")
+            return real_replace(source, destination)
+
+        monkeypatch.setattr(data_process_module.os, "replace", pause_preprocess_replace)
+
+        def run_preprocess():
+            with Session(engine) as db:
+                transform = SimpleNamespace(transformation="Min-Max Normalization", feature="value", params=None)
+                return preprocess_data(db, file_id, [transform])
+
+        def run_project_delete():
+            with Session(engine) as db:
+                return delete_project_service(db, project_id)
+
+        try:
+            with (
+                ThreadPoolExecutor(max_workers=1, thread_name_prefix="preprocess-service") as preprocess_pool,
+                ThreadPoolExecutor(max_workers=1, thread_name_prefix="project-delete") as project_pool,
+            ):
+                preprocess_future = preprocess_pool.submit(run_preprocess)
+                assert preprocess_at_replace.wait(timeout=3)
+                project_future = project_pool.submit(run_project_delete)
+                try:
+                    assert project_lock_requested.wait(timeout=3)
+                    assert not project_lock_acquired.is_set()
+                finally:
+                    release_preprocess.set()
+
+                # Project DB deletion commits before its disk cleanup acquires the
+                # dataset lock, so preprocessing may report its stale-row commit
+                # failure. The project cleanup must still remove its final output.
+                assert preprocess_future.result(timeout=5)[1] == 500
+                assert project_future.result(timeout=5)[1] == 200
+
+            with Session(engine) as db:
+                assert db.get(Project, project_id) is None
+                assert db.get(DataFile, file_id) is None
+            assert not file_path.exists()
+            assert not (tmp_path / f"{disk_name}.bak").exists()
+            assert not (tmp_path / f"{disk_name}.tmp").exists()
+        finally:
+            release_preprocess.set()
+            engine.dispose()
 
     def test_path_traversal_blocked_on_disk_name(self, mock_db, project_id, sample_project, tmp_path):
         malicious = MagicMock(spec=DataFile)

@@ -11,6 +11,7 @@ from app.layers.registry import serialize_registry
 from app.schemas.deep_learning import (
     ModelCloneRequest,
     ModelNameRequest,
+    ModelRenameRequest,
     ModelSaveRequest,
     ModelValidateRequest,
     TrainingConfigRequest,
@@ -27,6 +28,7 @@ from app.services.deep_learning import (
     get_training_history_service,
     model_save_service,
     model_validate_service,
+    rename_model_service,
     update_training_config_service,
 )
 from app.services.model_profiler import profile_model_service
@@ -131,6 +133,18 @@ def clone_model(
         project_id=request.project_id,
         include_training_config=request.include_training_config,
     )
+    return JSONResponse(status_code=status_code, content=body)
+
+
+@router.patch("/model/{model_id}/rename")
+def rename_model(
+    model_id: int,
+    request: ModelRenameRequest,
+    db: Session = Depends(get_db),
+):
+    """Rename a saved model and its architecture JSON file on disk."""
+    logger.info("Renaming model id=%s to new_name=%s", model_id, request.new_name)
+    body, status_code = rename_model_service(db, model_id=model_id, new_name=request.new_name)
     return JSONResponse(status_code=status_code, content=body)
 
 

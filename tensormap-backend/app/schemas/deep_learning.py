@@ -3,7 +3,7 @@
 import uuid as uuid_pkg
 from typing import Any, Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 from app.shared.enums import LossFunction, Metric, Optimizer
 
@@ -122,3 +122,14 @@ class ModelCloneRequest(BaseModel):
     model_name: str = Field(min_length=1, max_length=100)
     project_id: uuid_pkg.UUID | None = None
     include_training_config: bool = True
+
+
+class ModelRenameRequest(BaseModel):
+    """Request body for renaming an existing saved model."""
+
+    new_name: str = Field(min_length=1, max_length=50)
+
+    @field_validator("new_name", mode="before")
+    @classmethod
+    def strip_new_name(cls, value: Any) -> Any:
+        return value.strip() if isinstance(value, str) else value

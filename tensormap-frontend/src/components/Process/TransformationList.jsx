@@ -17,6 +17,9 @@ function formatTransformationParams(params) {
   if (params.method === "percentile") {
     return ` (percentile: ${params.lower_percentile ?? 1}–${params.upper_percentile ?? 99}%)`;
   }
+  if (params.max_length !== undefined) {
+    return ` (vocab: ${params.max_vocab_size}, length: ${params.max_length})`;
+  }
   return "";
 }
 

@@ -246,4 +246,71 @@ describe("TransformationCreator", () => {
     );
     expect(screen.getByText("Clip Outliers (percentile: 5–95%)")).toBeInTheDocument();
   });
+
+  it("handles Text Tokenization with default and custom vocab/length parameters", async () => {
+    const user = userEvent.setup();
+    const handleAdd = vi.fn();
+    render(<TransformationCreator features={["review", "sentiment"]} onAdd={handleAdd} />);
+
+    const triggers = screen.getAllByRole("combobox");
+    await user.click(triggers[1]);
+    await user.click(await screen.findByRole("option", { name: "Text Tokenization" }));
+
+    const vocabInput = screen.getByLabelText("Max Vocab Size");
+    const lengthInput = screen.getByLabelText("Max Sequence Length");
+    expect(vocabInput).toHaveValue(1000);
+    expect(lengthInput).toHaveValue(32);
+
+    await user.clear(vocabInput);
+    await user.type(vocabInput, "5000");
+    await user.clear(lengthInput);
+    await user.type(lengthInput, "128");
+
+    const button = screen.getByRole("button", { name: /add transformation/i });
+    expect(button).not.toBeDisabled();
+    await user.click(button);
+
+    expect(handleAdd).toHaveBeenCalledWith({
+      feature: "review",
+      transformation: "Text Tokenization",
+      params: { max_vocab_size: 5000, max_length: 128 },
+    });
+
+    // Inputs reset to defaults after Add
+    expect(screen.getByLabelText("Max Vocab Size")).toHaveValue(1000);
+    expect(screen.getByLabelText("Max Sequence Length")).toHaveValue(32);
+  });
+
+  it("disables Add Transformation for invalid Text Tokenization parameters", async () => {
+    const user = userEvent.setup();
+    const handleAdd = vi.fn();
+    render(<TransformationCreator features={["review"]} onAdd={handleAdd} />);
+
+    const triggers = screen.getAllByRole("combobox");
+    await user.click(triggers[1]);
+    await user.click(await screen.findByRole("option", { name: "Text Tokenization" }));
+
+    const lengthInput = screen.getByLabelText("Max Sequence Length");
+    const button = screen.getByRole("button", { name: /add transformation/i });
+
+    await user.clear(lengthInput);
+    await user.type(lengthInput, "600");
+    expect(button).toBeDisabled();
+  });
+
+  it("displays Text Tokenization params in TransformationList", () => {
+    render(
+      <TransformationList
+        transformations={[
+          {
+            feature: "review",
+            transformation: "Text Tokenization",
+            params: { max_vocab_size: 5000, max_length: 128 },
+          },
+        ]}
+        onDelete={vi.fn()}
+      />,
+    );
+    expect(screen.getByText("Text Tokenization (vocab: 5000, length: 128)")).toBeInTheDocument();
+  });
 });

@@ -62,6 +62,7 @@ function TransformationCreator({ features, onAdd }) {
     "Clip Outliers",
     "Drop Missing Rows",
     "Fill Missing Values",
+    "Text Tokenization",
   ];
   const [selectedFeature, setSelectedFeature] = useState(features[0] || "");
   const [selectedTransformation, setSelectedTransformation] = useState(transformations[0]);
@@ -72,6 +73,8 @@ function TransformationCreator({ features, onAdd }) {
   const [clipThreshold, setClipThreshold] = useState("3.0");
   const [lowerPercentile, setLowerPercentile] = useState("1.0");
   const [upperPercentile, setUpperPercentile] = useState("99.0");
+  const [maxVocabSize, setMaxVocabSize] = useState("1000");
+  const [maxLength, setMaxLength] = useState("32");
   const [disabledButton, setDisabledButton] = useState(true);
 
   const resetParams = () => {
@@ -82,6 +85,8 @@ function TransformationCreator({ features, onAdd }) {
     setClipThreshold("3.0");
     setLowerPercentile("1.0");
     setUpperPercentile("99.0");
+    setMaxVocabSize("1000");
+    setMaxLength("32");
   };
 
   useEffect(() => {
@@ -105,17 +110,40 @@ function TransformationCreator({ features, onAdd }) {
         )
       : "";
 
+  const tokenizationError =
+    selectedTransformation === "Text Tokenization" &&
+    (!/^\d+$/.test(maxVocabSize.trim()) ||
+      Number(maxVocabSize) < 10 ||
+      !/^\d+$/.test(maxLength.trim()) ||
+      Number(maxLength) < 1 ||
+      Number(maxLength) > 512)
+      ? "Vocab size must be >= 10 and sequence length must be between 1 and 512"
+      : "";
+
   useEffect(() => {
     const missingConstant =
       selectedTransformation === "Fill Missing Values" &&
       fillStrategy === "constant" &&
       fillValue.trim() === "";
-    if (selectedFeature && selectedTransformation && !missingConstant && !clipError) {
+    if (
+      selectedFeature &&
+      selectedTransformation &&
+      !missingConstant &&
+      !clipError &&
+      !tokenizationError
+    ) {
       setDisabledButton(false);
     } else {
       setDisabledButton(true);
     }
-  }, [selectedFeature, selectedTransformation, fillStrategy, fillValue, clipError]);
+  }, [
+    selectedFeature,
+    selectedTransformation,
+    fillStrategy,
+    fillValue,
+    clipError,
+    tokenizationError,
+  ]);
 
   const handleTransformationChange = (value) => {
     setSelectedTransformation(value);
@@ -141,6 +169,11 @@ function TransformationCreator({ features, onAdd }) {
           upper_percentile: Number(upperPercentile),
         };
       }
+    } else if (selectedTransformation === "Text Tokenization") {
+      item.params = {
+        max_vocab_size: Number(maxVocabSize),
+        max_length: Number(maxLength),
+      };
     }
     onAdd(item);
     resetParams();
@@ -271,11 +304,36 @@ function TransformationCreator({ features, onAdd }) {
             )}
           </div>
         )}
+        {selectedTransformation === "Text Tokenization" && (
+          <div className="flex items-center gap-2">
+            <Input
+              type="number"
+              aria-label="Max Vocab Size"
+              placeholder="Vocab (1000)"
+              min={10}
+              value={maxVocabSize}
+              onChange={(e) => setMaxVocabSize(e.target.value)}
+              className="w-28"
+            />
+            <Input
+              type="number"
+              aria-label="Max Sequence Length"
+              placeholder="Length (32)"
+              min={1}
+              max={512}
+              value={maxLength}
+              onChange={(e) => setMaxLength(e.target.value)}
+              className="w-28"
+            />
+          </div>
+        )}
         <Button onClick={handleAdd} disabled={disabledButton}>
           Add Transformation
         </Button>
       </div>
-      {clipError && <p className="text-xs text-destructive">{clipError}</p>}
+      {(clipError || tokenizationError) && (
+        <p className="text-xs text-destructive">{clipError || tokenizationError}</p>
+      )}
     </div>
   );
 }

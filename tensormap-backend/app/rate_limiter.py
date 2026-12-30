@@ -30,7 +30,13 @@ class RateLimiter:
     def _get_client_id(self, request: Request) -> str:
         forwarded = request.headers.get("X-Forwarded-For")
         if forwarded and self.trusted_proxies and request.client and request.client.host in self.trusted_proxies:
-            return forwarded.split(",")[0].strip()
+            # Walk from right to left so a client-spoofed leftmost header cannot bypass the limit.
+            candidates = [ip.strip() for ip in forwarded.split(",") if ip.strip()]
+            for ip in reversed(candidates):
+                if ip not in self.trusted_proxies:
+                    return ip
+            if candidates:
+                return candidates[0]
         client_host = request.client.host if request.client else "unknown"
         return client_host
 
@@ -68,11 +74,18 @@ class RateLimitExceeded(Exception):
 class RateLimitMiddleware(BaseHTTPMiddleware):
     """Middleware that applies rate limiting to all incoming requests."""
 
-    def __init__(self, app, requests_per_minute: int = 60, window_seconds: int = 60):
+    def __init__(
+        self,
+        app,
+        requests_per_minute: int = 60,
+        window_seconds: int = 60,
+        trusted_proxies: set | None = None,
+    ):
         super().__init__(app)
         self.limiter = RateLimiter(
             requests_per_minute=requests_per_minute,
             window_seconds=window_seconds,
+            trusted_proxies=trusted_proxies,
         )
 
     async def dispatch(self, request: Request, call_next):

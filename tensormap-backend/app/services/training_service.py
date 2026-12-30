@@ -13,6 +13,7 @@ import io
 import json
 import os
 import re
+import threading
 import uuid as uuid_pkg
 from datetime import UTC, datetime
 
@@ -49,6 +50,11 @@ MAX_CONCURRENT_TRAINING_JOBS = _parse_max_concurrent_jobs(os.getenv("MAX_CONCURR
 # garbage-collect a fire-and-forget task mid-run (see asyncio.create_task docs).
 _background_tasks: set[asyncio.Task] = set()
 
+# Serializes concurrency-limit check + PENDING row insertion/resume so
+# concurrent requests cannot both pass check_concurrency_limit before either
+# commits its PENDING row.
+training_admission_lock = threading.Lock()
+
 # Tasks keyed by job so a resume can wait until the previous worker has actually
 # exited. A cancellation only flips the DB status; the Keras loop stops at the
 # next epoch/batch boundary, and resuming before that would run two workers for
@@ -75,11 +81,15 @@ def create_training_job(
     hyperparams: dict | None,
     session: Session,
     reproducibility: dict | None = None,
+    *,
+    enforce_limit: bool = False,
 ) -> TrainingJob:
     """Persist a new job in the PENDING state and return it.
 
     Snapshot capture runs asynchronously in the background training thread
     (model_run) to keep the job creation request path fast and unblocked.
+    When ``enforce_limit`` is ``True``, the concurrency check and PENDING insert
+    are serialized under ``training_admission_lock``.
     """
     job = TrainingJob(
         model_id=model_id,
@@ -88,8 +98,14 @@ def create_training_job(
         status=TrainingStatus.PENDING,
         reproducibility=reproducibility,
     )
-    session.add(job)
-    session.commit()
+    if enforce_limit:
+        with training_admission_lock:
+            check_concurrency_limit(session)
+            session.add(job)
+            session.commit()
+    else:
+        session.add(job)
+        session.commit()
     session.refresh(job)
     return job
 

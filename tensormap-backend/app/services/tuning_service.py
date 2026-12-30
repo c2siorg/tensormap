@@ -40,6 +40,11 @@ MAX_CONCURRENT_TUNING_SESSIONS = int(os.getenv("MAX_CONCURRENT_TUNING_SESSIONS",
 # Strong references to in-flight tuning tasks so asyncio doesn't GC them.
 _tuning_tasks: set[asyncio.Task] = set()
 
+# Serializes concurrency-limit check + PENDING TuningSession insertion so
+# concurrent requests cannot both pass check_tuning_concurrency_limit before
+# either commits its PENDING row.
+tuning_admission_lock = threading.Lock()
+
 
 def _utcnow() -> datetime:
     return datetime.now(UTC)
@@ -70,6 +75,37 @@ def check_tuning_concurrency_limit(session: Session) -> None:
             429,
             f"Max concurrent tuning sessions reached ({MAX_CONCURRENT_TUNING_SESSIONS}). Try again shortly.",
         )
+
+
+def admit_tuning_session(
+    session: Session,
+    *,
+    model_id: int,
+    strategy: TuningStrategy,
+    search_space: dict,
+    max_trials: int,
+    metric: str,
+    direction: str,
+    early_stop_threshold: float | None,
+    total_trials: int,
+) -> TuningSession:
+    """Atomically verify the tuning concurrency limit and persist a PENDING session."""
+    session_obj = TuningSession(
+        model_id=model_id,
+        strategy=strategy,
+        search_space=search_space,
+        max_trials=max_trials,
+        metric=metric,
+        direction=direction,
+        early_stop_threshold=early_stop_threshold,
+        total_trials=total_trials,
+    )
+    with tuning_admission_lock:
+        check_tuning_concurrency_limit(session)
+        session.add(session_obj)
+        session.commit()
+    session.refresh(session_obj)
+    return session_obj
 
 
 def resolve_trial_metric(session: Session, job_id: str, metric_name: str) -> float | None:

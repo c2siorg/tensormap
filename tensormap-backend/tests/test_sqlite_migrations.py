@@ -14,6 +14,9 @@ import subprocess
 import sys
 from pathlib import Path
 
+from sqlalchemy import create_engine, inspect
+from sqlmodel import SQLModel
+
 BACKEND_DIR = Path(__file__).resolve().parent.parent
 
 _SCRIPT = """
@@ -27,8 +30,7 @@ command.upgrade(cfg, "head")
 """
 
 
-def test_migrations_upgrade_downgrade_upgrade_on_fresh_sqlite(tmp_path):
-    db_file = tmp_path / "fresh.db"
+def _run_migrations(db_file):
     env = {**os.environ, "DATABASE_URL": f"sqlite:///{db_file.as_posix()}", "SECRET_KEY": "test"}
     env.pop("TESTING", None)
 
@@ -37,8 +39,34 @@ def test_migrations_upgrade_downgrade_upgrade_on_fresh_sqlite(tmp_path):
     )
 
     assert result.returncode == 0, result.stderr[-2000:]
+
+
+def test_migrations_upgrade_downgrade_upgrade_on_fresh_sqlite(tmp_path):
+    db_file = tmp_path / "fresh.db"
+    _run_migrations(db_file)
+
     with sqlite3.connect(db_file) as conn:
         tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
         tuning_fk = [r for r in conn.execute("PRAGMA foreign_key_list(training_job)") if r[2] == "tuning_session"]
     assert {"model_basic", "training_job", "tuning_session"} <= tables
     assert tuning_fk, "training_job.tuning_session_id should reference tuning_session"
+
+
+def test_migrated_columns_are_not_shorter_than_the_models(tmp_path):
+    """PostgreSQL rejects values longer than the migrated column, even when the model allows them."""
+    db_file = tmp_path / "fresh.db"
+    _run_migrations(db_file)
+
+    engine = create_engine(f"sqlite:///{db_file.as_posix()}")
+    inspector = inspect(engine)
+    too_short = []
+    for table in SQLModel.metadata.sorted_tables:
+        migrated = {column["name"]: column["type"] for column in inspector.get_columns(table.name)}
+        for column in table.columns:
+            limit = getattr(migrated[column.name], "length", None)
+            allowed = getattr(column.type, "length", None)
+            if limit and not column.primary_key and (allowed is None or limit < allowed):
+                too_short.append(f"{table.name}.{column.name}: migrated {limit}, model {allowed}")
+    engine.dispose()
+
+    assert too_short == []

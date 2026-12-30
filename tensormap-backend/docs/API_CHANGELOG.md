@@ -45,7 +45,7 @@
 | GET | /api/v1/model/model-list | List models (paginated) |
 | GET | /api/v1/model/training-history | List models with training history metadata |
 | POST | /api/v1/model/validate | Validate model graph |
-| POST | /api/v1/model/save | Save model architecture |
+| POST | /api/v1/model/save | Save model architecture. Model names can have up to 100 characters. |
 | PATCH | /api/v1/model/training-config | Update training config |
 | GET | /api/v1/model/{model_name}/graph | Get model graph |
 | GET | /api/v1/model/{model_id}/profile | Profile model complexity and memory footprint |

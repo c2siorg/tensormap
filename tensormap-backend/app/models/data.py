@@ -51,7 +51,7 @@ class DataProcess(SQLModel, table=True):
     __tablename__ = "data_process"
 
     id: int | None = Field(default=None, primary_key=True)
-    target: str = Field(max_length=50, nullable=False)
+    target: str = Field(nullable=False)
     file_id: uuid_pkg.UUID = Field(
         sa_column=Column(
             PgUUID(as_uuid=True), ForeignKey("data_file.id", ondelete="CASCADE"), index=True, nullable=False

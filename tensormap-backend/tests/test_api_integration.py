@@ -259,3 +259,35 @@ def test_validate_model_valid(client: TestClient, db_session):
     assert resp.status_code == 200
     body = resp.json()
     assert body["success"] is True
+
+
+def test_long_target_column_can_be_saved_and_used_for_training(client: TestClient, db_session):
+    from app.models.data import DataFile
+    from app.models.ml import ModelBasic
+
+    target = "How satisfied are you with the overall quality of our service?"
+    data_file = DataFile(file_name="survey", file_type="csv", disk_name="survey.csv", columns=["age", target])
+    model = ModelBasic(model_name="survey_model")
+    db_session.add_all([data_file, model])
+    db_session.commit()
+    file_id = str(data_file.id)
+
+    resp = client.post("/api/v1/data/process/target", json={"file_id": file_id, "target": target})
+    assert resp.status_code == 201, resp.text
+
+    resp = client.patch(
+        "/api/v1/model/training-config",
+        json={
+            "model_name": "survey_model",
+            "file_id": file_id,
+            "target_field": target,
+            "training_split": 80,
+            "problem_type_id": 1,
+            "optimizer": "adam",
+            "metric": "accuracy",
+            "epochs": 1,
+        },
+    )
+    assert resp.status_code == 200, resp.text
+    db_session.refresh(model)
+    assert model.target_field == target

@@ -463,7 +463,7 @@ class TestGetFileData:
 
     @patch("app.services.data_process.get_settings")
     def test_multiline_record_on_page_two(self, mock_settings, mock_db, file_id, tmp_path):
-        (tmp_path / "rows.csv").write_text('a,b\n1,x\n2,y\n3,"hello\nworld"\n4,z\n')
+        (tmp_path / "rows.csv").write_text('a,b\n1,x\n2,y\n3,"hello\nworld"\n4,z\n', newline="")
         rows_file = MagicMock(spec=DataFile)
         rows_file.file_name = "rows"
         rows_file.file_type = "csv"
@@ -521,7 +521,7 @@ class TestGetFileData:
         total_rows,
         total_pages,
     ):
-        (tmp_path / "rows.csv").write_text(content)
+        (tmp_path / "rows.csv").write_text(content, newline="")
         rows_file = MagicMock(spec=DataFile)
         rows_file.file_name = "rows"
         rows_file.file_type = "csv"

@@ -301,6 +301,22 @@ class TestTransformationCorrectness:
         assert status_code == 422
         assert "not numeric" in result["message"]
 
+    @pytest.mark.parametrize("strategy", ["auto", "mean", "median"])
+    @pytest.mark.parametrize("val", [1e308, -1e308])
+    def test_fill_missing_extreme_finite_values_do_not_overflow(self, strategy, val):
+        df = pd.DataFrame({"col": [val, val, np.nan]})
+        result_df = _run_df(df, "Fill Missing Values", "col", params={"strategy": strategy})
+        filled = result_df["col"].iloc[2]
+        assert np.isfinite(filled)
+        assert filled == pytest.approx(val)
+
+    def test_fill_missing_mean_mixed_extreme_finite_values(self):
+        df = pd.DataFrame({"col": [1e308, 1e308, -1e308, np.nan]})
+        result_df = _run_df(df, "Fill Missing Values", "col", params={"strategy": "mean"})
+        filled = result_df["col"].iloc[3]
+        assert np.isfinite(filled)
+        assert filled == pytest.approx(1e308 / 3.0)
+
 
 class TestClipOutliers:
     def test_iqr_clipping(self):

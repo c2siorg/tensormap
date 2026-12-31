@@ -82,9 +82,17 @@ class LatestCheckpointCallback(tf.keras.callbacks.Callback):
         self.saved_epoch: int | None = None
         self.epoch_interrupted = False
 
+    def on_epoch_begin(self, epoch: int, logs: dict | None = None) -> None:
+        """Reset interruption flag at the start of every epoch."""
+        self.epoch_interrupted = False
+
     def on_train_batch_end(self, batch: int, logs: dict | None = None) -> None:
         """Record whether a stop request ends this epoch before its final batch."""
-        self.epoch_interrupted = self.model.stop_training and batch + 1 != self.params["steps"]
+        total_steps = self.params.get("steps") if isinstance(self.params, dict) else None
+        if total_steps is None:
+            self.epoch_interrupted = bool(self.model.stop_training)
+        else:
+            self.epoch_interrupted = bool(self.model.stop_training) and batch + 1 != total_steps
 
     def on_epoch_end(self, epoch: int, logs: dict | None = None) -> None:
         """Persist the epoch that just completed, replacing the previous checkpoint."""

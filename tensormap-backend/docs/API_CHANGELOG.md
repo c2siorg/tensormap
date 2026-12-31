@@ -110,7 +110,7 @@ The run request accepts a learning rate override (`lr`) and the optional flags `
 
 `analyze-graph` takes `{"graph_ir": {...}}` or `{"canvas": {"nodes": [...], "edges": [...]}}` and always returns
 200 with the analysis; an invalid graph is reported in `diagnostics`. It returns 400 when neither key is present
-and 422 when `graph_ir` does not parse. It does not use the `{success, message, data}` envelope.
+and 422 when `graph_ir` does not parse. Its 200 response does not use the `{success, message, data}` envelope.
 
 ## Response Format
 
@@ -121,6 +121,8 @@ and 422 when `graph_ir` does not parse. It does not use the `{success, message, 
   "data": { }
 }
 ```
+
+Errors use the same envelope with `success` set to `false`, except the 400 from `validate-graph` for an invalid graph (`{valid, errors}`) and the 503 from `/ready`. Some errors also include `detail`, which repeats `message`, or `data` when the error is structured.
 
 ## Status Codes
 

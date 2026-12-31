@@ -12,6 +12,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import ValidationError
 from sqlalchemy.exc import IntegrityError
+from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from app.auth import APIKeyMiddleware
 from app.config import get_settings
@@ -19,6 +20,7 @@ from app.exceptions import (
     AppException,
     app_exception_handler,
     generic_exception_handler,
+    http_exception_handler,
     integrity_error_handler,
     validation_exception_handler,
 )
@@ -156,6 +158,8 @@ app.add_middleware(RequestLoggingMiddleware)
 app.add_middleware(RequestIDMiddleware)
 
 app.add_exception_handler(AppException, app_exception_handler)
+# Unknown routes and wrong methods raise Starlette's HTTPException, the base of FastAPI's.
+app.add_exception_handler(StarletteHTTPException, http_exception_handler)
 app.add_exception_handler(IntegrityError, integrity_error_handler)
 app.add_exception_handler(ValidationError, validation_exception_handler)
 # FastAPI raises RequestValidationError for invalid request bodies/params,

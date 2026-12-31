@@ -1,11 +1,13 @@
 """Custom exception classes and global exception handlers for the API."""
 
 import math
+from http import HTTPStatus
 
 from fastapi import HTTPException, Request
 from fastapi.responses import JSONResponse
 from pydantic import ValidationError
 from sqlalchemy.exc import IntegrityError
+from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from app.shared.logging_config import get_logger
 
@@ -53,6 +55,22 @@ def _sanitize_json_value(value: object) -> object:
     if isinstance(value, (str, int, float, bool)) or value is None:
         return value
     return str(value)
+
+
+async def http_exception_handler(request: Request, exc: StarletteHTTPException) -> JSONResponse:
+    """Return a plain HTTPException in the standard envelope, keeping ``detail`` for clients that read it."""
+    detail = _sanitize_json_value(exc.detail)
+    is_text = isinstance(detail, str)
+    return JSONResponse(
+        status_code=exc.status_code,
+        content={
+            "success": False,
+            "message": detail if is_text else HTTPStatus(exc.status_code).phrase,
+            "data": None if is_text else detail,
+            "detail": detail,
+        },
+        headers=exc.headers,
+    )
 
 
 async def validation_exception_handler(request: Request, exc: ValidationError) -> JSONResponse:

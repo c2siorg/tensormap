@@ -72,10 +72,7 @@ class TensorFlowGenerator:
         # Build adjacency maps for BFS traversal
         source_to_targets = defaultdict(list)
         target_to_sources = defaultdict(list)
-
-        for edge in graph.edges:
-            source_to_targets[edge.source_id].append(edge.target_id)
-            target_to_sources[edge.target_id].append(edge.source_id)
+        seen_edges: set[tuple[str, str]] = set()
 
         nodes_by_id: dict[str, IRNode] = {}
         for node in graph.nodes:
@@ -83,10 +80,9 @@ class TensorFlowGenerator:
                 raise TensorFlowGeneratorError(f"Duplicate node id in graph: {node.id}")
             nodes_by_id[node.id] = node
 
-        # An edge may reference a source or target node that is not in the
-        # graph. Reject both endpoints up front (mirroring validate_ir_graph in
-        # app/ir/schema.py) with a clear error instead of a bare KeyError or a
-        # generic disconnected-graph failure later in the BFS.
+        # Reject dangling endpoints, self-loops, and duplicate edges up front so
+        # BFS never encounters a bare KeyError, silent double-concatenation, or
+        # a misleading disconnected-graph error.
         for edge in graph.edges:
             if edge.source_id not in nodes_by_id:
                 raise TensorFlowGeneratorError(
@@ -96,6 +92,16 @@ class TensorFlowGenerator:
                 raise TensorFlowGeneratorError(
                     f"Edge {edge.id} references a target node that does not exist in the graph: {edge.target_id}"
                 )
+            if edge.source_id == edge.target_id:
+                raise TensorFlowGeneratorError(f"Self-loop detected on node {edge.source_id} (edge {edge.id})")
+            edge_key = (edge.source_id, edge.target_id)
+            if edge_key in seen_edges:
+                raise TensorFlowGeneratorError(
+                    f"Duplicate edge from {edge.source_id} to {edge.target_id} (edge {edge.id})"
+                )
+            seen_edges.add(edge_key)
+            source_to_targets[edge.source_id].append(edge.target_id)
+            target_to_sources[edge.target_id].append(edge.source_id)
 
         # Keras tensors for each node (populated during BFS)
         keras_tensors: dict[str, Any] = {}
@@ -152,7 +158,13 @@ class TensorFlowGenerator:
                 else:
                     # Single input or auto-concatenate
                     if len(source_tensors) > 1:
-                        input_tensor = tf.keras.layers.Concatenate(axis=-1)(source_tensors)
+                        try:
+                            input_tensor = tf.keras.layers.Concatenate(axis=-1)(source_tensors)
+                        except ValueError as e:
+                            raise TensorFlowGeneratorError(
+                                f"Layer {target_id} ({node.node_params.layer_type}): cannot merge incoming shapes "
+                                f"{[tuple(t.shape) for t in source_tensors]}: {e}"
+                            ) from e
                     else:
                         input_tensor = source_tensors[0]
 
@@ -186,9 +198,14 @@ class TensorFlowGenerator:
                 "Model has no output layer. Connect at least one layer downstream of an input node before training."
             )
 
-        # Check for layers that are not connected to any input layer (orphans or disconnected components)
+        # Check for layers that are not reachable from inputs (either cycles or disconnected components)
         unreachable = sorted(nid for nid in nodes_by_id if nid not in visited)
         if unreachable:
+            if any(src in visited for nid in unreachable for src in target_to_sources.get(nid, [])):
+                raise TensorFlowGeneratorError(
+                    f"Cycle detected in graph involving layers: {', '.join(unreachable)}. "
+                    "Remove a connection that forms a loop."
+                )
             raise TensorFlowGeneratorError(
                 f"Model contains layers that are not connected to any input layer: {', '.join(unreachable)}. "
                 "Connect them to the graph or remove them from the canvas."

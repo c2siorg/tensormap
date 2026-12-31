@@ -1394,3 +1394,80 @@ def test_build_layer_rejects_non_positive_dimensions():
     }
     with pytest.raises(ValueError, match="filter.*>= 1"):
         _build_layer(conv_node, input_3d)
+
+
+class TestTensorFlowGeneratorGraphGuards:
+    """TensorFlowGenerator must reject malformed edges, incompatible auto-merges, and cycles."""
+
+    def test_self_loop_raises_generator_error(self):
+        from app.generators.tensorflow_generator import TensorFlowGenerator, TensorFlowGeneratorError
+        from app.ir.schema import DenseParams, InputParams, IREdge, IRGraph, IRNode
+
+        graph = IRGraph(
+            nodes=[
+                IRNode(id="in1", node_params=InputParams(layer_type="input", shape=4)),
+                IRNode(id="d1", node_params=DenseParams(layer_type="dense", units=4)),
+            ],
+            edges=[
+                IREdge(id="e1", source_id="in1", target_id="d1"),
+                IREdge(id="e2", source_id="d1", target_id="d1"),
+            ],
+        )
+        with pytest.raises(TensorFlowGeneratorError, match="Self-loop detected on node d1"):
+            TensorFlowGenerator().build_model(graph)
+
+    def test_duplicate_edge_raises_generator_error(self):
+        from app.generators.tensorflow_generator import TensorFlowGenerator, TensorFlowGeneratorError
+        from app.ir.schema import DenseParams, InputParams, IREdge, IRGraph, IRNode
+
+        graph = IRGraph(
+            nodes=[
+                IRNode(id="in1", node_params=InputParams(layer_type="input", shape=4)),
+                IRNode(id="d1", node_params=DenseParams(layer_type="dense", units=4)),
+            ],
+            edges=[
+                IREdge(id="e1", source_id="in1", target_id="d1"),
+                IREdge(id="e2", source_id="in1", target_id="d1"),
+            ],
+        )
+        with pytest.raises(TensorFlowGeneratorError, match="Duplicate edge from in1 to d1"):
+            TensorFlowGenerator().build_model(graph)
+
+    def test_auto_concatenate_shape_mismatch_raises_generator_error(self):
+        from app.generators.tensorflow_generator import TensorFlowGenerator, TensorFlowGeneratorError
+        from app.ir.schema import DenseParams, InputParams, IREdge, IRGraph, IRNode
+
+        graph = IRGraph(
+            nodes=[
+                IRNode(id="in_img", node_params=InputParams(layer_type="input", shape=[28, 28, 1])),
+                IRNode(id="in_vec", node_params=InputParams(layer_type="input", shape=10)),
+                IRNode(id="d1", node_params=DenseParams(layer_type="dense", units=4)),
+            ],
+            edges=[
+                IREdge(id="e1", source_id="in_img", target_id="d1"),
+                IREdge(id="e2", source_id="in_vec", target_id="d1"),
+            ],
+        )
+        with pytest.raises(TensorFlowGeneratorError, match="cannot merge incoming shapes"):
+            TensorFlowGenerator().build_model(graph)
+
+    def test_cycle_reports_cycle_error_not_disconnected(self):
+        from app.generators.tensorflow_generator import TensorFlowGenerator, TensorFlowGeneratorError
+        from app.ir.schema import DenseParams, InputParams, IREdge, IRGraph, IRNode
+
+        graph = IRGraph(
+            nodes=[
+                IRNode(id="in1", node_params=InputParams(layer_type="input", shape=4)),
+                IRNode(id="d1", node_params=DenseParams(layer_type="dense", units=4)),
+                IRNode(id="d2", node_params=DenseParams(layer_type="dense", units=4)),
+                IRNode(id="out", node_params=DenseParams(layer_type="dense", units=2)),
+            ],
+            edges=[
+                IREdge(id="e1", source_id="in1", target_id="d1"),
+                IREdge(id="e2", source_id="d1", target_id="d2"),
+                IREdge(id="e3", source_id="d2", target_id="d1"),
+                IREdge(id="e4", source_id="d2", target_id="out"),
+            ],
+        )
+        with pytest.raises(TensorFlowGeneratorError, match="Cycle detected in graph"):
+            TensorFlowGenerator().build_model(graph)

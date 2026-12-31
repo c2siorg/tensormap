@@ -100,13 +100,21 @@ def model_generation(model_params: dict) -> dict:
         len(model_params["edges"]),
     )
 
-    nodes_by_id = {node["id"]: node for node in model_params["nodes"]}
+    nodes_by_id: dict[str, dict] = {}
+    for node in model_params["nodes"]:
+        node_id = node["id"]
+        if node_id in nodes_by_id:
+            raise ValueError(f"Duplicate node ID in graph: {node_id!r}. Every node must have a unique ID.")
+        nodes_by_id[node_id] = node
 
-    # An edge may reference a source or target node that does not exist on the
-    # canvas. Validate both endpoints up front (mirroring validate_ir_graph in
-    # app/ir/schema.py) so a dangling edge is rejected with a message naming the
-    # edge and the missing node, instead of a bare KeyError below or a generic
-    # "not connected to any input layer" error later in the BFS.
+    # Validate endpoints, self-loops, and duplicate edges up front (mirroring
+    # validate_ir_graph in app/ir/schema.py). Duplicate edges would otherwise
+    # silently concatenate a layer with itself (doubling its width), and
+    # self-loops would bypass dangling-input detection or produce misleading
+    # "not connected to any input layer" errors.
+    source_to_targets = defaultdict(list)
+    target_to_sources = defaultdict(list)
+    seen_edges: set[tuple[str, str]] = set()
     for edge in model_params["edges"]:
         source_id = edge["source"]
         target_id = edge["target"]
@@ -120,13 +128,16 @@ def model_generation(model_params: dict) -> dict:
                 f"Edge {source_id} -> {target_id} references a target node that does not exist in the graph: "
                 f"{target_id}. Remove this edge from the canvas."
             )
-
-    # Build adjacency maps
-    source_to_targets = defaultdict(list)
-    target_to_sources = defaultdict(list)
-    for edge in model_params["edges"]:
-        source_to_targets[edge["source"]].append(edge["target"])
-        target_to_sources[edge["target"]].append(edge["source"])
+        if source_id == target_id:
+            raise ValueError(f"Self-loop detected on node {source_id!r}. Remove the self-connecting edge.")
+        edge_key = (source_id, target_id)
+        if edge_key in seen_edges:
+            raise ValueError(
+                f"Duplicate edge from {source_id!r} to {target_id!r}. Remove the redundant connection from the canvas."
+            )
+        seen_edges.add(edge_key)
+        source_to_targets[source_id].append(target_id)
+        target_to_sources[target_id].append(source_id)
 
     input_nodes = [node for node in model_params["nodes"] if node["type"] == "custominput"]
     if not input_nodes:
@@ -160,19 +171,41 @@ def model_generation(model_params: dict) -> dict:
 
             source_tensors = [keras_tensors[src] for src in all_sources]
             if len(source_tensors) > 1:
-                input_tensor = tf.keras.layers.Concatenate(axis=-1)(source_tensors)
+                try:
+                    input_tensor = tf.keras.layers.Concatenate(axis=-1)(source_tensors)
+                except ValueError as e:
+                    shapes = ", ".join(
+                        f"{src}{tuple(t.shape[1:])}" for src, t in zip(all_sources, source_tensors, strict=True)
+                    )
+                    raise ValueError(
+                        f"Cannot concatenate inputs into node {target_id!r} ({shapes}). "
+                        "All incoming layers must share the same rank and dimensions except the last axis."
+                    ) from e
             else:
                 input_tensor = source_tensors[0]
 
             node = nodes_by_id[target_id]
             keras_tensors[target_id] = _build_layer(node, input_tensor, all_sources)
 
-    # Every node must be reachable from an input layer. Anything left unvisited is
-    # either an orphan the user forgot to wire up or part of a cycle -- the BFS never
-    # built a tensor for it, so the output lookup below would fail with a bare
-    # KeyError. Fail early and name the offending nodes so the user can find them.
+    # Every node must be reachable from an input layer and acyclic. Nodes left
+    # unvisited after the topological BFS are either unreachable orphans or
+    # blocked by a cycle. Distinguish the two so users get the right fix hint.
     unreachable = sorted(node_id for node_id in nodes_by_id if node_id not in visited)
     if unreachable:
+        reachable: set[str] = set()
+        reach_queue = [node["id"] for node in input_nodes]
+        while reach_queue:
+            cur = reach_queue.pop(0)
+            if cur in reachable:
+                continue
+            reachable.add(cur)
+            reach_queue.extend(source_to_targets.get(cur, []))
+        cyclic = sorted(node_id for node_id in unreachable if node_id in reachable)
+        if cyclic:
+            raise ValueError(
+                f"Model graph contains a cycle involving layer(s): {', '.join(cyclic)}. "
+                "Remove the cyclic connection so layers form a directed acyclic graph."
+            )
         raise ValueError(
             f"Model contains layers that are not connected to any input layer: {', '.join(unreachable)}. "
             "Connect them to the graph or remove them from the canvas."

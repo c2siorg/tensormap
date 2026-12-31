@@ -64,7 +64,7 @@ def _model_emits_logits(model_name: str, model_configs: ModelBasic) -> bool:
     json_str: str | None = None
     if os.path.isfile(json_path):
         try:
-            with open(json_path) as f:
+            with open(json_path, encoding="utf-8") as f:
                 json_str = f.read()
         except OSError as e:
             logger.warning("Failed to read model JSON file for %r at %s: %s", model_name, json_path, e)

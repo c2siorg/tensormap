@@ -726,7 +726,7 @@ def _run(model_name: str, db: Session, job_id: str | None = None, resume: bool =
             raise ModelRunError("The saved checkpoint does not contain a compiled model")
         logger.info("Loaded checkpoint %s for job %s", checkpoint_path, job_id)
     else:
-        with open(_helper_generate_json_model_file_location(model_name=model_name)) as f:
+        with open(_helper_generate_json_model_file_location(model_name=model_name), encoding="utf-8") as f:
             json_string = f.read()
         model = tf.keras.models.model_from_json(json_string, custom_objects=None)
         model.summary()

@@ -194,61 +194,64 @@ export function useTrainingMetrics(
   }, [jobId]);
 
   // Read resume, status, and checkpoint metadata for jobs.
-  const fetchJobMeta = useCallback(async (force = false) => {
-    if (!jobId) return;
-    if (jobMetaRequestInFlightRef.current) {
-      if (force) jobMetaRefreshQueuedRef.current = true;
-      return;
-    }
-    const requestId = ++jobMetaRequestRef.current;
-    jobMetaRequestInFlightRef.current = true;
-    try {
-      const job = await getTrainingJob(jobId);
-      if (requestId !== jobMetaRequestRef.current) return;
-      if (job?.status) {
-        setStatus((prev) => {
-          if (
-            prev === "idle" ||
-            prev === "pending" ||
-            job.status === "completed" ||
-            job.status === "failed" ||
-            job.status === "cancelled"
-          ) {
-            return job.status;
+  const fetchJobMeta = useCallback(
+    async (force = false) => {
+      if (!jobId) return;
+      if (jobMetaRequestInFlightRef.current) {
+        if (force) jobMetaRefreshQueuedRef.current = true;
+        return;
+      }
+      const requestId = ++jobMetaRequestRef.current;
+      jobMetaRequestInFlightRef.current = true;
+      try {
+        const job = await getTrainingJob(jobId);
+        if (requestId !== jobMetaRequestRef.current) return;
+        if (job?.status) {
+          setStatus((prev) => {
+            if (
+              prev === "idle" ||
+              prev === "pending" ||
+              job.status === "completed" ||
+              job.status === "failed" ||
+              job.status === "cancelled"
+            ) {
+              return job.status;
+            }
+            return prev;
+          });
+        }
+        if (job?.started_at) {
+          setStartedAt((prev) => prev ?? job.started_at);
+        }
+        if (job?.error_message) {
+          setError((prev) => prev ?? job.error_message);
+        }
+        setResumable(Boolean(job?.resumable));
+        setCheckpointEpoch(typeof job?.checkpoint_epoch === "number" ? job.checkpoint_epoch : null);
+        if (job?.best_checkpoint) {
+          setBestCheckpoint({
+            epoch: job.best_checkpoint.epoch,
+            metric: job.best_checkpoint.metric,
+            value: job.best_checkpoint.value,
+            restored: job.best_checkpoint.restored,
+          });
+        }
+      } catch (err) {
+        if (requestId === jobMetaRequestRef.current) {
+          logger.error("Failed to fetch training job metadata:", err);
+        }
+      } finally {
+        if (requestId === jobMetaRequestRef.current) {
+          jobMetaRequestInFlightRef.current = false;
+          if (jobMetaRefreshQueuedRef.current) {
+            jobMetaRefreshQueuedRef.current = false;
+            void fetchJobMeta(true);
           }
-          return prev;
-        });
-      }
-      if (job?.started_at) {
-        setStartedAt((prev) => prev ?? job.started_at);
-      }
-      if (job?.error_message) {
-        setError((prev) => prev ?? job.error_message);
-      }
-      setResumable(Boolean(job?.resumable));
-      setCheckpointEpoch(typeof job?.checkpoint_epoch === "number" ? job.checkpoint_epoch : null);
-      if (job?.best_checkpoint) {
-        setBestCheckpoint({
-          epoch: job.best_checkpoint.epoch,
-          metric: job.best_checkpoint.metric,
-          value: job.best_checkpoint.value,
-          restored: job.best_checkpoint.restored,
-        });
-      }
-    } catch (err) {
-      if (requestId === jobMetaRequestRef.current) {
-        logger.error("Failed to fetch training job metadata:", err);
-      }
-    } finally {
-      if (requestId === jobMetaRequestRef.current) {
-        jobMetaRequestInFlightRef.current = false;
-        if (jobMetaRefreshQueuedRef.current) {
-          jobMetaRefreshQueuedRef.current = false;
-          void fetchJobMeta(true);
         }
       }
-    }
-  }, [jobId]);
+    },
+    [jobId],
+  );
 
   // Handle Socket.IO events
   const handleJobEvent = useCallback((data: TrainingSocketEvent) => {

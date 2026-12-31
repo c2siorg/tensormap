@@ -738,6 +738,33 @@ class TestGetFileData:
         assert body["pagination"]["total_pages"] == (expected_rows + 1) // 2
         assert len(body["data"]) == 2
 
+    @patch("app.services.data_process.get_settings")
+    def test_paging_reads_the_csv_once(self, mock_settings, mock_db, file_id, sample_file, tmp_path):
+        (tmp_path / "iris.csv").write_text("a,b\n1,x\n2,y\n3,z\n")
+        mock_settings.return_value.upload_folder = str(tmp_path)
+        mock_db.exec.return_value.first.return_value = sample_file
+
+        with patch("pandas.read_csv", wraps=pd.read_csv) as read_csv:
+            first, _ = get_file_data(mock_db, file_id, page=1, page_size=2)
+            second, _ = get_file_data(mock_db, file_id, page=2, page_size=2)
+
+        assert first["data"] == [{"a": 1, "b": "x"}, {"a": 2, "b": "y"}]
+        assert second["data"] == [{"a": 3, "b": "z"}]
+        assert read_csv.call_count == 1
+
+    @patch("app.services.data_process.get_settings")
+    def test_preview_follows_a_rewritten_csv(self, mock_settings, mock_db, file_id, sample_file, tmp_path):
+        mock_settings.return_value.upload_folder = str(tmp_path)
+        mock_db.exec.return_value.first.return_value = sample_file
+
+        (tmp_path / "iris.csv").write_text("a,b\n1,x\n2,y\n")
+        get_file_data(mock_db, file_id)
+        (tmp_path / "iris.csv").write_text("a,b\n10,changed\n")
+        body, _ = get_file_data(mock_db, file_id)
+
+        assert body["data"] == [{"a": 10, "b": "changed"}]
+        assert body["pagination"]["total_rows"] == 1
+
     def test_file_not_in_db(self, mock_db, file_id):
         mock_db.exec.return_value.first.return_value = None
 

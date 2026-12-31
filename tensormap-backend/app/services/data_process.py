@@ -792,14 +792,8 @@ def get_file_data(db: Session, file_id: uuid_pkg.UUID, page: int = 1, page_size:
 
     file_path = _get_file_path(file)
 
-    total_rows = 0
-    df_page = None
     try:
-        # pandas chunks are record-aware, including quoted fields with embedded newlines.
-        for chunk_number, chunk in enumerate(pd.read_csv(file_path, chunksize=page_size)):
-            total_rows += len(chunk)
-            if chunk_number == page - 1:
-                df_page = chunk
+        df = read_csv_cached(file_path, copy=False)
     except FileNotFoundError:
         return _resp(500, False, f"File not found: {file_path}")
     except pd.errors.EmptyDataError:
@@ -812,6 +806,7 @@ def get_file_data(db: Session, file_id: uuid_pkg.UUID, page: int = 1, page_size:
         logger.exception("Error reading file: %s", str(e))
         return _resp(500, False, f"Error reading CSV: {e}")
 
+    total_rows = len(df)
     total_pages = (total_rows + page_size - 1) // page_size if page_size > 0 else 0
 
     if total_rows > 0 and page > total_pages:
@@ -820,8 +815,8 @@ def get_file_data(db: Session, file_id: uuid_pkg.UUID, page: int = 1, page_size:
     if total_rows == 0:
         return _paginated_resp([], {"page": page, "page_size": page_size, "total_rows": 0, "total_pages": 0})
 
-    if df_page is None:
-        return _resp(500, False, f"Error reading CSV: Page {page} could not be loaded")
+    start = (page - 1) * page_size
+    df_page = df.iloc[start : start + page_size]
 
     # For empty or any dataframe slice, to_dict will convert to list of plain dict elements avoiding json strings
     json_str = df_page.to_json(orient="records")

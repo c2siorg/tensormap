@@ -52,6 +52,7 @@
 | GET | /api/v1/model/{model_id}/architecture | Get layer architecture with shapes and parameters |
 | DELETE | /api/v1/model/{model_id} | Delete model |
 | POST | /api/v1/model/code | Generate training code |
+| POST | /api/v1/model/training-project | Download a standalone training project ZIP for a saved CSV classifier. Requires `model_name` and `project_id`. |
 
 ### Training Jobs
 | Method | Endpoint | Description |

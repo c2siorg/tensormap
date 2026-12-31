@@ -1,0 +1,30 @@
+import argparse
+from pathlib import Path
+
+
+def main():
+    project_dir = Path(__file__).resolve().parent
+    parser = argparse.ArgumentParser(description="Train the exported TensorMap CSV classifier.")
+    parser.add_argument("--data", type=Path, default=project_dir / "dataset.csv", help="Path to the input CSV")
+    args = parser.parse_args()
+    if not args.data.is_file():
+        parser.error("CSV file not found. Place dataset.csv next to train.py or pass --data PATH.")
+
+{% set csv_path = "args.data" -%}
+{% set model_open = 'open(project_dir / "model.json", encoding="utf-8")' -%}
+{% filter indent(4, first=True) %}{% include classifier_template %}{% endfilter %}
+
+    if (
+        not np.isfinite(history.history["loss"]).all()
+        or (test_loss is not None and not np.isfinite(test_loss))
+        or any(not np.isfinite(weight.numpy()).all() for weight in history.model.weights)
+    ):
+        parser.exit(1, "Training produced non-finite results. No model was saved.\n")
+
+    output = project_dir / "trained_model.keras"
+    history.model.save(output)
+    print(f"Saved trained model to {output}")
+
+
+if __name__ == "__main__":
+    main()

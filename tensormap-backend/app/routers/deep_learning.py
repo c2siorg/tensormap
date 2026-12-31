@@ -2,7 +2,7 @@ import io
 import uuid as uuid_pkg
 
 from fastapi import APIRouter, Depends, Query
-from fastapi.responses import JSONResponse, StreamingResponse
+from fastapi.responses import JSONResponse, Response, StreamingResponse
 from sqlmodel import Session
 from werkzeug.utils import secure_filename
 
@@ -14,7 +14,9 @@ from app.schemas.deep_learning import (
     ModelSaveRequest,
     ModelValidateRequest,
     TrainingConfigRequest,
+    TrainingProjectRequest,
 )
+from app.services.code_generation import CodeGenerationError, generate_training_project
 from app.services.deep_learning import (
     check_model_name_service,
     clone_model_service,
@@ -92,6 +94,24 @@ def get_code(request: ModelNameRequest, db: Session = Depends(get_db)):
             headers={"Content-Disposition": f'attachment; filename="{safe_name}"'},
         )
     return JSONResponse(status_code=status_code, content=result)
+
+
+@router.post("/model/training-project")
+def download_training_project(request: TrainingProjectRequest, db: Session = Depends(get_db)):
+    """Download an offline training project for a saved CSV classifier."""
+    try:
+        archive = generate_training_project(request.model_name, request.project_id, db)
+    except CodeGenerationError as exc:
+        message = "Could not generate the training project." if exc.status_code >= 500 else str(exc)
+        return JSONResponse(
+            status_code=exc.status_code,
+            content={"success": False, "message": message, "data": None},
+        )
+    return Response(
+        content=archive,
+        media_type="application/zip",
+        headers={"Content-Disposition": 'attachment; filename="training-project.zip"', "Cache-Control": "no-store"},
+    )
 
 
 @router.get("/model/{model_name}/graph")

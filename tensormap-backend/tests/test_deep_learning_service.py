@@ -275,7 +275,7 @@ class TestGetTrainingHistoryService:
         mock_model.batch_size = 64
 
         mock_db.exec.return_value.one.return_value = 1
-        mock_db.exec.return_value.all.return_value = [mock_model]
+        mock_db.exec.return_value.all.return_value = [(mock_model, None)]
 
         body, status_code = get_training_history_service(mock_db)
         assert status_code == 200
@@ -319,6 +319,34 @@ class TestGetTrainingHistoryService:
 
 
 class TestPersistModelRecordAndJson:
+    def test_file_collision_after_flush_preserves_existing_model_json(self, mock_db, tmp_path):
+        existing = tmp_path / "dup_model.json"
+        existing.write_text('{"owner": "existing"}', encoding="utf-8")
+        model = ModelBasic(id=2, model_name="dup_model")
+
+        with patch("app.services.deep_learning.MODEL_GENERATION_LOCATION", str(tmp_path)):
+            status = _persist_model_record_and_json(mock_db, model, [], model.model_name, {"owner": "other"})
+
+        assert status is not None and status[1] == 400
+        mock_db.flush.assert_called()
+        mock_db.rollback.assert_called_once()
+        mock_db.commit.assert_not_called()
+        assert existing.read_text(encoding="utf-8") == '{"owner": "existing"}'
+        assert list(tmp_path.iterdir()) == [existing]
+
+    def test_replace_failure_cleans_up_reservation_and_staged_json(self, mock_db, tmp_path):
+        model = ModelBasic(id=2, model_name="new_model")
+        with (
+            patch("app.services.deep_learning.MODEL_GENERATION_LOCATION", str(tmp_path)),
+            patch("app.services.deep_learning.os.replace", side_effect=OSError("Replace failed")),
+        ):
+            status = _persist_model_record_and_json(mock_db, model, [], model.model_name, {"layers": []})
+
+        assert status is not None and status[1] == 500
+        mock_db.rollback.assert_called_once()
+        mock_db.commit.assert_not_called()
+        assert list(tmp_path.iterdir()) == []
+
     def test_integrity_error_on_flush_preserves_existing_model_json(self, mock_db, tmp_path):
         """A concurrent IntegrityError must not delete an already-committed model JSON."""
         existing_file = tmp_path / "dup_model.json"

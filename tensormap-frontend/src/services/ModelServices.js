@@ -121,6 +121,39 @@ export const download_code = async (model_name, projectId) => {
     });
 };
 
+export const downloadTrainingProject = async (modelName, projectId) => {
+  let response;
+  try {
+    response = await axios.post(
+      urls.BACKEND_DOWNLOAD_TRAINING_PROJECT,
+      { model_name: modelName, project_id: projectId },
+      { responseType: "blob" },
+    );
+  } catch (error) {
+    const body = error.response?.data;
+    if (body instanceof Blob) {
+      const payload = await body
+        .text()
+        .then(JSON.parse)
+        .catch(() => null);
+      if (typeof payload?.message === "string") throw new Error(payload.message, { cause: error });
+    }
+    throw error;
+  }
+
+  const url = window.URL.createObjectURL(response.data);
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = "training-project.zip";
+  document.body.appendChild(link);
+  try {
+    link.click();
+  } finally {
+    link.remove();
+    window.setTimeout(() => window.URL.revokeObjectURL(url), 0);
+  }
+};
+
 /**
  * Starts a training run for a validated model on the backend.
  *

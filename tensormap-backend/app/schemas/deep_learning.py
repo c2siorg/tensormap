@@ -89,6 +89,13 @@ class ModelNameRequest(BaseModel):
     project_id: uuid_pkg.UUID | None = None
 
 
+class TrainingProjectRequest(BaseModel):
+    """Request a training project from a specific workspace."""
+
+    model_name: str = Field(min_length=1)
+    project_id: uuid_pkg.UUID
+
+
 class ModelSaveRequest(BaseModel):
     """Request body for saving model architecture only (no training config)."""
 

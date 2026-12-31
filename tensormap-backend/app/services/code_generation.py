@@ -1,8 +1,12 @@
 import json
 import os
+import uuid
+from io import BytesIO
+from zipfile import ZIP_DEFLATED, ZipFile
 
 from jinja2 import Environment, FileSystemLoader, TemplateError, TemplateNotFound, TemplateSyntaxError
-from sqlmodel import Session, select
+from sqlalchemy import func
+from sqlmodel import Session, col, select
 
 from app.models import DataFile, ImageProperties, ModelBasic
 from app.services.model_run import _emits_logits, resolve_image_label_mode
@@ -28,10 +32,43 @@ from app.shared.constants import (
     MODEL_TRAINING_SPLIT,
     TEMPLATE_ROOT,
 )
-from app.shared.enums import LossFunction, ProblemType, default_loss_for_problem_type
+from app.shared.enums import (
+    CLASSIFICATION_LOSSES,
+    LossFunction,
+    Metric,
+    Optimizer,
+    ProblemType,
+    default_loss_for_problem_type,
+)
 from app.shared.logging_config import get_logger
 
 logger = get_logger(__name__)
+
+_PROJECT_README = """# TensorMap training project
+
+This project trains a fresh model using the saved CSV classifier configuration.
+It requires Python 3.12 and does not need a running TensorMap server.
+The CPU environment was tested on Windows x86-64 with the Microsoft Visual C++
+Redistributable. Installation requires compatible wheels for your platform.
+
+1. Extract the ZIP and open a terminal in the extracted folder.
+2. In a fresh Python 3.12 environment, run
+   `python -m pip install --only-binary=:all: -r requirements.txt`.
+3. Copy the CSV used to configure the model into this folder as `dataset.csv`, then
+   run `python train.py`. To use a CSV elsewhere, run `python train.py --data /path/to/your.csv`.
+4. The result is `trained_model.keras`, saved next to `train.py`.
+
+The ZIP contains the model architecture and training code. You supply the data.
+"""
+
+# Tested standalone CPU dependencies. Keep the Keras and NumPy pins compatible
+# with TensorFlow 2.16 and verify installation before changing these versions.
+_PROJECT_REQUIREMENTS = """tensorflow==2.16.2
+keras==3.15.1
+numpy==1.26.4
+pandas==3.0.6
+protobuf==4.25.9
+"""
 
 
 class CodeGenerationError(Exception):
@@ -101,17 +138,106 @@ def _loss_expression(loss: str, from_logits: bool = True) -> str:
 
 def generate_code(model_name: str, db: Session) -> str:
     """Generate TensorFlow Python code from a saved model configuration."""
+    model, file = _load_code_inputs(model_name, db)
+    return _render_training_code(model_name, db, model, file, from_logits=_model_emits_logits(model_name, model))
+
+
+def has_training_project_config(model: ModelBasic) -> bool:
+    """Check the saved configuration used by the export endpoint."""
+    return (
+        model.model_type == ProblemType.CLASSIFICATION
+        and model.file_id is not None
+        and bool(model.target_field)
+        and model.optimizer in Optimizer
+        and model.metric == Metric.ACCURACY
+        and (model.loss is None or model.loss in CLASSIFICATION_LOSSES)
+        and model.class_weight_mode in (None, "balanced")
+        and (model.epochs or 0) >= 1
+        and (model.batch_size is None or model.batch_size >= 1)
+        and 0 < (model.training_split or 0) < 100
+    )
+
+
+def has_model_name_alias(model: ModelBasic, db: Session) -> bool:
+    """Check whether another legacy row may share this model's JSON filename."""
+    alias = db.exec(
+        select(ModelBasic.id).where(
+            func.lower(ModelBasic.model_name) == model.model_name.lower(), col(ModelBasic.id) != model.id
+        )
+    ).first()
+    return alias is not None
+
+
+def generate_training_project(model_name: str, project_id: uuid.UUID, db: Session) -> bytes:
+    """Package a saved CSV classifier so it can train outside TensorMap."""
+    model, file = _load_code_inputs(model_name, db, project_id)
+    if model.model_type != ProblemType.CLASSIFICATION or file.file_type != "csv":
+        raise CodeGenerationError("Training projects currently support CSV classification only.", 400)
+    if file.project_id is not None and file.project_id != project_id:
+        raise CodeGenerationError("Dataset file does not belong to this project.", 400)
+    if not has_training_project_config(model):
+        raise CodeGenerationError("Save a valid training configuration before downloading a training project.", 400)
+
+    if has_model_name_alias(model, db):
+        raise CodeGenerationError(
+            "Model name conflicts with another saved model. Save the architecture under a unique name.", 409
+        )
+
+    architecture, from_logits = _read_training_project_architecture(model_name)
+    script = _render_training_code(model_name, db, model, file, from_logits=from_logits, standalone=True)
+
+    archive = BytesIO()
+    with ZipFile(archive, mode="w", compression=ZIP_DEFLATED) as bundle:
+        bundle.writestr("train.py", script)
+        bundle.writestr("model.json", architecture)
+        bundle.writestr("requirements.txt", _PROJECT_REQUIREMENTS)
+        bundle.writestr("README.md", _PROJECT_README)
+    return archive.getvalue()
+
+
+def _read_training_project_architecture(model_name: str) -> tuple[str, bool]:
+    message = "Model architecture is unavailable. Save the model again."
+    filename = model_name + MODEL_GENERATION_TYPE
+    if os.path.basename(filename) != filename:
+        raise CodeGenerationError(message)
+    try:
+        model_path = _resolve_safe_model_json_path(model_name)
+        if not os.path.isfile(model_path):
+            raise FileNotFoundError(model_path)
+        with open(model_path, encoding="utf-8") as stream:
+            architecture = stream.read()
+        config = json.loads(architecture)
+        if not isinstance(config, dict) or not config.get("class_name") or not isinstance(config.get("config"), dict):
+            raise ValueError("Invalid model architecture")
+        return architecture, _emits_logits(config)
+    except (CodeGenerationError, OSError, ValueError, RuntimeError, TypeError, AttributeError, LookupError) as exc:
+        raise CodeGenerationError(message) from exc
+
+
+def _load_code_inputs(model_name: str, db: Session, project_id: uuid.UUID | None = None) -> tuple[ModelBasic, DataFile]:
     model_configs = db.exec(select(ModelBasic).where(ModelBasic.model_name == model_name)).first()
     if model_configs is None:
         raise CodeGenerationError(f"Model not found: {model_name}")
+    if project_id is not None and model_configs.project_id != project_id:
+        raise CodeGenerationError("Model not found in this project")
     if model_configs.file_id is None:
         raise CodeGenerationError("Dataset not linked to model. Please link a dataset first.", status_code=400)
     file = db.exec(select(DataFile).where(DataFile.id == model_configs.file_id)).first()
     if file is None:
         raise CodeGenerationError(f"Dataset file not found (id={model_configs.file_id})")
+    return model_configs, file
 
+
+def _render_training_code(
+    model_name: str,
+    db: Session,
+    model_configs: ModelBasic,
+    file: DataFile,
+    *,
+    from_logits: bool,
+    standalone: bool = False,
+) -> str:
     loss = model_configs.loss or default_loss_for_problem_type(model_configs.model_type)
-    from_logits = _model_emits_logits(model_name, model_configs)
 
     data = {
         DATASET: {
@@ -148,8 +274,12 @@ def generate_code(model_name: str, db: Session) -> str:
     template_loader = FileSystemLoader(searchpath=TEMPLATE_ROOT)
     template_env = Environment(loader=template_loader)
     try:
-        template = template_env.get_template(_map_template(model_configs.model_type))
-        return template.render(data=data)
+        template_name = _map_template(model_configs.model_type)
+        if standalone:
+            return template_env.get_template(CODE_TEMPLATE_FOLDER + "standalone-training.py.j2").render(
+                data=data, classifier_template=template_name, target_literal=repr(model_configs.target_field)
+            )
+        return template_env.get_template(template_name).render(data=data)
     except TemplateNotFound as e:
         logger.error("Template not found for model %r: %s", model_name, e)
         raise CodeGenerationError(f"Code template not found: {e.name}", status_code=500) from e

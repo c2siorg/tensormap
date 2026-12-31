@@ -40,6 +40,7 @@ import ExportPanel from "@/components/export/ExportPanel";
 import ReproducibilityDetails from "@/components/training/ReproducibilityDetails";
 import {
   download_code,
+  downloadTrainingProject,
   runModel,
   resumeModelTraining,
   getTrainingHistory,
@@ -128,6 +129,8 @@ export default function Training() {
     message: "",
   });
   const [isSavingConfig, setIsSavingConfig] = useState(false);
+  const [downloadingProject, setDownloadingProject] = useState(false);
+  const [downloadProjectError, setDownloadProjectError] = useState(null);
   const isSavingConfigRef = useRef(false);
   const socketRef = useRef(null);
   const timeoutRef = useRef(null);
@@ -177,6 +180,12 @@ export default function Training() {
     : lossOptionGroups;
   const currentConfigKey = getTrainingConfigKey(selectedModel, trainingConfig);
   const isSavedConfigurationCurrent = configSaved && savedConfigKey === currentConfigKey;
+  const downloadProjectKey = JSON.stringify([projectId, selectedModel]);
+  const hasSavedTrainingProject = isSavedConfigurationCurrent
+    ? trainingConfig.problem_type_id === "1"
+    : trainingHistory.some(
+        (model) => model.model_name === selectedModel && model.training_project_available,
+      );
   const isImageProblem = trainingConfig.problem_type_id === "3";
   const qualityConfig = isSavedConfigurationCurrent ? trainingConfig : null;
   const datasetQuality = useDatasetQualityReport(
@@ -581,6 +590,21 @@ export default function Training() {
     }
   }, [selectedModel, projectId]);
 
+  const handleTrainingProjectDownload = async () => {
+    setDownloadingProject(true);
+    setDownloadProjectError(null);
+    try {
+      await downloadTrainingProject(selectedModel, projectId);
+    } catch (error) {
+      setDownloadProjectError({
+        key: downloadProjectKey,
+        message: error.message || "Could not download the training project.",
+      });
+    } finally {
+      setDownloadingProject(false);
+    }
+  };
+
   const handleRun = useCallback(() => {
     if (!selectedModel) return;
     if (!isSavedConfigurationCurrent || qualityReportLoading || qualityReportBlocksTraining) return;
@@ -851,6 +875,15 @@ export default function Training() {
             >
               Download Code
             </Button>
+            {hasSavedTrainingProject && (
+              <Button
+                onClick={handleTrainingProjectDownload}
+                disabled={isSavingConfig || downloadingProject}
+                variant="outline"
+              >
+                {downloadingProject ? "Downloading..." : "Download Training Project"}
+              </Button>
+            )}
             <Button
               onClick={handleRun}
               disabled={
@@ -874,6 +907,11 @@ export default function Training() {
               Clear
             </Button>
           </div>
+          {downloadProjectError?.key === downloadProjectKey && (
+            <p role="alert" className="mt-2 text-sm text-destructive">
+              {downloadProjectError.message}
+            </p>
+          )}
         </CardContent>
       </Card>
 

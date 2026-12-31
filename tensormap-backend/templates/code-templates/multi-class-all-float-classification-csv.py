@@ -4,17 +4,17 @@ import tensorflow as tf
 
 
 def deep_learning_model():
-    features = pd.read_csv("{{data.dataset.file_name}}")
+    features = pd.read_csv({{csv_path | default('"' + data.dataset.file_name + '"')}})
     features.replace([np.inf, -np.inf], np.nan, inplace=True)
     features.dropna(inplace=True)
     features = features.sample(frac=1, random_state=42).reset_index(drop=True)
 
     # Split Training and testing sets
-    X = features.drop("{{data.dataset.target_field}}", axis=1)
+    X = features.drop({{target_literal | default('"' + data.dataset.target_field + '"')}}, axis=1)
     X = pd.get_dummies(X, dtype="float32").astype("float32")
-    y = features["{{data.dataset.target_field}}"]
+    y = features[{{target_literal | default('"' + data.dataset.target_field + '"')}}]
 
-    with open("{{data.dl_model.json_file}}") as f:
+    with {{model_open | default('open("' + data.dl_model.json_file + '")')}} as f:
         json_string = f.read()
     model = tf.keras.models.model_from_json(json_string, custom_objects=None)
 

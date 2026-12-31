@@ -24,6 +24,7 @@ from app.ir.schema import (
     NodeParams,
     ReshapeParams,
     SimpleRNNParams,
+    parse_reshape_target_shape,
 )
 
 
@@ -160,7 +161,7 @@ def reactflow_to_ir(canvas_json: dict) -> IRGraph:
     if raw_edges is None:
         raw_edges = []
     if not isinstance(raw_edges, list):
-        raise TranslationError("Canvas 'edges' must be a list")
+        raise TranslationError("Canvas edges must be a list")
 
     nodes = []
     edges = []
@@ -169,7 +170,7 @@ def reactflow_to_ir(canvas_json: dict) -> IRGraph:
     in_edges_map = defaultdict(list)
     for e in raw_edges:
         if not isinstance(e, dict):
-            raise TranslationError("Each edge entry must be a JSON object")
+            raise TranslationError("Canvas edges must contain only dictionaries")
         in_edges_map[e.get("target")].append(e)
 
     for n in raw_nodes:
@@ -227,23 +228,10 @@ def ir_to_keras_build_args(node: IRNode) -> dict:
     # Special handling for Reshape layer: convert target_shape string or list to tuple
     if node.node_params.layer_type == "reshape" and "target_shape" in params:
         raw_target = params["target_shape"]
-        if isinstance(raw_target, (list, tuple)):
-            parsed_dims = tuple(int(x) for x in raw_target)
-        else:
-            shape_str = str(raw_target).strip().strip("()[] ")
-            parts = [x.strip() for x in shape_str.split(",") if x.strip()]
-            if not parts:
-                raise TranslationError("Reshape node requires a non-empty target_shape", field_name="target_shape")
-            try:
-                parsed_dims = tuple(int(x) for x in parts)
-            except ValueError as exc:
-                raise TranslationError(
-                    f"Invalid Reshape target_shape: {raw_target!r}",
-                    field_name="target_shape",
-                ) from exc
-        if not parsed_dims:
-            raise TranslationError("Reshape node requires a non-empty target_shape", field_name="target_shape")
-        params["target_shape"] = parsed_dims
+        try:
+            params["target_shape"] = parse_reshape_target_shape(raw_target)
+        except ValueError as exc:
+            raise TranslationError(str(exc), field_name="target_shape") from exc
 
     if node.node_params.layer_type == "dropout" and "rate" in params:
         # test_ir_build_args_dropout expects {"rate": 0.5}

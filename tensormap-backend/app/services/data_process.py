@@ -1040,6 +1040,30 @@ def _drop_missing_rows(df: pd.DataFrame, col: str, _params: dict | None) -> pd.D
     return df
 
 
+def _finite_mean(series: pd.Series) -> float:
+    """Compute column mean without overflowing on extreme finite float values."""
+    vals = series.dropna().to_numpy(dtype=np.float64)
+    with np.errstate(over="ignore"):
+        mean_val = float(vals.mean())
+    if math.isfinite(mean_val):
+        return mean_val
+    n = len(vals)
+    return math.fsum(float(x) / n for x in vals)
+
+
+def _finite_median(series: pd.Series) -> float:
+    """Compute column median without overflowing when averaging two extreme middle values."""
+    vals = np.sort(series.dropna().to_numpy(dtype=np.float64))
+    n = len(vals)
+    if n % 2 == 1:
+        return float(vals[n // 2])
+    a, b = float(vals[n // 2 - 1]), float(vals[n // 2])
+    mid = (a + b) / 2.0
+    if math.isfinite(mid):
+        return mid
+    return a / 2.0 + b / 2.0
+
+
 def _fill_missing(df: pd.DataFrame, col: str, params: dict | None) -> pd.DataFrame:
     strategy = (params or {}).get("strategy")
     if strategy is not None and not isinstance(strategy, str):
@@ -1059,7 +1083,7 @@ def _fill_missing(df: pd.DataFrame, col: str, params: dict | None) -> pd.DataFra
                 f"Fill Missing Values: Column '{col}' contains only missing values and has no {strategy} to impute."
             )
     if strategy == "median":
-        df[col] = df[col].fillna(df[col].median())
+        df[col] = df[col].fillna(_finite_median(df[col]))
     elif strategy == "mode":
         mode_vals = df[col].mode()
         if mode_vals.empty:
@@ -1068,7 +1092,7 @@ def _fill_missing(df: pd.DataFrame, col: str, params: dict | None) -> pd.DataFra
             )
         df[col] = df[col].fillna(mode_vals[0])
     elif strategy == "mean":
-        df[col] = df[col].fillna(df[col].mean())
+        df[col] = df[col].fillna(_finite_mean(df[col]))
     elif strategy == "constant":
         fill_val = (params or {}).get("fill_value")
         if fill_val is None:

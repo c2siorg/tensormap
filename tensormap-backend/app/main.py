@@ -10,6 +10,7 @@ import socketio
 from fastapi import FastAPI
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.middleware.gzip import GZipMiddleware
 from pydantic import ValidationError
 from sqlalchemy.exc import IntegrityError
 
@@ -143,6 +144,13 @@ async def lifespan(app: FastAPI):
 app = FastAPI(title="TensorMap API", lifespan=lifespan)
 settings = get_settings()
 
+# Register GZipMiddleware innermost (before BaseHTTPMiddleware classes) so it sees
+# unchunked responses and enforces minimum_size accurately.
+app.add_middleware(
+    GZipMiddleware,
+    minimum_size=settings.gzip_minimum_size,
+    compresslevel=settings.gzip_compress_level,
+)
 app.add_middleware(APIKeyMiddleware, api_key=settings.api_key, api_prefix=settings.api_base)
 app.add_middleware(
     CORSMiddleware,

@@ -3,7 +3,7 @@
 from functools import lru_cache
 from urllib.parse import urlparse
 
-from pydantic import field_validator
+from pydantic import Field, field_validator
 from pydantic_settings import BaseSettings
 
 
@@ -18,6 +18,8 @@ class Settings(BaseSettings):
     api_base: str = "/api/v1"
     api_key: str | None = None
     debug: bool = False
+    gzip_minimum_size: int = Field(default=1000, ge=0)
+    gzip_compress_level: int = Field(default=5, ge=1, le=9)
 
     # Ignore unrelated environment variables injected by CI/container runtimes.
     model_config = {"env_file": ".env", "extra": "ignore"}

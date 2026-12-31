@@ -395,20 +395,47 @@ class IRValidationError(ValueError):
         }
 
 
-def parse_reshape_target_shape(raw_shape: object) -> list[int]:
-    """Parse and validate a Reshape target_shape string into integer dimensions."""
-    if not raw_shape:
+def parse_reshape_target_shape(value: str | list[int] | tuple[int, ...] | None) -> tuple[int, ...]:
+    """Parse a reshape target such as ``7,7,64`` or ``(7, 7, 64)`` strictly."""
+    if value is None:
         raise ValueError("Reshape node requires a target_shape")
-    shape_str = str(raw_shape).strip().strip("()[] ")
-    parts = [p.strip() for p in shape_str.split(",") if p.strip()]
-    if not parts:
+    if isinstance(value, (list, tuple)):
+        dims = tuple(value)
+        raw = str(value)
+    elif isinstance(value, str):
+        raw = value.strip()
+    else:
+        raise ValueError(f"Reshape node target_shape {value!r} must be comma-separated integers")
+    if not raw:
         raise ValueError("Reshape node requires a target_shape")
-    try:
-        dims = [int(p) for p in parts]
-    except ValueError as exc:
-        raise ValueError(f"Reshape target_shape must contain integers, got {raw_shape!r}") from exc
-    if dims.count(-1) > 1 or any(d == 0 or d < -1 for d in dims):
-        raise ValueError(f"Reshape target_shape dimensions must be >= 1 (with at most one -1), got {raw_shape!r}")
+
+    if isinstance(value, str):
+        closing_for = {"(": ")", "[": "]"}
+        if raw[0] in closing_for:
+            if raw[-1] != closing_for[raw[0]]:
+                raise ValueError(f"Reshape node target_shape {value!r} has mismatched delimiters")
+            raw = raw[1:-1].strip()
+        elif raw[-1] in {")", "]"}:
+            raise ValueError(f"Reshape node target_shape {value!r} has mismatched delimiters")
+
+        parts = raw.split(",")
+        if len(parts) > 1 and not parts[-1].strip():
+            parts.pop()
+        if not raw or any(not part.strip() for part in parts):
+            raise ValueError(f"Reshape node target_shape {value!r} must be comma-separated integers")
+
+        try:
+            dims = tuple(int(part.strip()) for part in parts)
+        except ValueError:
+            raise ValueError(f"Reshape node target_shape {value!r} must be comma-separated integers") from None
+    else:
+        if not dims:
+            raise ValueError("Reshape node requires a target_shape")
+        if any(isinstance(dim, bool) or not isinstance(dim, int) for dim in dims):
+            raise ValueError(f"Reshape node target_shape {value!r} must be comma-separated integers")
+
+    if any(dim == 0 or dim < -1 for dim in dims) or dims.count(-1) > 1:
+        raise ValueError(f"Reshape node target_shape {value!r} must use positive sizes (with at most one -1)")
     return dims
 
 
@@ -465,12 +492,23 @@ def validate_ir_graph(graph: IRGraph) -> list[IRValidationError]:
                 )
             )
 
-    # Build adjacency list for graph traversal
+    # Build adjacency list for graph traversal and reject duplicate edges
     incoming_edges: dict[str, list[str]] = {node.id: [] for node in graph.nodes}
     outgoing_edges: dict[str, list[str]] = {node.id: [] for node in graph.nodes}
+    seen_edges: set[tuple[str, str]] = set()
 
     for edge in graph.edges:
         if edge.source_id in node_ids and edge.target_id in node_ids:
+            pair = (edge.source_id, edge.target_id)
+            if pair in seen_edges:
+                errors.append(
+                    IRValidationError(
+                        message=f"Duplicate edge from {edge.source_id} to {edge.target_id}",
+                        node_id=edge.target_id,
+                    )
+                )
+                continue
+            seen_edges.add(pair)
             incoming_edges[edge.target_id].append(edge.source_id)
             outgoing_edges[edge.source_id].append(edge.target_id)
 

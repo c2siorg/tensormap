@@ -7,7 +7,12 @@ def deep_learning_model():
     color_mode = "{{data.dataset.color_mode | default('rgb', true)}}"
     label_mode = "{{data.dataset.label_mode}}"
     if not label_mode:
-        label_mode = "categorical" if "{{data.dl_model.loss}}" == "categorical_crossentropy" else "int"
+        if "{{data.dl_model.loss}}" == "categorical_crossentropy":
+            label_mode = "categorical"
+        elif "{{data.dl_model.loss}}" == "sparse_categorical_crossentropy":
+            label_mode = "int"
+        else:
+            label_mode = "int"
 
     directory = "{{data.dataset.file_name}}"
     validation_split = 1 - ({{data.dataset.training_split | default(80, true)}} / 100)

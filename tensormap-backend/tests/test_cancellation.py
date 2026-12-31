@@ -4,6 +4,7 @@ eval skipping, and artifact protection (Fixes Issue #469).
 """
 
 from datetime import UTC, datetime
+from pathlib import Path
 from unittest.mock import MagicMock, patch
 from uuid import uuid4
 
@@ -202,8 +203,9 @@ def test_successful_job_saves_model_artifact(training_session_factory, tmp_path)
     job_id = _seed_job(training_session_factory, status=TrainingStatus.RUNNING)
 
     sio = MagicMock()
-    cb = MetricsCallback(job_id, training_session_factory, sio, loop=None)
+    cb = MetricsCallback(job_id, training_session_factory, sio, loop=None, defer_completion=True)
     model = MagicMock()
+    model.save.side_effect = lambda path: Path(path).write_bytes(b"keras")
     cb.set_model(model)
 
     with (
@@ -211,11 +213,18 @@ def test_successful_job_saves_model_artifact(training_session_factory, tmp_path)
         patch("app.services.model_export.EXPORTS_BASE", tmp_path / "exports"),
     ):
         cb.on_train_end()
+        with training_session_factory() as session:
+            job = session.get(TrainingJob, job_id)
+            assert job.status == TrainingStatus.RUNNING
+            assert job.completed_at is None
+        model.evaluate()
+        cb.finalize_training(model)
 
     # Model save was called
     model.save.assert_called_once()
+    model.evaluate.assert_called_once()
 
-    # Job status updated to COMPLETED in DB
+    # Job status is committed only after post-fit evaluation succeeds.
     with training_session_factory() as session:
         job = session.get(TrainingJob, job_id)
         assert job.status == TrainingStatus.COMPLETED
@@ -303,6 +312,34 @@ def test_train_in_thread_emits_failure_event_on_exception(training_session_facto
     assert event["steps"] is None
     assert "Dataset tensor shape mismatch" in event["error"]
     assert "Dataset tensor shape mismatch" in event["error_message"]
+
+
+def test_train_in_thread_reads_fresh_failure_status(training_session_factory):
+    """A committed model_run failure is not overwritten or emitted a second time."""
+    from app.services.training_service import _train_in_thread
+
+    job_id = _seed_job(training_session_factory, status=TrainingStatus.RUNNING)
+
+    def fail_after_committing_status(_model_name, session, **_kwargs):
+        assert session.get(TrainingJob, job_id).status == TrainingStatus.RUNNING
+        with training_session_factory() as fresh_session:
+            job = fresh_session.get(TrainingJob, job_id)
+            job.status = TrainingStatus.FAILED
+            job.error_message = "evaluation failed"
+            fresh_session.add(job)
+            fresh_session.commit()
+        raise RuntimeError("evaluation failed")
+
+    with (
+        patch("app.services.training_service.make_session", training_session_factory),
+        patch("app.services.model_run.model_run", side_effect=fail_after_committing_status),
+        patch("app.callbacks.metrics_callback.schedule_room_emit") as mock_emit,
+    ):
+        _train_in_thread("test_model", job_id, loop=None)
+
+    mock_emit.assert_not_called()
+    with training_session_factory() as session:
+        assert session.get(TrainingJob, job_id).status == TrainingStatus.FAILED
 
 
 def test_cancel_training_job_endpoint_emits_room_event(client, db_session):

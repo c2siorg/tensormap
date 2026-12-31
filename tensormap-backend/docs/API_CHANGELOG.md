@@ -137,7 +137,7 @@ and 422 when `graph_ir` does not parse. It does not use the `{success, message, 
 
 ## Pagination
 
-- CSV previews use `page` (starting at 1) and `page_size` (default 50, maximum 1000).
+- CSV previews use `page` (starting at 1) and `page_size` (default 50, maximum 1000). Value types are inferred from the whole file, not from the requested page.
 - Project lists use `offset` (starting at 0) and `limit` (default 50, range 1 to 100).
 
 ## WebSocket Events

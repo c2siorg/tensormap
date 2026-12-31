@@ -11,6 +11,7 @@ import contextlib
 import csv
 import io
 import json
+import math
 import os
 import re
 import uuid as uuid_pkg
@@ -144,7 +145,10 @@ def get_job_metrics_grouped(job_id: str, session: Session) -> list[dict]:
     ).all()
     by_epoch: dict[int, dict] = {}
     for row in rows:
-        by_epoch.setdefault(row.epoch, {"epoch": row.epoch})[row.metric_name] = row.metric_value
+        val = row.metric_value
+        if val is not None and not math.isfinite(val):
+            val = None
+        by_epoch.setdefault(row.epoch, {"epoch": row.epoch})[row.metric_name] = val
     return [by_epoch[e] for e in sorted(by_epoch)]
 
 
@@ -177,7 +181,7 @@ def export_job_metrics(job: TrainingJob, fmt: str, session: Session) -> tuple[st
             "status": job.status.value if hasattr(job.status, "value") else str(job.status),
             "metrics": metrics,
         }
-        return json.dumps(payload, indent=2), "application/json", f"{safe_name}_metrics.json"
+        return json.dumps(payload, indent=2, allow_nan=False), "application/json", f"{safe_name}_metrics.json"
 
     # CSV: collect all metric keys in order of appearance, with "epoch" first.
     fieldnames: list[str] = ["epoch"]
@@ -188,7 +192,7 @@ def export_job_metrics(job: TrainingJob, fmt: str, session: Session) -> tuple[st
                 seen.add(key)
                 fieldnames.append(key)
 
-    buf = io.StringIO()
+    buf = io.StringIO(newline="")
     writer = csv.DictWriter(buf, fieldnames=fieldnames, extrasaction="ignore")
     writer.writeheader()
     for row in metrics:

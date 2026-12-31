@@ -106,7 +106,7 @@ def add_target_service(db: Session, file_id: uuid_pkg.UUID, target: str) -> tupl
     try:
         file = db.exec(select(DataFile).where(DataFile.id == file_id)).first()
         if not file:
-            return _resp(400, False, "File doesn't exist in DB")
+            return _resp(404, False, "File doesn't exist in DB")
         csv_err = _require_csv_file(file, "target field assignment")
         if csv_err:
             return csv_err
@@ -171,11 +171,11 @@ def delete_one_target_by_id_service(db: Session, file_id: uuid_pkg.UUID) -> tupl
     """Delete the target field record for a given file."""
     file = db.exec(select(DataFile).where(DataFile.id == file_id)).first()
     if not file:
-        return _resp(400, False, "File doesn't exist in DB")
+        return _resp(404, False, "File doesn't exist in DB")
 
     target_record = db.exec(select(DataProcess).where(DataProcess.file_id == file_id)).first()
     if not target_record:
-        return _resp(400, False, "Target field doesn't exist")
+        return _resp(404, False, "Target field doesn't exist")
 
     db.delete(target_record)
     db.commit()
@@ -187,11 +187,11 @@ def get_one_target_by_id_service(db: Session, file_id: uuid_pkg.UUID) -> tuple:
     """Retrieve the target field for a single file."""
     file = db.exec(select(DataFile).where(DataFile.id == file_id)).first()
     if not file:
-        return _resp(400, False, "File doesn't exist in DB")
+        return _resp(404, False, "File doesn't exist in DB")
 
     target_record = db.exec(select(DataProcess).where(DataProcess.file_id == file_id)).first()
     if not target_record:
-        return _resp(400, False, "Target field doesn't exist")
+        return _resp(404, False, "Target field doesn't exist")
 
     data = {
         "file_name": file.file_name,
@@ -205,7 +205,7 @@ def get_data_metrics(db: Session, file_id: uuid_pkg.UUID) -> tuple:
     """Compute descriptive statistics and correlation matrix for a CSV dataset."""
     file = db.exec(select(DataFile).where(DataFile.id == file_id)).first()
     if not file:
-        return _resp(400, False, "File doesn't exist in DB")
+        return _resp(404, False, "File doesn't exist in DB")
 
     csv_err = _require_csv_file(file, "computing dataset metrics")
     if csv_err:
@@ -245,7 +245,7 @@ def get_column_stats_service(db: Session, file_id: uuid_pkg.UUID) -> tuple:
     """Compute per-column descriptive statistics for a CSV dataset."""
     file = db.exec(select(DataFile).where(DataFile.id == file_id)).first()
     if not file:
-        return _resp(400, False, "File doesn't exist in DB")
+        return _resp(404, False, "File doesn't exist in DB")
 
     csv_err = _require_csv_file(file, "computing column statistics")
     if csv_err:
@@ -290,7 +290,7 @@ def get_feature_distribution_service(db: Session, file_id: uuid_pkg.UUID) -> tup
     """Compute distribution profiles, histograms, and outlier statistics for a CSV dataset."""
     file = db.exec(select(DataFile).where(DataFile.id == file_id)).first()
     if not file:
-        return _resp(400, False, "File doesn't exist in DB")
+        return _resp(404, False, "File doesn't exist in DB")
 
     csv_err = _require_csv_file(file, "computing feature distributions")
     if csv_err:
@@ -490,7 +490,7 @@ def get_correlation_matrix(db: Session, file_id: uuid_pkg.UUID) -> tuple:
     """
     file = db.exec(select(DataFile).where(DataFile.id == file_id)).first()
     if not file:
-        return _resp(400, False, "File doesn't exist in DB")
+        return _resp(404, False, "File doesn't exist in DB")
 
     csv_err = _require_csv_file(file, "computing correlation matrix")
     if csv_err:
@@ -560,7 +560,7 @@ def get_vif_metrics(db: Session, file_id: uuid_pkg.UUID) -> tuple:
     """
     file = db.exec(select(DataFile).where(DataFile.id == file_id)).first()
     if not file:
-        return _resp(400, False, "File doesn't exist in DB")
+        return _resp(404, False, "File doesn't exist in DB")
 
     csv_err = _require_csv_file(file, "computing VIF multicollinearity metrics")
     if csv_err:
@@ -784,7 +784,7 @@ def get_file_data(db: Session, file_id: uuid_pkg.UUID, page: int = 1, page_size:
     """Read and return the paginated contents of a CSV file as JSON."""
     file = db.exec(select(DataFile).where(DataFile.id == file_id)).first()
     if not file:
-        return _resp(400, False, "Unable to open file")
+        return _resp(404, False, "Unable to open file")
 
     csv_err = _require_csv_file(file, "tabular data preview")
     if csv_err:
@@ -1134,7 +1134,7 @@ def preprocess_data(db: Session, file_id: uuid_pkg.UUID, transformations: list) 
     """Apply column transformations to a CSV, overwriting the existing file."""
     file = db.exec(select(DataFile).where(DataFile.id == file_id)).first()
     if not file:
-        return _resp(400, False, "File doesn't exist in DB")
+        return _resp(404, False, "File doesn't exist in DB")
 
     csv_err = _require_csv_file(file, "dataset preprocessing")
     if csv_err:
@@ -1260,7 +1260,7 @@ def revert_data_process_service(db: Session, file_id: uuid_pkg.UUID) -> tuple:
     """
     file = db.exec(select(DataFile).where(DataFile.id == file_id)).first()
     if not file:
-        return _resp(400, False, "File doesn't exist in DB")
+        return _resp(404, False, "File doesn't exist in DB")
 
     if file.file_type != "csv":
         return _resp(400, False, "Revert is only supported for CSV datasets")
@@ -1339,7 +1339,7 @@ def get_dataset_backup_status_service(db: Session, file_id: uuid_pkg.UUID) -> tu
     """Check if a preprocessing backup exists for a CSV file and return its metadata."""
     file = db.exec(select(DataFile).where(DataFile.id == file_id)).first()
     if not file:
-        return _resp(400, False, "File doesn't exist in DB")
+        return _resp(404, False, "File doesn't exist in DB")
 
     if file.file_type != "csv":
         return _resp(

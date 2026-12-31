@@ -37,10 +37,10 @@ def sample_file(file_id):
 
 
 class TestDeleteOneFileById:
-    def test_returns_400_when_file_not_found(self, mock_db, file_id):
+    def test_returns_404_when_file_not_found(self, mock_db, file_id):
         mock_db.exec.return_value.first.return_value = None
         body, status = delete_one_file_by_id_service(mock_db, file_id)
-        assert status == 400
+        assert status == 404
         assert body["success"] is False
 
     def test_happy_path_deletes_db_and_disk(self, mock_db, file_id, sample_file):

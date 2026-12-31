@@ -119,10 +119,10 @@ class TestRevertPreprocessService:
         assert "No preprocessing backup found" in body["message"]
 
     def test_revert_fails_when_file_not_found_in_db(self, mock_db):
-        """Revert returns 400 when file is missing from database."""
+        """Revert returns 404 when file is missing from database."""
         mock_db.exec.return_value.first.return_value = None
         body, status = revert_data_process_service(mock_db, uuid.uuid4())
-        assert status == 400
+        assert status == 404
         assert body["success"] is False
 
     def test_revert_fails_for_non_csv_file(self, mock_db, sample_file):

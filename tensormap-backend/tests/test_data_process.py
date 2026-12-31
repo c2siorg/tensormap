@@ -93,10 +93,10 @@ class TestColumnNotFound:
         assert status_code == 422
         assert "ghost_col" in result["message"]
 
-    def test_file_not_found_in_db_returns_400(self):
+    def test_file_not_found_in_db_returns_404(self):
         db = MagicMock()
         db.exec.return_value.first.return_value = None
         items = [TransformationItem(transformation="Drop Column", feature="age")]
         _, status_code = preprocess_data(db, uuid.uuid4(), items)
 
-        assert status_code == 400
+        assert status_code == 404

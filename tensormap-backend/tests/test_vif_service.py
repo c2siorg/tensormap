@@ -35,7 +35,7 @@ class TestVIFService:
     def test_file_not_found_in_db(self):
         db = _make_db(None)
         body, status = get_vif_metrics(db, file_id=FILE_ID)
-        assert status == 400
+        assert status == 404
         assert body["success"] is False
         assert "doesn't exist" in body["message"]
 

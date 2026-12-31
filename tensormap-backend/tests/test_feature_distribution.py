@@ -154,12 +154,12 @@ def test_mixed_dataset(tmp_path):
     assert cols["score"]["is_numeric"] is True
 
 
-def test_unknown_file_returns_400():
-    """Verify non-existent database record returns 400."""
+def test_unknown_file_returns_404():
+    """Verify non-existent database record returns 404."""
     db = MagicMock()
     db.exec.return_value.first.return_value = None
     body, status = get_feature_distribution_service(db, uuid.uuid4())
-    assert status == 400
+    assert status == 404
     assert body["success"] is False
 
 

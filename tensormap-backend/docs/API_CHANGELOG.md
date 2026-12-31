@@ -29,6 +29,8 @@
 | POST | /api/v1/data/process/revert/{file_id} | Revert dataset to pre-processed state |
 | GET | /api/v1/data/process/backup/{file_id} | Check preprocessing backup status |
 
+All data upload and data process endpoints that take a `file_id` return 404 when the dataset does not exist. The target endpoints also return 404 when the dataset has no target. Some of them returned 400 before.
+
 ### Project
 | Method | Endpoint | Description |
 |--------|----------|-------------|

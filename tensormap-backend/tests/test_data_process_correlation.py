@@ -59,10 +59,10 @@ class TestGetCorrelationMatrix:
         assert "CSV" in body["message"]
 
     def test_file_not_found_in_db(self):
-        """Returns 400 when the file_id is not in the database."""
+        """Returns 404 when the file_id is not in the database."""
         db = _make_db(None)
         body, status = get_correlation_matrix(db, file_id=FILE_ID)
-        assert status == 400
+        assert status == 404
         assert body["success"] is False
 
     @patch(_FILE_PATH_PATCH, return_value=_FAKE_PATH)

@@ -515,10 +515,10 @@ class TestProjectPaginationAndDeleteGuards:
         other = tmp_path / "other"
         other.mkdir()
         (other / "keep.png").write_bytes(b"png")
+        (tmp_path / "images.zip").write_bytes(b"zip")
+        links = ("data.csv", "images.zip.bak", "my_model.json")
         try:
             (tmp_path / "images").symlink_to(other, target_is_directory=True)
-            (tmp_path / "images.zip").write_bytes(b"zip")
-            links = ("data.csv", "images.zip.bak", "my_model.json")
             for name in links:
                 target = tmp_path / f"other-{name}"
                 target.write_text("keep")

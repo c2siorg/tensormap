@@ -64,6 +64,15 @@ def _safe_std(values: np.ndarray) -> float | None:
     return result if math.isfinite(result) else None
 
 
+def _format_bin_edge(value: float) -> str:
+    """Keep two decimals when they represent the actual boundary exactly."""
+    text = str(value)
+    if "e" in text:
+        return text
+    fixed = f"{value:.2f}"
+    return fixed if float(fixed) == value else text
+
+
 def _compute_numeric_psi(
     vals_base: np.ndarray, vals_target: np.ndarray, n_bins: int | None = None
 ) -> tuple[float, list[dict]]:
@@ -106,9 +115,11 @@ def _compute_numeric_psi(
     distribution_bins = []
 
     for i in range(len(base_counts)):
-        b_start = round(float(bin_edges[i]), 4)
-        b_end = round(float(bin_edges[i + 1]), 4)
-        label = f"[{b_start:.2f}, {b_end:.2f}]" if i == 0 else f"({b_start:.2f}, {b_end:.2f}]"
+        b_start = float(bin_edges[i])
+        b_end = float(bin_edges[i + 1])
+        # np.histogram includes the right edge only in the last bin.
+        closing = "]" if i == len(base_counts) - 1 else ")"
+        label = f"[{_format_bin_edge(b_start)}, {_format_bin_edge(b_end)}{closing}"
 
         b_pct_raw = base_counts[i] / n_base
         t_pct_raw = target_counts[i] / n_target

@@ -487,3 +487,28 @@ def test_compute_numeric_psi_ordinary_integers_unchanged_by_target_max():
     assert [b["bin_start"] for b in bins_normal] == [b["bin_start"] for b in bins_large_target]
     assert [b["bin_end"] for b in bins_normal[:-1]] == [b["bin_end"] for b in bins_large_target[:-1]]
     assert bins_large_target[-1]["bin_end"] == 275.0
+
+
+def test_numeric_psi_labels_include_left_edge_and_final_maximum():
+    from app.services.dataset_drift import _compute_numeric_psi
+
+    baseline = np.array([0.0, 1.0, 2.0, 3.0, 4.0])
+    target = np.array([2.0, 2.0, 4.0])
+    _, bins = _compute_numeric_psi(baseline, target, n_bins=2)
+
+    assert [b["bin_label"] for b in bins] == ["[0.00, 2.00)", "[2.00, 4.00]"]
+    assert [b["baseline_count"] for b in bins] == [2, 3]
+    assert [b["target_count"] for b in bins] == [0, 3]
+
+
+def test_numeric_psi_preserves_small_bin_boundaries():
+    from app.services.dataset_drift import _compute_numeric_psi
+
+    values = np.array([1e-6, 2e-6, 3e-6])
+    _, bins = _compute_numeric_psi(values, values, n_bins=2)
+
+    assert [b["bin_start"] for b in bins] == [1e-6, 2e-6]
+    assert [b["bin_end"] for b in bins] == [2e-6, 3e-6]
+    for b in bins:
+        bounds = b["bin_label"][1:-1].split(", ")
+        assert list(map(float, bounds)) == [b["bin_start"], b["bin_end"]]

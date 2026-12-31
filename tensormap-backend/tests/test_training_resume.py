@@ -533,3 +533,50 @@ def test_latest_checkpoint_skips_symlinks(export_base):
     result = latest_checkpoint("job-sym", export_base)
     assert result is not None
     assert result[1] == 1
+
+
+def test_checkpoint_callback_handles_missing_steps_and_resets_flag(export_base):
+    """Missing params['steps'] does not raise KeyError and epoch_interrupted resets per epoch."""
+    callback = LatestCheckpointCallback("job-steps", export_base=export_base)
+    model = _FakeModel()
+    model.stop_training = True
+    callback.set_model(model)
+    callback.params = {}
+
+    callback.on_epoch_begin(0)
+    callback.on_train_batch_end(0)
+    assert callback.epoch_interrupted is True
+    callback.on_epoch_end(0)
+    assert latest_checkpoint("job-steps", export_base) is None
+
+    model.stop_training = False
+    callback.on_epoch_begin(1)
+    assert callback.epoch_interrupted is False
+    callback.on_epoch_end(1)
+    saved = latest_checkpoint("job-steps", export_base)
+    assert saved is not None
+    assert saved[1] == 2
+
+
+def test_resume_state_false_when_checkpoint_reaches_total_epochs(export_base):
+    """Jobs that already checkpointed the final epoch must not be advertised as resumable."""
+    _write_checkpoint(export_base, "job-done", 5)
+    job = MagicMock(spec=TrainingJob)
+    job.id = "job-done"
+    job.status = TrainingStatus.FAILED
+    job.reproducibility = {"training_config": {"epochs": 5}}
+
+    state = training_resume.resume_state(job)
+    assert state == {"checkpoint_epoch": 5, "resumable": False}
+
+
+def test_resume_state_true_when_checkpoint_before_total_epochs(export_base):
+    """Jobs with remaining epochs remain resumable."""
+    _write_checkpoint(export_base, "job-partial", 3)
+    job = MagicMock(spec=TrainingJob)
+    job.id = "job-partial"
+    job.status = TrainingStatus.CANCELLED
+    job.reproducibility = {"training_config": {"epochs": 5}}
+
+    state = training_resume.resume_state(job)
+    assert state == {"checkpoint_epoch": 3, "resumable": True}

@@ -89,16 +89,8 @@ def _validate_resume_against_snapshot(db: Session, job: TrainingJob, model: Mode
             "Start a new training run instead.",
         )
 
-    raw_epochs = config.get("epochs")
-    if isinstance(raw_epochs, bool) or (
-        isinstance(raw_epochs, float) and (not math.isfinite(raw_epochs) or not raw_epochs.is_integer())
-    ):
-        raise AppException(409, "The job snapshot does not record a usable epoch count.")
-    try:
-        total_epochs = int(raw_epochs)
-    except (TypeError, ValueError):
-        raise AppException(409, "The job snapshot does not record a usable epoch count.") from None
-    if total_epochs <= 0:
+    total_epochs = _parse_total_epochs(config.get("epochs"))
+    if total_epochs is None:
         raise AppException(409, "The job snapshot does not record a usable epoch count.")
     return total_epochs
 
@@ -186,10 +178,33 @@ def mark_resume_launch_failed(db: Session, job_id: str, error: str) -> None:
     db.commit()
 
 
+def _parse_total_epochs(raw_epochs: Any) -> int | None:
+    """Return a positive integer epoch count, or None if missing or invalid."""
+    if isinstance(raw_epochs, bool) or (
+        isinstance(raw_epochs, float) and (not math.isfinite(raw_epochs) or not raw_epochs.is_integer())
+    ):
+        return None
+    try:
+        total_epochs = int(raw_epochs)
+    except (TypeError, ValueError):
+        return None
+    return total_epochs if total_epochs > 0 else None
+
+
 def resume_state(job: TrainingJob) -> dict[str, Any]:
     """Return checkpoint metadata for the training-job read endpoint."""
     checkpoint = latest_checkpoint(job.id)
+    checkpoint_epoch = checkpoint[1] if checkpoint else None
+    resumable = job.status in RESUMABLE_STATUSES and checkpoint_epoch is not None
+
+    if resumable and isinstance(job.reproducibility, dict):
+        config = job.reproducibility.get("training_config")
+        if isinstance(config, dict):
+            total_epochs = _parse_total_epochs(config.get("epochs"))
+            if total_epochs is not None and checkpoint_epoch >= total_epochs:
+                resumable = False
+
     return {
-        "checkpoint_epoch": checkpoint[1] if checkpoint else None,
-        "resumable": job.status in RESUMABLE_STATUSES and checkpoint is not None,
+        "checkpoint_epoch": checkpoint_epoch,
+        "resumable": resumable,
     }

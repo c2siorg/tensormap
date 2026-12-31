@@ -515,13 +515,18 @@ class TestProjectPaginationAndDeleteGuards:
         other = tmp_path / "other"
         other.mkdir()
         (other / "keep.png").write_bytes(b"png")
-        (tmp_path / "images").symlink_to(other, target_is_directory=True)
-        (tmp_path / "images.zip").write_bytes(b"zip")
-        links = ("data.csv", "images.zip.bak", "my_model.json")
-        for name in links:
-            target = tmp_path / f"other-{name}"
-            target.write_text("keep")
-            (tmp_path / name).symlink_to(target)
+        try:
+            (tmp_path / "images").symlink_to(other, target_is_directory=True)
+            (tmp_path / "images.zip").write_bytes(b"zip")
+            links = ("data.csv", "images.zip.bak", "my_model.json")
+            for name in links:
+                target = tmp_path / f"other-{name}"
+                target.write_text("keep")
+                (tmp_path / name).symlink_to(target)
+        except (OSError, NotImplementedError) as exc:
+            if isinstance(exc, OSError) and getattr(exc, "winerror", None) != 1314:
+                raise
+            pytest.skip("symlinks require elevated privileges on this OS")
 
         sample_model.id = None
         mock_db.get.return_value = sample_project

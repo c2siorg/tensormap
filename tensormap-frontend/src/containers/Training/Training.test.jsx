@@ -7,7 +7,8 @@ import Training from "./Training";
 import { formatLossLabel } from "../../constants/lossOptions";
 
 vi.mock("../../services/ModelServices", () => ({
-  download_code: vi.fn(),
+  download_code: vi.fn().mockResolvedValue(undefined),
+  downloadTrainingProject: vi.fn().mockResolvedValue(undefined),
   runModel: vi.fn(),
   resumeModelTraining: vi.fn(),
   getTrainingHistory: vi.fn(),
@@ -47,6 +48,8 @@ vi.mock("@/components/training/ReproducibilityDetails", () => ({ default: () => 
 
 import {
   deleteModel,
+  download_code,
+  downloadTrainingProject,
   getTrainingHistory,
   runModel,
   updateTrainingConfig,
@@ -253,6 +256,13 @@ describe("Training page dataset quality gating", () => {
     getAllFiles.mockResolvedValue([CSV_FILE]);
     updateTrainingConfig.mockResolvedValue({ success: true });
     runModel.mockResolvedValue({ job_id: "job-1" });
+    getTrainingJobs.mockResolvedValue({ data: { data: [] } });
+    getDatasetQualityReport.mockResolvedValue({
+      status: "clean",
+      can_train: true,
+      summary: { rows: 3, columns: 2, missing_values: 0 },
+      issues: [],
+    });
   });
 
   async function saveTrainingConfig(user) {
@@ -279,6 +289,30 @@ describe("Training page dataset quality gating", () => {
     expect(trainButton).toBeDisabled();
     await user.click(trainButton);
     expect(runModel).not.toHaveBeenCalled();
+  });
+
+  it("downloads a saved CSV training project before any training run", async () => {
+    const user = userEvent.setup();
+    renderTraining();
+    await saveTrainingConfig(user);
+
+    await user.click(await screen.findByRole("button", { name: "Download Training Project" }));
+    expect(downloadTrainingProject).toHaveBeenCalledWith("demo", "p1");
+    expect(runModel).not.toHaveBeenCalled();
+
+    await user.click(screen.getByRole("button", { name: "Download Code" }));
+    expect(download_code).toHaveBeenCalledWith("demo", "p1");
+  });
+
+  it("downloads a persisted CSV training project after opening Training", async () => {
+    const user = userEvent.setup();
+    getTrainingHistory.mockResolvedValue([{ ...SAVED_MODEL, training_project_available: true }]);
+    renderTraining();
+    await selectSavedModel(user);
+
+    await user.click(screen.getByRole("button", { name: "Download Training Project" }));
+    expect(downloadTrainingProject).toHaveBeenCalledWith("demo", "p1");
+    expect(updateTrainingConfig).not.toHaveBeenCalled();
   });
 
   it("disables Train and does not start when the current report blocks training", async () => {

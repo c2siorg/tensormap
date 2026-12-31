@@ -9,6 +9,7 @@ A web application for visually creating machine learning algorithms via drag-and
 
 - Drag-and-drop neural network design using ReactFlow
 - Reverse engineer visual models to TensorFlow Python code
+- Download a standalone training project for a saved CSV classifier
 - Live training progress over WebSocket, with optional early stopping and learning rate reduction when a metric plateaus
 - Recent runs with controls to cancel active jobs or resume failed and cancelled jobs from a saved checkpoint
 - Automated hyperparameter tuning (Grid and Random search) with real-time trial progression
@@ -70,6 +71,22 @@ npm start
 ```
 
 The frontend reads the backend addresses from `VITE_API_BASE_URL` and `VITE_WS_URL`. See the [frontend README](tensormap-frontend/README.md).
+
+### Train an exported CSV classifier
+
+In the Training tab, select a CSV classifier with a saved configuration and click
+**Download Training Project**. Extract the ZIP and open a fresh Python 3.12 environment.
+The CPU export has been tested on Windows x86-64 with the Microsoft Visual C++
+Redistributable. Installation requires compatible wheels for your platform.
+
+```bash
+python -m pip install --only-binary=:all: -r requirements.txt
+python train.py --data /path/to/your.csv
+```
+
+Use the CSV you configured in TensorMap. For a dataset changed in the Process tab, download
+its current CSV from that tab. The exported project trains from the bundled architecture and
+saves `trained_model.keras` in the extracted folder.
 
 ## Branch Protection Rules
 

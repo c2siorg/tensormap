@@ -18,7 +18,12 @@ from sqlmodel import Session, select
 
 import app.shared.errors as errors
 from app.models import DataFile, ModelBasic, ModelConfigs, TrainingJob
-from app.services.code_generation import CodeGenerationError, generate_code
+from app.services.code_generation import (
+    CodeGenerationError,
+    generate_code,
+    has_model_name_alias,
+    has_training_project_config,
+)
 from app.services.model_generation import model_generation
 from app.services.model_run import ModelRunError, model_run
 from app.shared.constants import (
@@ -191,7 +196,7 @@ def _persist_model_record_and_json(
         logger.exception("Error writing model file")
         return _resp(400, False, "Model validated but failed to save")
 
-    replaced = False
+    reserved = False
     try:
         db.add(model)
         db.flush()
@@ -200,15 +205,22 @@ def _persist_model_record_and_json(
             cfg.model_id = model.id
         db.add_all(configs)
         db.flush()
+        # The DB treats case variants as different names on some installations,
+        # but they may resolve to the same file on disk.
+        try:
+            with open(model_path, "xb"):
+                reserved = True
+        except FileExistsError:
+            db.rollback()
+            return _resp(400, False, "Model name already used. Use a different name")
         os.replace(tmp_path, model_path)
-        replaced = True
+        tmp_path = None
         db.commit()
     except IntegrityError as e:
         db.rollback()
-        cleanup_target = model_path if replaced else tmp_path
-        if cleanup_target is not None:
+        if reserved:
             with contextlib.suppress(OSError):
-                os.remove(cleanup_target)
+                os.remove(model_path)
         logger.exception("IntegrityError saving model: %s", str(e))
         for error in errors.err_msgs:
             if error in str(e):
@@ -216,12 +228,15 @@ def _persist_model_record_and_json(
         return _resp(400, False, "Model saving failed. Please recheck the model configs")
     except Exception as e:
         db.rollback()
-        cleanup_target = model_path if replaced else tmp_path
-        if cleanup_target is not None:
+        if reserved:
             with contextlib.suppress(OSError):
-                os.remove(cleanup_target)
+                os.remove(model_path)
         logger.exception("Unexpected error saving model: %s", str(e))
         return _resp(500, False, "Model saving failed. Please try again.")
+    finally:
+        if tmp_path is not None:
+            with contextlib.suppress(OSError):
+                os.remove(tmp_path)
 
     return None
 
@@ -888,12 +903,12 @@ def get_training_history_service(
     """Return a paginated list of models with enriched metadata for training history view."""
     if offset < 0 or not (1 <= limit <= 200):
         return _resp(400, False, "Invalid pagination parameters: offset must be >= 0 and limit between 1 and 200")
-    base_filter = select(ModelBasic).order_by(ModelBasic.created_on.desc())
+    base_filter = select(ModelBasic, DataFile).outerjoin(DataFile, ModelBasic.file_id == DataFile.id)
     if project_id is not None:
         base_filter = base_filter.where(ModelBasic.project_id == project_id)
 
     total = db.exec(select(func.count()).select_from(base_filter.subquery())).one()
-    models = db.exec(base_filter.offset(offset).limit(limit)).all()
+    models = db.exec(base_filter.order_by(ModelBasic.created_on.desc()).offset(offset).limit(limit)).all()
 
     data = [
         {
@@ -907,8 +922,14 @@ def get_training_history_service(
             "class_weight_mode": m.class_weight_mode,
             "training_split": m.training_split,
             "batch_size": m.batch_size,
+            "training_project_available": (
+                file is not None
+                and file.file_type == "csv"
+                and (file.project_id is None or file.project_id == m.project_id)
+                and has_training_project_config(m)
+            ),
         }
-        for m in models
+        for m, file in models
     ]
 
     body = {"success": True, "message": "Training history generated successfully.", "data": data}
@@ -1005,6 +1026,9 @@ def clone_model_service(
     target_project_id = project_id if project_id is not None else source.project_id
     if project_id is not None and not db.get(Project, project_id):
         return _resp(404, False, "Target project not found")
+
+    if has_model_name_alias(source, db):
+        return _resp(409, False, "Source model name conflicts with another saved model")
 
     raw_src_path = os.path.join(MODEL_GENERATION_LOCATION, source.model_name + MODEL_GENERATION_TYPE)
     if os.path.islink(raw_src_path):

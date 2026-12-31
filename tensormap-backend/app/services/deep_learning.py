@@ -7,7 +7,7 @@ import re
 import tempfile
 import uuid as uuid_pkg
 from collections import defaultdict, deque
-from datetime import UTC
+from datetime import UTC, datetime
 from importlib import import_module
 from typing import Any
 
@@ -1069,6 +1069,228 @@ def clone_model_service(
             "include_training_config": include_training_config,
             "copied_configs_count": len(cloned_configs),
             "copied_model_file": True,
+        },
+    )
+
+
+MODEL_TEMPLATE_SCHEMA_VERSION = "1.0"
+_PORTABLE_TRAINING_FIELDS = ("optimizer", "metric", "epochs", "batch_size", "loss", "class_weight_mode")
+
+
+def _ir_to_reactflow(graph_ir: Any, model_name: str) -> dict[str, Any]:
+    """Convert an IRGraph into a ReactFlow-compatible graph_json dict."""
+    nodes = [
+        {
+            "id": node.id,
+            "type": node.node_params.layer_type,
+            "data": {"params": node.node_params.model_dump(exclude={"layer_type"})},
+            "position": (
+                {"x": node.position.get("x", 0.0), "y": node.position.get("y", 0.0)}
+                if isinstance(node.position, dict)
+                else {"x": 0.0, "y": 0.0}
+            ),
+        }
+        for node in graph_ir.nodes
+    ]
+    edges = [{"source": edge.source_id, "target": edge.target_id} for edge in graph_ir.edges]
+    return {"nodes": nodes, "edges": edges, "model_name": model_name}
+
+
+def export_model_template_service(db: Session, model_id: int) -> tuple:
+    """Export a saved model as a portable, project-independent architecture template JSON."""
+    model = db.get(ModelBasic, model_id)
+    if not model:
+        return _resp(404, False, "Model not found")
+
+    graph_json = copy.deepcopy(model.graph_json)
+    graph_ir = copy.deepcopy(model.graph_ir)
+    if graph_json is None and graph_ir is None:
+        configs = db.exec(select(ModelConfigs).where(ModelConfigs.model_id == model.id)).all()
+        if configs:
+            try:
+                reconstructed = _unflatten_model_configs(configs)
+                graph_json = _extract_graph(reconstructed)
+            except Exception:
+                logger.warning("Failed to reconstruct legacy graph_json for template export model_id=%s", model_id)
+        if not graph_json:
+            return _resp(400, False, "Model has no exportable graph architecture.")
+
+    training_config = {
+        field: getattr(model, field) for field in _PORTABLE_TRAINING_FIELDS if getattr(model, field, None) is not None
+    }
+    template = {
+        "schema_version": MODEL_TEMPLATE_SCHEMA_VERSION,
+        "model_name": model.model_name,
+        "model_type": model.model_type,
+        "graph_json": graph_json,
+        "graph_ir": graph_ir,
+        "training_config": training_config,
+        "exported_at": datetime.now(UTC).isoformat(),
+    }
+    return _resp(200, True, f"Model template exported for '{model.model_name}'", template)
+
+
+def import_model_template_service(
+    db: Session,
+    *,
+    model_name: str,
+    project_id: uuid_pkg.UUID | None = None,
+    schema_version: str = MODEL_TEMPLATE_SCHEMA_VERSION,
+    model_type: int | None = None,
+    graph_json: dict[str, Any] | None = None,
+    graph_ir: dict[str, Any] | None = None,
+    training_config: dict[str, Any] | None = None,
+) -> tuple:
+    """Import a portable model architecture template, validating and persisting its Keras JSON."""
+    from pydantic import ValidationError
+
+    from app.ir.schema import IRGraph
+    from app.ir.translator import reactflow_to_ir
+    from app.models.project import Project
+    from app.schemas.deep_learning import TemplateTrainingConfig
+
+    if schema_version != MODEL_TEMPLATE_SCHEMA_VERSION:
+        return _resp(
+            400,
+            False,
+            f"Unsupported template schema_version {schema_version!r}. Expected {MODEL_TEMPLATE_SCHEMA_VERSION!r}.",
+        )
+
+    try:
+        clean_name = _sanitize_model_name(model_name)
+    except ValueError as e:
+        return _resp(400, False, str(e))
+
+    if graph_json is None and graph_ir is None:
+        return _resp(400, False, "Template must include at least one of 'graph_json' or 'graph_ir'.")
+
+    if graph_json is not None and not isinstance(graph_json, dict):
+        return _resp(400, False, "graph_json must be a JSON object.")
+
+    for candidate in (graph_json, graph_ir):
+        size_err = _validate_graph_size(candidate)
+        if size_err:
+            return _resp(413, False, size_err)
+
+    validated_training_config: dict[str, Any] = {}
+    if training_config is not None:
+        if not isinstance(training_config, dict):
+            return _resp(400, False, "training_config must be a JSON object.")
+        try:
+            validated_tc = TemplateTrainingConfig.model_validate(training_config)
+        except ValidationError as e:
+            return _resp(400, False, f"Invalid training_config in template: {e.error_count()} validation error(s).")
+        validated_training_config = validated_tc.model_dump(exclude_none=True, mode="json")
+
+    ir_obj = None
+    validated_ir = None
+    ir_sourced = graph_ir is not None
+    effective_graph_json = copy.deepcopy(graph_json) if graph_json is not None else None
+
+    if graph_ir is not None:
+        try:
+            ir_obj = IRGraph.model_validate(graph_ir)
+        except ValidationError as e:
+            return _resp(400, False, f"Invalid graph_ir in template: {e.error_count()} validation error(s).")
+        blocking = _blocking_ir_errors(ir_obj)
+        if blocking:
+            return _resp(400, False, "; ".join(blocking))
+        validated_ir = ir_obj.model_dump()
+        if effective_graph_json is not None:
+            try:
+                json_ir = reactflow_to_ir(effective_graph_json)
+            except Exception:
+                return _resp(400, False, "Invalid graph_json: does not match the provided graph_ir.")
+            ir_nodes = {(n.id, n.node_params.layer_type) for n in ir_obj.nodes}
+            json_nodes = {(n.id, n.node_params.layer_type) for n in json_ir.nodes}
+            ir_edges = {(e.source_id, e.target_id) for e in ir_obj.edges}
+            json_edges = {(e.source_id, e.target_id) for e in json_ir.edges}
+            if ir_nodes != json_nodes or ir_edges != json_edges:
+                return _resp(400, False, "graph_json does not match graph_ir.")
+        else:
+            effective_graph_json = _ir_to_reactflow(ir_obj, clean_name)
+    elif effective_graph_json is not None:
+        try:
+            ir_obj = reactflow_to_ir(effective_graph_json)
+        except Exception as e:
+            logger.warning("Template graph_json IR translation failed (falling back to legacy): %s", str(e))
+            ir_obj = None
+        else:
+            blocking = _blocking_ir_errors(ir_obj)
+            if blocking:
+                return _resp(400, False, "; ".join(blocking))
+            validated_ir = ir_obj.model_dump()
+
+    existing = db.exec(select(ModelBasic).where(ModelBasic.model_name == clean_name)).first()
+    if existing:
+        return _resp(409, False, f"Model name '{clean_name}' is already in use")
+
+    if project_id is not None and not db.get(Project, project_id):
+        return _resp(404, False, "Target project not found")
+
+    # Build and validate the Keras model JSON (same path as model_save_service)
+    model_generated = None
+    if ir_obj is not None:
+        try:
+            from app.generators.tensorflow_generator import TensorFlowGenerator
+
+            keras_model = TensorFlowGenerator().build_model(ir_obj)
+            model_generated = json.loads(keras_model.to_json())
+        except Exception as e:
+            if ir_sourced:
+                return _resp(400, False, f"Failed to build model from graph_ir: {e}")
+            logger.warning("Template import IR generator failed, falling back to legacy: %s", str(e))
+            model_generated = None
+
+    if model_generated is None and effective_graph_json is not None and not ir_sourced:
+        try:
+            model_generated = model_generation(model_params=effective_graph_json)
+        except ValueError as e:
+            return _resp(400, False, str(e))
+        except (KeyError, TypeError):
+            logger.exception("Unexpected internal error generating model from template")
+            return _resp(500, False, "Model generation failed due to an internal error. Please try again.")
+
+    if model_generated is None:
+        return _resp(400, False, "Could not build a valid Keras model from the provided template.")
+
+    try:
+        tf_module = _get_tensorflow()
+        tf_module.keras.models.model_from_json(json.dumps(model_generated))
+    except Exception as e:
+        logger.error("Template model validation error: %s", str(e))
+        for error in errors.err_msgs:
+            if error in str(e):
+                return _resp(400, False, errors.err_msgs[error])
+        return _resp(400, False, "Model validation failed. Please recheck the template graph.")
+
+    imported = ModelBasic(
+        model_name=clean_name,
+        project_id=project_id,
+        model_type=model_type,
+        graph_json=effective_graph_json,
+        graph_ir=validated_ir,
+    )
+    for field in _PORTABLE_TRAINING_FIELDS:
+        if field in validated_training_config:
+            setattr(imported, field, validated_training_config[field])
+
+    err_resp = _persist_model_record_and_json(db, imported, [], clean_name, model_generated)
+    if err_resp is not None:
+        return err_resp
+
+    db.refresh(imported)
+    logger.info("Imported model template '%s' (id=%s)", imported.model_name, imported.id)
+    return _resp(
+        201,
+        True,
+        f"Model template imported as '{imported.model_name}'",
+        {
+            "id": imported.id,
+            "model_name": imported.model_name,
+            "project_id": str(imported.project_id) if imported.project_id else None,
+            "model_type": imported.model_type,
+            "schema_version": MODEL_TEMPLATE_SCHEMA_VERSION,
         },
     )
 

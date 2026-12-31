@@ -132,7 +132,7 @@ class TestAddTargetService:
 
         body, status = add_target_service(mock_db, file_id, "species")
 
-        assert status == 400
+        assert status == 404
         assert body["success"] is False
         assert "doesn't exist" in body["message"]
 
@@ -204,7 +204,7 @@ class TestGetOneTargetByIdService:
 
         body, status = get_one_target_by_id_service(mock_db, file_id)
 
-        assert status == 400
+        assert status == 404
         assert body["success"] is False
 
     def test_target_not_found(self, mock_db, file_id, sample_file):
@@ -215,7 +215,7 @@ class TestGetOneTargetByIdService:
 
         body, status = get_one_target_by_id_service(mock_db, file_id)
 
-        assert status == 400
+        assert status == 404
         assert "doesn't exist" in body["message"]
 
 
@@ -243,7 +243,7 @@ class TestDeleteOneTargetByIdService:
 
         body, status = delete_one_target_by_id_service(mock_db, file_id)
 
-        assert status == 400
+        assert status == 404
         assert body["success"] is False
 
     def test_target_not_found(self, mock_db, file_id, sample_file):
@@ -254,7 +254,7 @@ class TestDeleteOneTargetByIdService:
 
         body, status = delete_one_target_by_id_service(mock_db, file_id)
 
-        assert status == 400
+        assert status == 404
         assert "doesn't exist" in body["message"]
 
 
@@ -381,7 +381,7 @@ class TestGetDataMetrics:
 
         body, status = get_data_metrics(mock_db, file_id)
 
-        assert status == 400
+        assert status == 404
         assert body["success"] is False
 
     @patch("app.services.data_process.get_settings")
@@ -743,7 +743,7 @@ class TestGetFileData:
 
         body, status = get_file_data(mock_db, file_id)
 
-        assert status == 400
+        assert status == 404
         assert body["success"] is False
 
     @patch("app.services.data_process.get_settings")
@@ -1026,7 +1026,7 @@ class TestPreprocessData:
 
         body, status = preprocess_data(mock_db, file_id, [])
 
-        assert status == 400
+        assert status == 404
         assert body["success"] is False
 
     @patch("app.services.data_process.get_settings")

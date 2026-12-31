@@ -338,7 +338,7 @@ def delete_one_file_by_id_service(db: Session, file_id: uuid_pkg.UUID) -> tuple:
     try:
         file = db.exec(select(DataFile).where(DataFile.id == file_id)).first()
         if not file:
-            return _resp(400, False, "File not in the DB")
+            return _resp(404, False, "File not in the DB")
 
         real_upload = os.path.realpath(upload_folder)
         file_path = os.path.realpath(os.path.join(real_upload, file.disk_name))

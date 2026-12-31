@@ -3,6 +3,7 @@ import io
 import json
 import math
 import os
+import re
 import shutil
 import uuid as uuid_pkg
 from collections.abc import Callable
@@ -1040,6 +1041,15 @@ def _drop_missing_rows(df: pd.DataFrame, col: str, _params: dict | None) -> pd.D
     return df
 
 
+_LEADING_ZERO_RE = re.compile(r"^-?0[0-9]+$")
+
+
+def _has_leading_zeros(series: pd.Series) -> bool:
+    """Return True if any non-null string value has significant leading zeros (e.g. '02139')."""
+    non_null = series.dropna().astype(str).str.strip()
+    return bool(non_null.str.match(_LEADING_ZERO_RE).any())
+
+
 def _fill_missing(df: pd.DataFrame, col: str, params: dict | None) -> pd.DataFrame:
     strategy = (params or {}).get("strategy")
     if strategy is not None and not isinstance(strategy, str):
@@ -1195,6 +1205,39 @@ def preprocess_data(db: Session, file_id: uuid_pkg.UUID, transformations: list) 
                     f"Cannot apply '{t.transformation}' to active target column '{t.feature}' "
                     f"(referenced by {sources_str}). Reassign or remove the target field first.",
                 )
+
+        # Preserve raw string representation for Fill Missing Values columns that
+        # contain zero-padded integer-like values (e.g. ZIP codes '02139') when
+        # using an explicit 'mode' or 'constant' strategy, unless a subsequent
+        # numeric transform in the same request requires numeric dtype.
+        # Guard isinstance(strategy, str) so non-string strategies (list/dict)
+        # reach _fill_missing and return 422 instead of raising TypeError.
+        numeric_transform_cols = {
+            t.feature
+            for t in transformations
+            if t.transformation
+            in (
+                "Min-Max Normalization",
+                "Z-score Standardization",
+                "Log Transform",
+                "Square Root Transform",
+                "Clip Outliers",
+            )
+        }
+        fill_preserve_cols = [
+            t.feature
+            for t in transformations
+            if t.transformation == "Fill Missing Values"
+            and t.feature in df.columns
+            and t.feature not in numeric_transform_cols
+            and isinstance((t.params or {}).get("strategy"), str)
+            and (t.params or {}).get("strategy") in ("mode", "constant")
+        ]
+        if fill_preserve_cols:
+            raw_df = pd.read_csv(file_path, usecols=list(dict.fromkeys(fill_preserve_cols)), dtype=str)
+            for col in raw_df.columns:
+                if _has_leading_zeros(raw_df[col]):
+                    df[col] = raw_df[col]
 
         # Apply transformations sequentially in-memory
         for t in transformations:

@@ -1113,6 +1113,101 @@ class TestPreprocessData:
         assert pd.isna(saved[1])
         assert saved[2] == 1.0
 
+    @patch("app.services.data_process.get_settings")
+    def test_fill_missing_mode_preserves_leading_zeros(self, mock_settings, mock_db, file_id, sample_file, tmp_path):
+        """Fill Missing Values (mode) must not strip leading zeros from values like ZIP codes."""
+        csv_path = tmp_path / "zips.csv"
+        csv_path.write_text("customer,zip\nAsha,02139\nBen,\nCara,00501\nDev,02139\n", encoding="utf-8")
+        sample_file.disk_name = "zips.csv"
+        mock_settings.return_value.upload_folder = str(tmp_path)
+        mock_db.exec.return_value.first.side_effect = [sample_file, None]
+
+        t = MagicMock()
+        t.transformation = "Fill Missing Values"
+        t.feature = "zip"
+        t.params = {"strategy": "mode"}
+
+        body, status = preprocess_data(mock_db, file_id, [t])
+
+        assert status == 200
+        assert body["success"] is True
+        result = pd.read_csv(csv_path, dtype=str)
+        assert list(result["zip"]) == ["02139", "02139", "00501", "02139"]
+
+    @patch("app.services.data_process.get_settings")
+    def test_fill_missing_constant_preserves_leading_zeros(
+        self, mock_settings, mock_db, file_id, sample_file, tmp_path
+    ):
+        """Fill Missing Values (constant='00000') must preserve leading zeros in the filled CSV."""
+        csv_path = tmp_path / "zips.csv"
+        csv_path.write_text("customer,zip\nAsha,02139\nBen,\nCara,00501\n", encoding="utf-8")
+        sample_file.disk_name = "zips.csv"
+        mock_settings.return_value.upload_folder = str(tmp_path)
+        mock_db.exec.return_value.first.side_effect = [sample_file, None]
+
+        t = MagicMock()
+        t.transformation = "Fill Missing Values"
+        t.feature = "zip"
+        t.params = {"strategy": "constant", "fill_value": "00000"}
+
+        body, status = preprocess_data(mock_db, file_id, [t])
+
+        assert status == 200
+        assert body["success"] is True
+        result = pd.read_csv(csv_path, dtype=str)
+        assert list(result["zip"]) == ["02139", "00000", "00501"]
+
+    @patch("app.services.data_process.get_settings")
+    def test_fill_missing_preserves_numeric_for_auto_and_chained_transforms(
+        self, mock_settings, mock_db, file_id, sample_file, tmp_path
+    ):
+        """Auto strategy and chained numeric transforms must keep numeric dtype."""
+        csv_path = tmp_path / "nums.csv"
+        csv_path.write_text("id,val\na,05\nb,\nc,07\n", encoding="utf-8")
+        sample_file.disk_name = "nums.csv"
+        mock_settings.return_value.upload_folder = str(tmp_path)
+        mock_db.exec.return_value.first.side_effect = [sample_file, None]
+
+        t_fill = MagicMock()
+        t_fill.transformation = "Fill Missing Values"
+        t_fill.feature = "val"
+        t_fill.params = {"strategy": "auto"}
+
+        t_scale = MagicMock()
+        t_scale.transformation = "Min-Max Normalization"
+        t_scale.feature = "val"
+        t_scale.params = None
+
+        body, status = preprocess_data(mock_db, file_id, [t_fill, t_scale])
+
+        assert status == 200
+        assert body["success"] is True
+        result = pd.read_csv(csv_path)
+        assert list(result["val"]) == pytest.approx([0.0, 0.5, 1.0])
+
+    @patch("app.services.data_process.get_settings")
+    def test_fill_missing_decimal_zero_prefix_stays_numeric(
+        self, mock_settings, mock_db, file_id, sample_file, tmp_path
+    ):
+        """Decimals like '00.5' must not be misclassified as zero-padded identifiers."""
+        csv_path = tmp_path / "dec.csv"
+        csv_path.write_text("id,rate\na,00.5\nb,\nc,05.25\n", encoding="utf-8")
+        sample_file.disk_name = "dec.csv"
+        mock_settings.return_value.upload_folder = str(tmp_path)
+        mock_db.exec.return_value.first.side_effect = [sample_file, None]
+
+        t = MagicMock()
+        t.transformation = "Fill Missing Values"
+        t.feature = "rate"
+        t.params = {"strategy": "mode"}
+
+        body, status = preprocess_data(mock_db, file_id, [t])
+
+        assert status == 200
+        assert body["success"] is True
+        result = pd.read_csv(csv_path)
+        assert pd.api.types.is_numeric_dtype(result["rate"])
+
 
 class TestDataProcessPathAndPaginationGuards:
     def test_get_file_path_rejects_upload_root_and_traversal(self, tmp_path):

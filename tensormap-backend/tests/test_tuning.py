@@ -6,11 +6,11 @@ the request/persistence behaviour without spinning up real Keras runs.
 
 import uuid
 from datetime import UTC, datetime, timedelta
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, Mock, patch
 
 import numpy as np
 import pytest
-from sqlmodel import Session
+from sqlmodel import Session, select
 
 from app.models.data import DataFile
 from app.models.ml import ModelBasic
@@ -20,6 +20,7 @@ from app.models.training_metric import TrainingMetric
 from app.models.tuning_session import TuningSession, TuningStrategy
 from app.models.tuning_session import TuningStatus as TuningSessionStatus
 from app.services import tuning_service as tuning_service_module
+from app.services.training_preflight import check_dataset_can_train
 from app.services.tuning_service import (
     TuningService,
     check_tuning_concurrency_limit,
@@ -122,6 +123,7 @@ def _seed_job(
 @pytest.fixture(autouse=True)
 def _no_background_tuning(mocker):
     """Stop the tuning endpoint from launching real tuning in every HTTP test."""
+    mocker.patch("app.routers.tuning.check_dataset_can_train")
     return mocker.patch("app.routers.tuning.launch_tuning_session")
 
 
@@ -531,6 +533,24 @@ class TestStartTuning:
             },
         )
         assert resp.status_code == 400
+
+    def test_dataset_that_cannot_train_400(self, client, db_session, tmp_path, monkeypatch, _no_background_tuning):
+        """A dataset that blocks training also blocks tuning, and no session is created."""
+        monkeypatch.setattr("app.routers.tuning.check_dataset_can_train", check_dataset_can_train)
+        settings = Mock(upload_folder=str(tmp_path), max_content_length=1024)
+        monkeypatch.setattr("app.services.dataset_quality.get_settings", lambda: settings)
+        (tmp_path / "d.csv").write_text("a,b,label\n" + "1,2,1\n2,3,2\n" * 10)
+        _seed_model(db_session, "tuning_model")
+
+        resp = client.post(
+            f"{BASE}/tuning/tuning_model",
+            json={"model_name": "tuning_model", "strategy": "random", "search_space": {"optimizer": ["adam"]}},
+        )
+
+        assert resp.status_code == 400
+        assert "zero-based integer labels" in resp.json()["message"]
+        assert db_session.exec(select(TuningSession)).all() == []
+        _no_background_tuning.assert_not_called()
 
     def test_empty_search_space_400(self, client, db_session):
         """POST with an empty search_space returns 400 instead of a silent no-op."""

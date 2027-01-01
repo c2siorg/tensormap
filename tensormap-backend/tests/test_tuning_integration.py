@@ -59,6 +59,7 @@ def _seed_model(session: Session, name: str = "int_tuning_model") -> ModelBasic:
 @pytest.fixture(autouse=True)
 def _no_background_tuning(mocker):
     """Stop the tuning endpoint from launching real tuning."""
+    mocker.patch("app.routers.tuning.check_dataset_can_train")
     return mocker.patch("app.routers.tuning.launch_tuning_session")
 
 

@@ -4,7 +4,9 @@ from typing import Any
 
 from sqlmodel import Session
 
+from app.exceptions import AppException
 from app.models.ml import ModelBasic
+from app.services.dataset_quality import analyze_dataset_quality
 from app.shared.enums import ProblemType
 
 
@@ -86,3 +88,25 @@ def model_dataset_shape_error(
         f"Model expects {expected} input features, but the dataset provides "
         f"{actual} feature columns after excluding target '{target}'."
     )
+
+
+def check_dataset_can_train(model: ModelBasic, session: Session) -> None:
+    """Raise AppException when the model's dataset has a problem that blocks training."""
+    body, status = analyze_dataset_quality(
+        session,
+        file_id=model.file_id,
+        target_field=model.target_field,
+        problem_type_id=model.model_type,
+        training_split=model.training_split,
+    )
+    report = body.get("data")
+    if status != 200 or not body.get("success"):
+        raise AppException(status, body.get("message", "Could not analyze dataset quality."))
+    if report and not report.get("can_train", True):
+        blocking_messages = [issue["message"] for issue in report.get("issues", []) if issue.get("blocking")]
+        message = "; ".join(blocking_messages) or "Resolve the blocking dataset quality issues before training."
+        raise AppException(400, f"Dataset quality checks prevent training: {message}")
+
+    shape_error = model_dataset_shape_error(model, report, session)
+    if shape_error:
+        raise AppException(400, shape_error)

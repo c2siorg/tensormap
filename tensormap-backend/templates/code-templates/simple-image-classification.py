@@ -42,7 +42,7 @@ def deep_learning_model():
     model.compile(
         optimizer="{{data.dl_model.optimizer | default('adam', true)}}",
         loss={{data.dl_model.loss_expression}},
-        metrics=["{{data.dl_model.metric | default('accuracy', true)}}"],
+        metrics=[{{data.dl_model.metric_expression | default('"accuracy"', true)}}],
     )
 
     class_weight_mode = "{{data.dl_model.class_weight_mode}}"

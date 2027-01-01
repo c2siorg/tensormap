@@ -25,7 +25,7 @@ from app.shared.constants import (
     SOCKETIO_DL_NAMESPACE,
     SOCKETIO_LISTENER,
 )
-from app.shared.enums import LossFunction, ProblemType
+from app.shared.enums import LossFunction, Metric, ProblemType
 from app.shared.logging_config import get_logger
 from app.shared.training_events import training_event
 from app.socketio_instance import sio
@@ -222,6 +222,20 @@ def resolve_loss(name: str | None, from_logits: bool) -> tf.keras.losses.Loss:
     if name in _LOGIT_LOSSES:
         return loss_cls(from_logits=from_logits)
     return loss_cls()
+
+
+def resolve_metric(name: str | None, loss: str | None, model: tf.keras.Model) -> Any:
+    """Return the metric to compile, matching the accuracy cutoff to the model's output.
+
+    Keras resolves "accuracy" to a 0.5 cutoff for single-output models. That fits
+    sigmoid probabilities, but the class boundary for raw logits is 0. The metric
+    keeps the name "accuracy" so history, monitors and tuning are unaffected.
+    """
+    output_shape = model.output_shape
+    single_output = isinstance(output_shape, tuple) and output_shape[-1] == 1
+    if name == Metric.ACCURACY and loss == LossFunction.BINARY_CROSSENTROPY and single_output and _emits_logits(model):
+        return tf.keras.metrics.BinaryAccuracy(name="accuracy", threshold=0.0)
+    return name
 
 
 def _build_optimizer(optimizer_name: Any, lr: float | None = None) -> Any:
@@ -734,7 +748,7 @@ def _run(model_name: str, db: Session, job_id: str | None = None, resume: bool =
         model.compile(
             optimizer=optimizer,
             loss=resolve_loss(model_configs.loss, from_logits=_emits_logits(model)),
-            metrics=[model_configs.metric],
+            metrics=[resolve_metric(model_configs.metric, model_configs.loss, model)],
         )
 
     if model_configs.model_type == ProblemType.CLASSIFICATION:

@@ -11,6 +11,7 @@ import pytest
 import tensorflow as tf
 
 from app.services.code_generation import generate_code
+from app.services.model_run import _run
 from app.shared.enums import LossFunction, ProblemType
 
 
@@ -367,3 +368,87 @@ class TestGeneratedCodeEndToEndExecution:
         assert len(ns["history"].history["loss"]) == 1
         assert ns["test_loss"] is None
         assert ns["test_acc"] is None
+
+
+class TestBinaryLogitAccuracy:
+    """A single logit between 0 and 0.5 is class 1, in training and in generated scripts (Issue #1026)."""
+
+    @staticmethod
+    def _write_model(directory, name: str, input_shape: tuple[int, ...]) -> dict:
+        """Write a model whose output starts at 0.3 for every row, so every prediction is class 1."""
+        model = tf.keras.Sequential(
+            [
+                tf.keras.layers.Input(shape=input_shape),
+                tf.keras.layers.Flatten(),
+                tf.keras.layers.Dense(
+                    1, kernel_initializer="zeros", bias_initializer=tf.keras.initializers.Constant(0.3)
+                ),
+            ]
+        )
+        (directory / f"{name}.json").write_text(model.to_json())
+        return json.loads(model.to_json())
+
+    def _tabular_setup(self, tmp_path):
+        pd.DataFrame({"f1": [0.0] * 20, "f2": [0.0] * 20, "label": [1] * 20}).to_csv(
+            tmp_path / "binary.csv", index=False
+        )
+        graph = self._write_model(tmp_path, "binary_logit", (2,))
+        model = _make_model_config(
+            model_name="binary_logit",
+            model_type=ProblemType.CLASSIFICATION,
+            loss=LossFunction.BINARY_CROSSENTROPY,
+            graph_json=graph,
+        )
+        return model, SimpleNamespace(file_name="binary.csv", disk_name="binary.csv", file_type="csv")
+
+    def test_training_run(self, tmp_path, monkeypatch):
+        model, file = self._tabular_setup(tmp_path)
+        monkeypatch.setattr("app.services.model_run.MODEL_GENERATION_LOCATION", str(tmp_path))
+        monkeypatch.setattr("app.services.model_run.get_settings", lambda: SimpleNamespace(upload_folder=str(tmp_path)))
+        histories = []
+        original_fit = tf.keras.Model.fit
+
+        def _recording_fit(self, *args, **kwargs):
+            histories.append(original_fit(self, *args, **kwargs))
+            return histories[-1]
+
+        monkeypatch.setattr(tf.keras.Model, "fit", _recording_fit)
+
+        _run("binary_logit", _mock_db_sequence(model, file))
+
+        assert histories[0].history["accuracy"] == [1.0]
+        assert histories[0].history["val_accuracy"] == [1.0]
+
+    def test_generated_csv_script(self, tmp_path, monkeypatch):
+        model, file = self._tabular_setup(tmp_path)
+        code = generate_code("binary_logit", _mock_db_sequence(model, file))
+
+        monkeypatch.chdir(tmp_path)
+        ns: dict = {}
+        exec(compile(code, "<binary_logit_csv>", "exec"), ns, ns)
+
+        assert ns["test_acc"] == 1.0
+
+    def test_generated_image_script(self, tmp_path, monkeypatch):
+        png_bytes = tf.image.encode_png(tf.zeros((8, 8, 3), dtype=tf.uint8)).numpy()
+        for cls_name, count in (("a", 2), ("b", 18)):
+            (tmp_path / "images" / cls_name).mkdir(parents=True)
+            for idx in range(count):
+                (tmp_path / "images" / cls_name / f"{idx}.png").write_bytes(png_bytes)
+        model = _make_model_config(
+            model_name="binary_logit_img",
+            model_type=ProblemType.IMAGE_CLASSIFICATION,
+            target_field=None,
+            loss=LossFunction.BINARY_CROSSENTROPY,
+            graph_json=self._write_model(tmp_path, "binary_logit_img", (8, 8, 3)),
+        )
+        file = SimpleNamespace(file_name="images.zip", file_type="zip")
+        props = SimpleNamespace(image_size=8, batch_size=8, color_mode="rgb", label_mode="int")
+        code = generate_code("binary_logit_img", _mock_db_sequence(model, file, props))
+
+        monkeypatch.chdir(tmp_path)
+        ns: dict = {}
+        exec(compile(code, "<binary_logit_image>", "exec"), ns, ns)
+
+        # At most 2 of the 4 validation images belong to class "a".
+        assert ns["test_acc"] >= 0.5

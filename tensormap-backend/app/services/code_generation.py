@@ -24,11 +24,12 @@ from app.shared.constants import (
     MODEL_LOSS,
     MODEL_LOSS_EXPRESSION,
     MODEL_METRIC,
+    MODEL_METRIC_EXPRESSION,
     MODEL_OPTIMIZER,
     MODEL_TRAINING_SPLIT,
     TEMPLATE_ROOT,
 )
-from app.shared.enums import LossFunction, ProblemType, default_loss_for_problem_type
+from app.shared.enums import LossFunction, Metric, ProblemType, default_loss_for_problem_type
 from app.shared.logging_config import get_logger
 
 logger = get_logger(__name__)
@@ -99,6 +100,18 @@ def _loss_expression(loss: str, from_logits: bool = True) -> str:
     return f'"{loss}"'
 
 
+def _metric_expression(metric: str | None, loss: str, from_logits: bool = True) -> str | None:
+    """Return the Python expression for the metric, mirroring ``resolve_metric`` in model_run."""
+    if not metric:
+        return None
+    if metric == Metric.ACCURACY and loss == LossFunction.BINARY_CROSSENTROPY and from_logits:
+        return (
+            'tf.keras.metrics.BinaryAccuracy(name="accuracy", threshold=0.0) '
+            'if model.output_shape[-1] == 1 else "accuracy"'
+        )
+    return f'"{metric}"'
+
+
 def generate_code(model_name: str, db: Session) -> str:
     """Generate TensorFlow Python code from a saved model configuration."""
     model_configs = db.exec(select(ModelBasic).where(ModelBasic.model_name == model_name)).first()
@@ -123,6 +136,7 @@ def generate_code(model_name: str, db: Session) -> str:
             MODEL_JSON_FILE: model_name + MODEL_GENERATION_TYPE,
             MODEL_OPTIMIZER: model_configs.optimizer,
             MODEL_METRIC: model_configs.metric,
+            MODEL_METRIC_EXPRESSION: _metric_expression(model_configs.metric, loss, from_logits=from_logits),
             MODEL_EPOCHS: model_configs.epochs,
             MODEL_LOSS: loss,
             MODEL_LOSS_EXPRESSION: _loss_expression(loss, from_logits=from_logits),

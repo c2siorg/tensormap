@@ -14,7 +14,7 @@ from pydantic import ValidationError
 from app.models.ml import ModelBasic
 from app.schemas.deep_learning import TrainingConfigRequest
 from app.services.deep_learning import _default_loss, update_training_config_service
-from app.services.model_run import _LOSS_CLASSES, _emits_logits, resolve_loss
+from app.services.model_run import _LOSS_CLASSES, _emits_logits, resolve_loss, resolve_metric
 from app.shared.enums import LossFunction, ProblemType, losses_for_problem_type
 
 EXPECTED_LOSS_CLASSES = {
@@ -87,6 +87,33 @@ class TestEmitsLogits:
     def test_false_for_standalone_softmax_layer(self):
         model = tf.keras.Sequential([tf.keras.Input(shape=(4,)), tf.keras.layers.Dense(3), tf.keras.layers.Softmax()])
         assert _emits_logits(model) is False
+
+
+class TestResolveMetric:
+    def test_binary_logits_are_cut_off_at_zero(self):
+        """Logits of 0.3 and -0.3 mean classes 1 and 0, since sigmoid(0) is 0.5 (Issue #1026)."""
+        model = tf.keras.Sequential(
+            [tf.keras.Input(shape=(1,)), tf.keras.layers.Dense(1, kernel_initializer="ones", use_bias=False)]
+        )
+        metric = resolve_metric("accuracy", "binary_crossentropy", model)
+        model.compile(loss=resolve_loss("binary_crossentropy", from_logits=True), metrics=[metric])
+
+        results = model.evaluate(tf.constant([[0.3], [-0.3]]), tf.constant([[1.0], [0.0]]), verbose=0, return_dict=True)
+
+        assert results["accuracy"] == 1.0
+
+    @pytest.mark.parametrize(
+        ("metric", "loss", "units", "activation"),
+        [
+            ("accuracy", "binary_crossentropy", 1, "sigmoid"),
+            ("accuracy", "binary_crossentropy", 2, None),
+            ("accuracy", "sparse_categorical_crossentropy", 3, None),
+            ("mse", "mean_squared_error", 1, None),
+        ],
+    )
+    def test_other_models_keep_the_configured_metric(self, metric, loss, units, activation):
+        model = tf.keras.Sequential([tf.keras.Input(shape=(4,)), tf.keras.layers.Dense(units, activation=activation)])
+        assert resolve_metric(metric, loss, model) == metric
 
 
 # ---------------------------------------------------------------------------

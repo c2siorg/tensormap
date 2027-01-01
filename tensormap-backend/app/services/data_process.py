@@ -103,6 +103,9 @@ def add_target_service(db: Session, file_id: uuid_pkg.UUID, target: str) -> tupl
     Upserts: if a DataProcess record already exists for this file_id the
     target column is updated; otherwise a new record is created.
     """
+    if not isinstance(target, str) or not target.strip():
+        return _resp(400, False, "Target field must not be empty")
+
     try:
         file = db.exec(select(DataFile).where(DataFile.id == file_id)).first()
         if not file:
@@ -127,6 +130,7 @@ def add_target_service(db: Session, file_id: uuid_pkg.UUID, target: str) -> tupl
         logger.info("Target field '%s' added for file_id=%s", target, file_id)
         return _resp(201, True, "Target field added successfully")
     except Exception as e:
+        db.rollback()
         logger.exception("Error storing record: %s", str(e))
         return _resp(500, False, f"Error storing record: {e}")
 

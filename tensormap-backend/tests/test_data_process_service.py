@@ -672,6 +672,35 @@ class TestGetFileData:
         assert body["success"] is False
         assert "exceeds total pages" in body["message"]
 
+    def test_get_file_data_rejects_negative_page(self, mock_db, file_id, sample_file):
+        mock_db.exec.return_value.first.return_value = sample_file
+
+        body, status = get_file_data(mock_db, file_id, page=-1, page_size=2)
+
+        assert status == 400
+        assert body["success"] is False
+        assert "page" in body["message"].lower()
+
+    def test_get_file_data_rejects_invalid_page_size(self, mock_db, file_id, sample_file):
+        mock_db.exec.return_value.first.return_value = sample_file
+
+        for page_size in (0, -1, 1001):
+            body, status = get_file_data(mock_db, file_id, page=1, page_size=page_size)
+            assert status == 400
+            assert body["success"] is False
+
+    @patch("app.services.data_process.get_settings")
+    def test_get_file_data_rejects_unsafe_path(self, mock_settings, mock_db, file_id, sample_file, tmp_path):
+        sample_file.disk_name = "../escape.csv"
+        mock_settings.return_value.upload_folder = str(tmp_path)
+        mock_db.exec.return_value.first.return_value = sample_file
+
+        body, status = get_file_data(mock_db, file_id, page=1, page_size=2)
+
+        assert status == 400
+        assert body["success"] is False
+        assert "Path traversal detected" in body["message"]
+
     @patch("app.services.data_process.get_settings")
     def test_page_beyond_last_available_page(self, mock_settings, mock_db, file_id, tmp_path):
         pd.DataFrame({"a": [1, 2, 3], "b": ["x", "y", "z"]}).to_csv(tmp_path / "rows.csv", index=False)
@@ -1131,3 +1160,8 @@ class TestDataProcessPathAndPaginationGuards:
             body, status = get_all_targets_service(mock_db, offset=offset, limit=limit)
             assert status == 400
             assert body["success"] is False
+
+    def test_get_file_data_rejects_page_zero(self, mock_db):
+        body, status = get_file_data(mock_db, uuid.uuid4(), page=0, page_size=50)
+        assert status == 400
+        assert body["success"] is False

@@ -375,3 +375,53 @@ def test_compute_file_fingerprint_rejects_symlink_target(tmp_path, monkeypatch):
     orig_islink = os.path.islink
     monkeypatch.setattr(os.path, "islink", lambda p: str(p).endswith("data.csv") or orig_islink(p))
     assert compute_file_fingerprint(str(target)) is None
+
+
+def test_resolve_dataset_snapshot_rejects_in_bounds_symlink(db_session: Session, tmp_path, monkeypatch):
+    """resolve_dataset_snapshot checks islink on the unresolved path, even for in-bounds symlinks."""
+    from types import SimpleNamespace
+
+    from app.models import DataFile
+    from app.services.reproducibility import resolve_dataset_snapshot
+
+    upload_dir = tmp_path / "uploads"
+    upload_dir.mkdir()
+    real_file = upload_dir / "real.csv"
+    real_file.write_text("col1\n1\n")
+    link_file = upload_dir / "linked.csv"
+    try:
+        os.symlink(real_file, link_file)
+    except (OSError, NotImplementedError):
+        pytest.skip("symlinks are not supported on this platform")
+
+    df = DataFile(
+        file_name="linked.csv",
+        disk_name="linked.csv",
+        file_type="csv",
+        target_column="col1",
+        row_count=1,
+    )
+    db_session.add(df)
+    db_session.commit()
+    db_session.refresh(df)
+
+    monkeypatch.setattr(
+        "app.services.reproducibility.get_settings",
+        lambda: SimpleNamespace(upload_folder=str(upload_dir)),
+    )
+    snapshot = resolve_dataset_snapshot(db_session, df.id)
+    assert snapshot is not None
+    assert snapshot["fingerprint"] is None
+    assert snapshot["file_size_bytes"] is None
+
+
+def test_compute_file_fingerprint_directory_separates_path_and_content(tmp_path):
+    """Length-prefixed path and content boundaries prevent hash collisions between directory layouts."""
+    dir_a = tmp_path / "dir_a"
+    dir_b = tmp_path / "dir_b"
+    dir_a.mkdir()
+    dir_b.mkdir()
+    (dir_a / "a").write_bytes(b"bc")
+    (dir_b / "ab").write_bytes(b"c")
+
+    assert compute_file_fingerprint(str(dir_a)) != compute_file_fingerprint(str(dir_b))

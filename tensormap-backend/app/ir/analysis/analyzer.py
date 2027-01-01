@@ -131,9 +131,11 @@ def analyze_canvas(canvas: dict) -> GraphAnalysis:
     for e in raw_edges:
         if not isinstance(e, dict):
             continue
-        src = e.get("source")
-        tgt = e.get("target")
-        eid = e.get("id") or f"{src}-{tgt}"
+        raw_src = e.get("source")
+        raw_tgt = e.get("target")
+        src = str(raw_src) if isinstance(raw_src, (str, int)) and not isinstance(raw_src, bool) else None
+        tgt = str(raw_tgt) if isinstance(raw_tgt, (str, int)) and not isinstance(raw_tgt, bool) else None
+        eid = e.get("id") or f"{raw_src}-{raw_tgt}"
         edges.append((src, tgt, str(eid)))
 
     return _analyze(entries, edges, preset)

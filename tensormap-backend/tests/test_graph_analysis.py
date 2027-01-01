@@ -725,6 +725,38 @@ class TestCanvasAnalysis:
         assert a.node("d").output_shape == (4,)
         assert a.node("d").params == 44
 
+    @pytest.mark.parametrize(
+        ("src", "tgt"),
+        [
+            (["in"], "d"),
+            ("in", {"id": "d"}),
+            (True, "d"),
+        ],
+    )
+    def test_malformed_edge_endpoints_report_dangling_edge_instead_of_crashing(self, src, tgt):
+        canvas = {
+            "nodes": [
+                {"id": "in", "type": "input", "data": {"params": {"shape": [4]}}},
+                {"id": "d", "type": "dense", "data": {"params": {"units": 2}}},
+            ],
+            "edges": [{"id": "e1", "source": src, "target": tgt}],
+        }
+        a = analyze_canvas(canvas)
+        assert not a.ok
+        assert DiagnosticCode.DANGLING_EDGE in codes(a)
+
+    def test_integer_node_and_edge_ids_match_after_normalization(self):
+        canvas = {
+            "nodes": [
+                {"id": 1, "type": "input", "data": {"params": {"shape": [4]}}},
+                {"id": 2, "type": "dense", "data": {"params": {"units": 2}}},
+            ],
+            "edges": [{"id": 10, "source": 1, "target": 2}],
+        }
+        a = analyze_canvas(canvas)
+        assert a.ok and a.complete
+        assert a.node("2").output_shape == (2,)
+
 
 class TestAnalyzeGraphEndpoint:
     @pytest.fixture

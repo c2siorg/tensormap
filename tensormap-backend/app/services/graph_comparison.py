@@ -11,6 +11,7 @@ from typing import Any
 from pydantic import ValidationError
 
 from app.ir.analysis import GraphAnalysis, analyze_canvas, analyze_graph
+from app.ir.analysis.analyzer import normalize_edge_endpoint
 from app.ir.schema import IRGraph
 from app.ir.translator import TranslationError, resolve_layer_type, translate_params_to_ir
 
@@ -84,13 +85,13 @@ def _analyze_canvas_with_signatures(
         for e in raw_edges:
             if not isinstance(e, dict):
                 continue
-            src = e.get("source") if e.get("source") is not None else e.get("source_id")
-            tgt = e.get("target") if e.get("target") is not None else e.get("target_id")
+            src = normalize_edge_endpoint(e.get("source") if e.get("source") is not None else e.get("source_id"))
+            tgt = normalize_edge_endpoint(e.get("target") if e.get("target") is not None else e.get("target_id"))
             if src is None or tgt is None:
                 continue
             src_h = e.get("sourceHandle") if e.get("sourceHandle") is not None else e.get("source_handle")
             tgt_h = e.get("targetHandle") if e.get("targetHandle") is not None else e.get("target_handle")
-            incoming[str(tgt)].append((str(src), str(src_h or ""), str(tgt_h or "")))
+            incoming[tgt].append((src, str(src_h or ""), str(tgt_h or "")))
 
     return analyze_canvas(canvas), configs, dict(incoming)
 

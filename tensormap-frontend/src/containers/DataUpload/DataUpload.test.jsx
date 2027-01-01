@@ -1,4 +1,5 @@
 import { render, screen, waitFor, fireEvent } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { RecoilRoot } from "recoil";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
@@ -74,5 +75,41 @@ describe("DataUpload replace flow", () => {
     await waitFor(() => expect(deleteFile).toHaveBeenCalledTimes(1));
     expect(calls).toEqual(["upload", "delete"]);
     expect(deleteFile).toHaveBeenCalledWith("file-1");
+  });
+});
+
+describe("DataUpload remove confirmation", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    getAllFiles.mockResolvedValue([EXISTING_FILE]);
+  });
+
+  it("does not delete until the confirmation dialog is confirmed", async () => {
+    const user = userEvent.setup();
+    deleteFile.mockResolvedValue({});
+    renderDataUpload();
+
+    await user.click(await screen.findByRole("button", { name: "Remove" }));
+
+    // the file must still be untouched while the dialog is open
+    expect(deleteFile).not.toHaveBeenCalled();
+    expect(await screen.findByText(/cannot be retrained/)).toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(deleteFile).not.toHaveBeenCalled();
+    expect(screen.getByText("iris.csv")).toBeInTheDocument();
+  });
+
+  it("deletes the dataset after confirmation", async () => {
+    const user = userEvent.setup();
+    deleteFile.mockResolvedValue({});
+    renderDataUpload();
+
+    await user.click(await screen.findByRole("button", { name: "Remove" }));
+    // two Remove buttons exist once the dialog opens: card action + dialog confirm
+    const buttons = screen.getAllByRole("button", { name: "Remove" });
+    await user.click(buttons[buttons.length - 1]);
+
+    await waitFor(() => expect(deleteFile).toHaveBeenCalledWith("file-1"));
   });
 });

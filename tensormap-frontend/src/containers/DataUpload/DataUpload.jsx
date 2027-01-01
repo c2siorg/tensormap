@@ -6,6 +6,14 @@ import DownloadCsvButton from "../../components/Process/DownloadCsvButton";
 import { projectFiles } from "../../shared/atoms";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
+import {
+  Dialog,
+  DialogContent,
+  DialogHeader,
+  DialogTitle,
+  DialogDescription,
+  DialogFooter,
+} from "@/components/ui/dialog";
 import * as strings from "../../constants/Strings";
 import { getAllFiles, uploadFile, deleteFile } from "../../services/FileServices";
 import FeedbackDialog from "../../components/shared/FeedbackDialog";
@@ -25,6 +33,7 @@ function DataUpload() {
   const [loading, setLoading] = useState(true);
   const [uploading, setUploading] = useState(false);
   const [feedbackOpen, setFeedbackOpen] = useState(false);
+  const [removeConfirmOpen, setRemoveConfirmOpen] = useState(false);
   const [feedbackSuccess, setFeedbackSuccess] = useState(true);
   const [feedbackMessage, setFeedbackMessage] = useState("");
 
@@ -98,7 +107,8 @@ function DataUpload() {
     }
   };
 
-  const handleRemove = async () => {
+  const handleRemoveConfirm = async () => {
+    setRemoveConfirmOpen(false);
     if (!dataset) return;
     setUploading(true);
     try {
@@ -135,6 +145,26 @@ function DataUpload() {
         success={feedbackSuccess}
         message={feedbackMessage}
       />
+      <Dialog open={removeConfirmOpen} onOpenChange={setRemoveConfirmOpen}>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>Remove dataset</DialogTitle>
+            <DialogDescription>
+              Are you sure you want to remove <strong>{dataset?.name}</strong>? Models that use this
+              dataset will lose their training configuration and cannot be retrained. Past training
+              runs and their analysis results are kept. This action cannot be undone.
+            </DialogDescription>
+          </DialogHeader>
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setRemoveConfirmOpen(false)}>
+              Cancel
+            </Button>
+            <Button variant="destructive" onClick={handleRemoveConfirm}>
+              Remove
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
       <input
         ref={fileInputRef}
         type="file"
@@ -173,7 +203,11 @@ function DataUpload() {
                   >
                     {uploading ? "Uploading..." : "Replace"}
                   </Button>
-                  <Button variant="destructive" disabled={uploading} onClick={handleRemove}>
+                  <Button
+                    variant="destructive"
+                    disabled={uploading}
+                    onClick={() => setRemoveConfirmOpen(true)}
+                  >
                     Remove
                   </Button>
                 </div>

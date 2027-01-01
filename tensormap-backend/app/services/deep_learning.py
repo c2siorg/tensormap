@@ -945,10 +945,18 @@ def delete_model_service(db: Session, model_id: int) -> tuple:
     except Exception as e:
         logger.warning(f"Failed to delete exports for model {model_id}: {e}")
 
-    # Best-effort removal of the JSON file — do not fail if already gone
-    model_path = _validate_model_path(model_name)
-    with contextlib.suppress(OSError):
-        os.remove(model_path)
+    # Best-effort removal of the JSON file — do not fail if already gone or unsafe
+    raw_path = os.path.join(os.path.realpath(MODEL_GENERATION_LOCATION), model_name + MODEL_GENERATION_TYPE)
+    try:
+        model_path = _validate_model_path(model_name)
+    except ValueError as e:
+        logger.warning("Skipping JSON cleanup for unsafe model_name '%s': %s", model_name, e)
+    else:
+        if os.path.islink(raw_path):
+            logger.warning("Skipping JSON cleanup for symlinked path '%s'", raw_path)
+        else:
+            with contextlib.suppress(OSError):
+                os.remove(model_path)
 
     logger.info("Model '%s' (id=%s) deleted successfully", model_name, model_id)
     return _resp(200, True, f"Model '{model_name}' deleted successfully")

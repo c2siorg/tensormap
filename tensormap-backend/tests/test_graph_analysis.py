@@ -630,6 +630,37 @@ class TestCanvasAnalysis:
         a = analyze_canvas(canvas)
         assert DiagnosticCode.DANGLING_EDGE in codes(a)
 
+    @pytest.mark.parametrize(
+        "bad_edge",
+        [
+            {"id": "e-list", "source": ["in"], "target": "d"},
+            {"id": "e-dict", "source": "in", "target": {"id": "d"}},
+            {"id": "e-bool", "source": True, "target": "d"},
+            {"id": "e-blank", "source": "   ", "target": "d"},
+        ],
+    )
+    def test_edges_with_unhashable_or_blank_endpoints_do_not_crash(self, bad_edge):
+        canvas = {
+            "nodes": [self.node("in", "inputNode", shape=4), self.node("d", "denseNode", units=2)],
+            "edges": [bad_edge],
+        }
+        a = analyze_canvas(canvas)
+        assert DiagnosticCode.DANGLING_EDGE in codes(a)
+        assert not a.ok
+
+    def test_canvas_supports_source_id_target_id_and_int_node_ids(self):
+        canvas = {
+            "nodes": [
+                {"id": 1, "type": "inputNode", "data": {"params": {"shape": 4}}},
+                {"id": 2, "type": "denseNode", "data": {"params": {"units": 2, "activation": "relu"}}},
+            ],
+            "edges": [{"id": "e1", "source_id": 1, "target_id": 2}],
+        }
+        a = analyze_canvas(canvas)
+        assert a.ok and a.complete
+        assert a.node("2").output_shape == (2,)
+        assert a.total_params == 10
+
     def test_canvas_none_nodes_and_edges(self):
         a = analyze_canvas({"nodes": None, "edges": None})
         assert codes(a) == [DiagnosticCode.EMPTY_GRAPH]
@@ -771,3 +802,17 @@ class TestAnalyzeGraphEndpoint:
     def test_malformed_graph_ir_is_a_422(self, client):
         response = client.post(self.URL, json={"graph_ir": {"nodes": []}})
         assert response.status_code == 422
+
+    def test_unhashable_canvas_edge_is_still_a_200(self, client):
+        canvas = {
+            "nodes": [
+                {"id": "in", "type": "inputNode", "data": {"params": {"shape": 4}}},
+                {"id": "d", "type": "denseNode", "data": {"params": {"units": 2}}},
+            ],
+            "edges": [{"id": "e", "source": ["in"], "target": "d"}],
+        }
+        response = client.post(self.URL, json={"canvas": canvas})
+        assert response.status_code == 200
+        body = response.json()
+        assert body["ok"] is False
+        assert any(d["code"] == "dangling_edge" for d in body["diagnostics"])

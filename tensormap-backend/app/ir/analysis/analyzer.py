@@ -48,6 +48,14 @@ def analyze_graph(graph: IRGraph) -> GraphAnalysis:
     return _analyze(entries, edges, [])
 
 
+def normalize_edge_endpoint(value: object) -> str | None:
+    """Normalize a raw canvas edge endpoint to a non-empty string ID or None."""
+    if value is None or isinstance(value, (bool, dict, list, set, tuple)):
+        return None
+    text = str(value)
+    return text if text.strip() else None
+
+
 def analyze_canvas(canvas: dict) -> GraphAnalysis:
     """Analyse a ReactFlow canvas payload (``{"nodes": [...], "edges": [...]}``).
 
@@ -131,10 +139,13 @@ def analyze_canvas(canvas: dict) -> GraphAnalysis:
     for e in raw_edges:
         if not isinstance(e, dict):
             continue
-        src = e.get("source")
-        tgt = e.get("target")
-        eid = e.get("id") or f"{src}-{tgt}"
-        edges.append((src, tgt, str(eid)))
+        raw_src = e.get("source") if e.get("source") is not None else e.get("source_id")
+        raw_tgt = e.get("target") if e.get("target") is not None else e.get("target_id")
+        src = normalize_edge_endpoint(raw_src)
+        tgt = normalize_edge_endpoint(raw_tgt)
+        raw_eid = e.get("id")
+        eid = str(raw_eid) if raw_eid is not None and str(raw_eid).strip() else f"{src}-{tgt}"
+        edges.append((src, tgt, eid))
 
     return _analyze(entries, edges, preset)
 

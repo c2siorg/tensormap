@@ -160,3 +160,18 @@ def test_compare_handles_whitespace_node_ids_and_labels_invalid_graph_ir():
 
     with pytest.raises(ValueError, match="graph_b\\.graph_ir"):
         compare_graph_architectures(_make_canvas(), {"graph_ir": {"nodes": "bad"}})
+
+
+def test_compare_handles_unhashable_canvas_edge_without_crashing():
+    bad_graph = {
+        "canvas": {
+            "nodes": [
+                {"id": "n1", "type": "input", "data": {"params": {"shape": [8]}}},
+                {"id": "n2", "type": "dense", "data": {"params": {"units": 4}}},
+            ],
+            "edges": [{"id": "e1", "source": ["n1"], "target": "n2"}],
+        }
+    }
+    result = compare_graph_architectures(bad_graph, _make_canvas())
+    assert result["summary"]["valid_a"] is False
+    assert result["summary"]["valid_b"] is True

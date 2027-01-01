@@ -190,6 +190,38 @@ describe("DatasetDriftPanel Component", () => {
     expect(screen.getByText("Select a Baseline Dataset")).toBeInTheDocument();
   });
 
+  it.each(["selected as target", "removed"])(
+    "clears the comparison when the baseline is %s",
+    async (change) => {
+      getDatasetDrift.mockResolvedValue(mockReport);
+      const files = [
+        { file_id: "a", file_name: "a.csv", file_type: "csv" },
+        { file_id: "b", file_name: "b.csv", file_type: "csv" },
+      ];
+      const { rerender } = render(<DatasetDriftPanel fileId="a" files={files} />);
+      fireEvent.click(screen.getByText("Compare Datasets"));
+      fireEvent.change(screen.getByRole("combobox"), { target: { value: "b" } });
+      await waitFor(() => expect(screen.getByRole("combobox")).toHaveValue("b"));
+      expect(getDatasetDrift).toHaveBeenLastCalledWith(
+        "a",
+        expect.objectContaining({ baseline_file_id: "b" }),
+      );
+      getDatasetDrift.mockClear();
+
+      rerender(
+        <DatasetDriftPanel
+          fileId={change === "selected as target" ? "b" : "a"}
+          files={change === "removed" ? [files[0]] : files}
+        />,
+      );
+      expect(getDatasetDrift).not.toHaveBeenCalled();
+      expect(screen.getByText("Select a Baseline Dataset")).toBeInTheDocument();
+      rerender(<DatasetDriftPanel fileId="a" files={files} />);
+      expect(screen.getByRole("combobox")).toHaveValue("");
+      expect(getDatasetDrift).not.toHaveBeenCalled();
+    },
+  );
+
   it("keeps the latest dataset report when an older request finishes later", async () => {
     const first = deferred();
     const second = deferred();

@@ -38,6 +38,14 @@ DEFAULT_OPTIMIZER_LR: dict[str, float] = {
 }
 
 
+def _is_within_dir(base_dir: str, candidate: str) -> bool:
+    """Return True when resolved ``candidate`` is strictly inside ``base_dir``."""
+    try:
+        return os.path.commonpath([base_dir, candidate]) == base_dir and candidate != base_dir
+    except ValueError:
+        return False
+
+
 def compute_file_fingerprint(
     path: str | None,
     max_bytes: int = 100 * 1024 * 1024,
@@ -76,16 +84,22 @@ def compute_file_fingerprint(
                     if os.path.islink(file_full_path):
                         continue
                     real_file = os.path.realpath(file_full_path)
-                    if os.path.commonpath([real_root, real_file]) != real_root:
+                    if not _is_within_dir(real_root, real_file):
                         continue
                     rel_path = os.path.relpath(file_full_path, path).replace("\\", "/")
-                    hasher.update(rel_path.encode("utf-8"))
+                    rel_bytes = rel_path.encode("utf-8")
+                    hasher.update(len(rel_bytes).to_bytes(8, "big"))
+                    hasher.update(rel_bytes)
+                    hasher.update(b"\0")
+                    file_bytes_hashed = 0
                     with open(file_full_path, "rb") as f:
                         while chunk := f.read(65536):
                             hasher.update(chunk)
+                            file_bytes_hashed += len(chunk)
                             bytes_hashed += len(chunk)
                             if bytes_hashed >= max_bytes:
                                 break
+                    hasher.update(file_bytes_hashed.to_bytes(8, "big"))
                     file_count += 1
                     if file_count >= max_files or bytes_hashed >= max_bytes:
                         break
@@ -130,8 +144,10 @@ def resolve_dataset_snapshot(session: Session, file_id: uuid_pkg.UUID | str | No
 
     upload_folder = get_settings().upload_folder
     real_upload = os.path.realpath(upload_folder)
-    raw_file_path = os.path.realpath(os.path.join(real_upload, file.disk_name))
-    in_bounds = os.path.commonpath([real_upload, raw_file_path]) == real_upload and raw_file_path != real_upload
+    unresolved_file_path = os.path.join(real_upload, file.disk_name)
+    is_file_symlink = os.path.islink(unresolved_file_path)
+    raw_file_path = os.path.realpath(unresolved_file_path)
+    in_bounds = not is_file_symlink and _is_within_dir(real_upload, raw_file_path)
 
     fingerprint = None
     file_size_bytes = None
@@ -140,10 +156,11 @@ def resolve_dataset_snapshot(session: Session, file_id: uuid_pkg.UUID | str | No
         # fast and single-pass. Fall back to extracted directory if the zip was removed.
         fingerprint_target = raw_file_path
         if not os.path.exists(raw_file_path) and file.file_type == "zip":
-            extracted_dir = os.path.realpath(os.path.join(real_upload, file.disk_name.rsplit(".", 1)[0]))
+            unresolved_extracted_dir = os.path.join(real_upload, file.disk_name.rsplit(".", 1)[0])
+            extracted_dir = os.path.realpath(unresolved_extracted_dir)
             if (
-                os.path.commonpath([real_upload, extracted_dir]) == real_upload
-                and extracted_dir != real_upload
+                not os.path.islink(unresolved_extracted_dir)
+                and _is_within_dir(real_upload, extracted_dir)
                 and os.path.isdir(extracted_dir)
             ):
                 fingerprint_target = extracted_dir

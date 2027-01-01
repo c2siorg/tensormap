@@ -10,6 +10,7 @@ import uuid as uuid_pkg
 from datetime import UTC, datetime
 
 from fastapi import APIRouter, Depends, Query
+from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import JSONResponse, Response
 from sqlalchemy import update
 from sqlmodel import Session, select
@@ -20,6 +21,7 @@ from app.models.ml import ModelBasic
 from app.models.training_job import TrainingJob, TrainingStatus
 from app.models.tuning_session import TuningSession, TuningStatus, TuningStrategy
 from app.schemas.tuning import TuningStartRequest
+from app.services.training_preflight import check_dataset_can_train
 from app.services.training_service import update_job_status
 from app.services.tuning_service import (
     check_tuning_concurrency_limit,
@@ -81,6 +83,8 @@ async def start_tuning(
         n_trials = len(combos)
     else:
         n_trials = body.max_trials
+
+    await run_in_threadpool(check_dataset_can_train, model, db)
 
     # Create the tuning session.
     session_obj = TuningSession(

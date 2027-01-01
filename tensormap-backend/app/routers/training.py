@@ -26,8 +26,7 @@ from app.exceptions import AppException
 from app.models.ml import ModelBasic
 from app.models.training_job import TrainingJob, TrainingStatus
 from app.schemas.training import JobReproducibilityResponse, TrainingStartRequest
-from app.services.dataset_quality import analyze_dataset_quality
-from app.services.training_preflight import model_dataset_shape_error
+from app.services.training_preflight import check_dataset_can_train
 from app.services.training_resume import mark_resume_launch_failed, prepare_resume, resume_state
 from app.services.training_service import (
     check_concurrency_limit,
@@ -85,25 +84,7 @@ async def start_training(request: TrainingStartRequest, db: Session = Depends(ge
     # Reject early if we're already at the concurrency limit (raises 429).
     check_concurrency_limit(db)
 
-    quality_body, quality_status = await run_in_threadpool(
-        analyze_dataset_quality,
-        db,
-        file_id=model.file_id,
-        target_field=model.target_field,
-        problem_type_id=model.model_type,
-        training_split=model.training_split,
-    )
-    quality_report = quality_body.get("data")
-    if quality_status != 200 or not quality_body.get("success"):
-        raise AppException(quality_status, quality_body.get("message", "Could not analyze dataset quality."))
-    if quality_report and not quality_report.get("can_train", True):
-        blocking_messages = [issue["message"] for issue in quality_report.get("issues", []) if issue.get("blocking")]
-        message = "; ".join(blocking_messages) or "Resolve the blocking dataset quality issues before training."
-        raise AppException(400, f"Dataset quality checks prevent training: {message}")
-
-    shape_error = model_dataset_shape_error(model, quality_report, db)
-    if shape_error:
-        raise AppException(400, shape_error)
+    await run_in_threadpool(check_dataset_can_train, model, db)
 
     hyperparams = {
         "optimizer": request.optimizer or model.optimizer,

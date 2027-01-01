@@ -83,7 +83,7 @@ def _no_background_training(monkeypatch):
     launcher = Mock()
     monkeypatch.setattr("app.routers.training.launch_training_job", launcher)
     monkeypatch.setattr(
-        "app.routers.training.analyze_dataset_quality",
+        "app.services.training_preflight.analyze_dataset_quality",
         Mock(
             return_value=(
                 {"success": True, "message": "ok", "data": {"can_train": True, "issues": []}},
@@ -142,7 +142,7 @@ def test_start_training_runs_quality_analysis_in_threadpool(client, db_session, 
         return {"success": True, "message": "ok", "data": {"can_train": True, "issues": []}}, 200
 
     monkeypatch.setattr("app.routers.training.run_in_threadpool", tracked_threadpool)
-    monkeypatch.setattr("app.routers.training.analyze_dataset_quality", analyze)
+    monkeypatch.setattr("app.services.training_preflight.analyze_dataset_quality", analyze)
 
     response = client.post(f"{BASE}/run", json={"model_name": "threaded-quality"})
 
@@ -157,7 +157,7 @@ def test_blocking_quality_report_prevents_training_job_creation(
 ):
     _seed_model(db_session, "blocked-quality")
     monkeypatch.setattr(
-        "app.routers.training.analyze_dataset_quality",
+        "app.services.training_preflight.analyze_dataset_quality",
         Mock(
             return_value=(
                 {
@@ -196,7 +196,7 @@ def _input_graph(features: int) -> dict:
 def current_csv(tmp_path, monkeypatch, _no_background_training):
     from app.services.dataset_quality import analyze_dataset_quality
 
-    monkeypatch.setattr("app.routers.training.analyze_dataset_quality", analyze_dataset_quality)
+    monkeypatch.setattr("app.services.training_preflight.analyze_dataset_quality", analyze_dataset_quality)
     settings = Mock(upload_folder=str(tmp_path), max_content_length=1024)
     monkeypatch.setattr("app.services.dataset_quality.get_settings", lambda: settings)
     (tmp_path / "d.csv").write_text("a,b,c,d,e,label\n" + "1,2,3,4,5,0\n2,3,4,5,6,1\n" * 10)

@@ -998,12 +998,23 @@ def _clip_outliers(df: pd.DataFrame, col: str, params: dict | None) -> pd.DataFr
     params = params or {}
     method = params.get("method", "iqr")
 
+    # At extreme finite scales the bound statistics overflow: quantile
+    # interpolation between opposite signs, the IQR subtraction, and the
+    # squared deviations in std all reach inf, so the bounds become
+    # inf/-inf/NaN and clip silently changes nothing. Every method's
+    # bounds scale linearly with the data, so compute them on the column
+    # divided by its largest magnitude and scale the clipped values back.
+    # Ordinary columns keep the unscaled path exactly.
+    peak = df[col].abs().max(skipna=True)
+    scale = float(peak) if pd.notna(peak) and peak > 1e150 else 1.0
+    series = df[col] / scale if scale != 1.0 else df[col]
+
     if method == "iqr":
         factor = _parse_finite_float(params, "factor", 1.5, "Clip Outliers")
         if factor < 0:
             raise ValueError("Clip Outliers: Parameter 'factor' must be >= 0.")
-        q25 = df[col].quantile(0.25)
-        q75 = df[col].quantile(0.75)
+        q25 = series.quantile(0.25)
+        q75 = series.quantile(0.75)
         iqr = q75 - q25
         lower = q25 - factor * iqr
         upper = q75 + factor * iqr
@@ -1011,8 +1022,8 @@ def _clip_outliers(df: pd.DataFrame, col: str, params: dict | None) -> pd.DataFr
         threshold = _parse_finite_float(params, "threshold", 3.0, "Clip Outliers")
         if threshold <= 0:
             raise ValueError("Clip Outliers: Parameter 'threshold' must be > 0.")
-        mean = df[col].mean()
-        std = df[col].std()
+        mean = series.mean()
+        std = series.std()
         if std <= 1e-12 * abs(mean):
             return df
         lower = mean - threshold * std
@@ -1022,12 +1033,18 @@ def _clip_outliers(df: pd.DataFrame, col: str, params: dict | None) -> pd.DataFr
         upper_pct = _parse_finite_float(params, "upper_percentile", 99.0, "Clip Outliers")
         if not (0.0 <= lower_pct < upper_pct <= 100.0):
             raise ValueError("Clip Outliers: Percentiles must satisfy 0 <= lower_percentile < upper_percentile <= 100.")
-        lower = df[col].quantile(lower_pct / 100.0)
-        upper = df[col].quantile(upper_pct / 100.0)
+        lower = series.quantile(lower_pct / 100.0)
+        upper = series.quantile(upper_pct / 100.0)
     else:
         raise ValueError(f"Clip Outliers: Unknown method '{method}'. Valid: 'iqr', 'zscore', 'percentile'")
 
-    df[col] = df[col].clip(lower=lower, upper=upper)
+    clipped = series.clip(lower=lower, upper=upper)
+    if scale != 1.0:
+        # Rows inside the bounds keep their exact original values; only
+        # clipped rows are scaled back (missing rows stay missing).
+        df[col] = np.where(clipped == series, df[col], clipped * scale)
+    else:
+        df[col] = clipped
     return df
 
 

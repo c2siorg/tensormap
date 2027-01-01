@@ -333,6 +333,51 @@ class TestClipOutliers:
         assert result_df["val"].min() == pytest.approx(5.0)
         assert result_df["val"].max() == pytest.approx(95.0)
 
+    def test_percentile_clipping_extreme_finite_values(self):
+        # Quantile interpolation between -1e308 and 1e308 overflows, so the
+        # bounds came back as inf/-inf and nothing was clipped.
+        df = pd.DataFrame({"val": [-1e308, 1e308]})
+        result_df = _run_df(
+            df,
+            "Clip Outliers",
+            "val",
+            params={"method": "percentile", "lower_percentile": 25.0, "upper_percentile": 75.0},
+        )
+        assert result_df["val"].tolist() == pytest.approx([-5e307, 5e307], rel=1e-12)
+
+    def test_iqr_clipping_extreme_finite_values(self):
+        # Q1 = -1e308, Q3 = 1e308, so factor 0.1 bounds are -1.2e308/1.2e308.
+        # The unscaled IQR (2e308) overflowed to inf and nothing was clipped.
+        df = pd.DataFrame({"val": [-1.7e308, -1e308, -1e308, 0.0, 1e308, 1e308, 1.7e308]})
+        result_df = _run_df(df, "Clip Outliers", "val", params={"method": "iqr", "factor": 0.1})
+        assert result_df["val"].tolist() == pytest.approx(
+            [-1.2e308, -1e308, -1e308, 0.0, 1e308, 1e308, 1.2e308], rel=1e-12
+        )
+
+    @pytest.mark.parametrize("scale", [1e200, 1e308])
+    def test_zscore_clipping_extreme_finite_values(self, scale):
+        # Mean is 2/3 of scale and std is sqrt(1/3) of scale, so a 0.1
+        # threshold bounds every value. Squaring the deviations overflowed
+        # the std to inf (and the mean itself at 1e308), so nothing clipped.
+        df = pd.DataFrame({"val": [scale, scale, 0.0]})
+        result_df = _run_df(df, "Clip Outliers", "val", params={"method": "zscore", "threshold": 0.1})
+        mean = 2.0 / 3.0 * scale
+        std = (1.0 / 3.0) ** 0.5 * scale
+        assert result_df["val"].tolist() == pytest.approx(
+            [mean + 0.1 * std, mean + 0.1 * std, mean - 0.1 * std], rel=1e-12
+        )
+
+    def test_extreme_finite_clipping_keeps_missing_values_missing(self):
+        df = pd.DataFrame({"val": [-1e308, 1e308, np.nan]})
+        result_df = _run_df(
+            df,
+            "Clip Outliers",
+            "val",
+            params={"method": "percentile", "lower_percentile": 25.0, "upper_percentile": 75.0},
+        )
+        assert result_df["val"].iloc[:2].tolist() == pytest.approx([-5e307, 5e307], rel=1e-12)
+        assert pd.isna(result_df["val"].iloc[2])
+
     def test_non_numeric_rejected(self):
         df = pd.DataFrame({"label": ["a", "b", "c"]})
         result, status_code = _run(df, "Clip Outliers", "label")

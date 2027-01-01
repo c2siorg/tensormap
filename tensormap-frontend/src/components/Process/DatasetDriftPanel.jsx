@@ -30,7 +30,7 @@ const DatasetDriftPanel = ({ fileId, files = [] }) => {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState(null);
   const [mode, setMode] = useState("split"); // "split" | "compare"
-  const [baselineFileId, setBaselineFileId] = useState("");
+  const [selectedBaselineId, setBaselineFileId] = useState("");
   const [trainingSplit, setTrainingSplit] = useState(0.8);
   const [splitStrategy, setSplitStrategy] = useState("sequential");
   const [selectedFeatureName, setSelectedFeatureName] = useState(null);
@@ -41,6 +41,14 @@ const DatasetDriftPanel = ({ fileId, files = [] }) => {
   const otherCsvFiles = files.filter(
     (f) => String(f.file_id) !== String(fileId) && f.file_type === "csv",
   );
+
+  const baselineFileId = otherCsvFiles.some((f) => String(f.file_id) === selectedBaselineId)
+    ? selectedBaselineId
+    : "";
+
+  useEffect(() => {
+    if (selectedBaselineId && !baselineFileId) setBaselineFileId("");
+  }, [selectedBaselineId, baselineFileId]);
 
   const fetchDrift = useCallback(async () => {
     const requestId = ++requestIdRef.current;

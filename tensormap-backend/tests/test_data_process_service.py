@@ -826,6 +826,61 @@ class TestPreprocessData:
         assert list_status == 200
         assert list_body["data"][0]["fields"] == ["sepal_length", "sepal_width"]
 
+    @pytest.mark.parametrize(
+        "features",
+        [["species"], ["sepal_length", "sepal_width", "species"]],
+        ids=["last_column", "all_columns"],
+    )
+    @patch("app.services.data_process.get_settings")
+    def test_drop_column_rejects_removing_every_column(
+        self, mock_settings, mock_db, file_id, sample_file, tmp_path, features
+    ):
+        """Dropping every remaining column returns 422 and leaves the file untouched."""
+        csv = tmp_path / "iris.csv"
+        pd.DataFrame({name: [1.0, 2.0] for name in features}).to_csv(csv, index=False)
+        original = csv.read_bytes()
+        mock_settings.return_value.upload_folder = str(tmp_path)
+        mock_db.exec.return_value.first.return_value = sample_file
+
+        transformations = []
+        for feature in features:
+            t = MagicMock()
+            t.transformation = "Drop Column"
+            t.feature = feature
+            transformations.append(t)
+
+        body, status = preprocess_data(mock_db, file_id, transformations)
+
+        assert status == 422
+        assert body["success"] is False
+        assert "no columns" in body["message"]
+        assert csv.read_bytes() == original
+        assert not (tmp_path / "iris.csv.bak").exists()
+        mock_db.commit.assert_not_called()
+
+    @patch("app.services.data_process.get_settings")
+    def test_untouched_columns_keep_their_original_text(self, mock_settings, mock_db, file_id, sample_file, tmp_path):
+        """Scaling one column and dropping rows on another must not rewrite any other value."""
+        mock_settings.return_value.upload_folder = str(tmp_path)
+        mock_db.exec.return_value.first.return_value = sample_file
+        (tmp_path / "iris.csv").write_text(
+            "customer_id,country,children,order_id,income\n"
+            "000001,NA,3,890571324751830420,10\n"
+            ",US,1,890636646553588911,20\n"
+            "000003,None,,,30\n"
+        )
+        drop_missing = MagicMock(transformation="Drop Missing Rows", feature="customer_id")
+        scale = MagicMock(transformation="Min-Max Normalization", feature="income")
+
+        _, status = preprocess_data(mock_db, file_id, [drop_missing, scale])
+
+        assert status == 200
+        assert (tmp_path / "iris.csv").read_text().splitlines() == [
+            "customer_id,country,children,order_id,income",
+            "000001,NA,3,890571324751830420,0.0",
+            "000003,None,,,1.0",
+        ]
+
     @patch("app.services.data_process.get_settings")
     def test_categorical_to_numerical(self, mock_settings, mock_db, file_id, sample_file, classification_csv):
         mock_settings.return_value.upload_folder = str(classification_csv)
@@ -857,6 +912,115 @@ class TestPreprocessData:
         assert "species" not in df.columns
         assert any("species" in col for col in df.columns)
 
+    @patch("app.services.data_process.get_settings")
+    def test_one_hot_encoding_rejects_existing_column_name(
+        self, mock_settings, mock_db, file_id, sample_file, tmp_path
+    ):
+        """A dummy column named like an existing column must not produce duplicate headers."""
+        mock_settings.return_value.upload_folder = str(tmp_path)
+        mock_db.exec.return_value.first.return_value = sample_file
+        sample_file.columns = ["a", "a_x"]
+        original = "a,a_x\nx,5\ny,6\n"
+        (tmp_path / "iris.csv").write_text(original)
+
+        t = MagicMock()
+        t.transformation = "One Hot Encoding"
+        t.feature = "a"
+
+        body, status = preprocess_data(mock_db, file_id, [t])
+
+        assert status == 422
+        assert body["success"] is False
+        assert "'a_x'" in body["message"]
+        assert (tmp_path / "iris.csv").read_text() == original
+        assert not (tmp_path / "iris.csv.bak").exists()
+        assert sample_file.columns == ["a", "a_x"]
+        mock_db.commit.assert_not_called()
+
+    @patch("app.services.data_process.get_settings")
+    def test_one_hot_encoding_rejects_column_from_earlier_step(
+        self, mock_settings, mock_db, file_id, sample_file, tmp_path
+    ):
+        """A dummy column created earlier in the same request counts as existing."""
+        mock_settings.return_value.upload_folder = str(tmp_path)
+        mock_db.exec.return_value.first.return_value = sample_file
+        original = "a,a_b,c\nb_x,x,1\nq,y,2\n"
+        (tmp_path / "iris.csv").write_text(original)
+
+        first = MagicMock()
+        first.transformation = "One Hot Encoding"
+        first.feature = "a"
+        second = MagicMock()
+        second.transformation = "One Hot Encoding"
+        second.feature = "a_b"
+
+        body, status = preprocess_data(mock_db, file_id, [first, second])
+
+        assert status == 422
+        assert "'a_b_x'" in body["message"]
+        assert (tmp_path / "iris.csv").read_text() == original
+
+    @patch("app.services.data_process.get_settings")
+    def test_one_hot_encoding_without_collision(self, mock_settings, mock_db, file_id, sample_file, tmp_path):
+        """Columns that share a prefix but not a name are left alone."""
+        mock_settings.return_value.upload_folder = str(tmp_path)
+        mock_db.exec.return_value.first.return_value = sample_file
+        (tmp_path / "iris.csv").write_text("a,a_z\nx,5\ny,6\n")
+
+        t = MagicMock()
+        t.transformation = "One Hot Encoding"
+        t.feature = "a"
+
+        body, status = preprocess_data(mock_db, file_id, [t])
+
+        assert status == 200
+        assert (tmp_path / "iris.csv").read_text().splitlines()[0] == "a_z,a_x,a_y"
+
+    @patch("app.services.data_process.get_settings")
+    def test_one_hot_encoding_rejects_all_missing_column(self, mock_settings, mock_db, file_id, sample_file, tmp_path):
+        """An all-missing column has no categories, so encoding must not silently delete it."""
+        mock_settings.return_value.upload_folder = str(tmp_path)
+        mock_db.exec.return_value.first.return_value = sample_file
+        original = "city,age\n,10\n,20\n"
+        (tmp_path / "iris.csv").write_text(original)
+
+        t = MagicMock()
+        t.transformation = "One Hot Encoding"
+        t.feature = "city"
+        t.params = None
+
+        body, status = preprocess_data(mock_db, file_id, [t])
+
+        assert status == 422
+        assert body["success"] is False
+        assert "only missing values" in body["message"]
+        assert (tmp_path / "iris.csv").read_text() == original
+
+    @patch("app.services.data_process.get_settings")
+    def test_empty_transformations_rejected_without_touching_file(
+        self, mock_settings, mock_db, file_id, sample_file, tmp_path
+    ):
+        """An empty transformation list must not rewrite the CSV or its backup."""
+        mock_settings.return_value.upload_folder = str(tmp_path)
+        mock_db.exec.return_value.first.return_value = sample_file
+        original = "id,code,val\n001,NA,1.50\n002,yes,2.00\n"
+        (tmp_path / "iris.csv").write_text(original)
+
+        body, status = preprocess_data(mock_db, file_id, [])
+
+        assert status == 422
+        assert body["success"] is False
+        assert (tmp_path / "iris.csv").read_text() == original
+        assert not (tmp_path / "iris.csv.bak").exists()
+
+    def test_empty_transformations_rejected_by_schema(self):
+        from pydantic import ValidationError
+
+        from app.schemas.data_process import PreprocessRequest
+
+        with pytest.raises(ValidationError):
+            PreprocessRequest(transformations=[])
+
     def test_file_not_in_db(self, mock_db, file_id):
         mock_db.exec.return_value.first.return_value = None
 
@@ -879,6 +1043,75 @@ class TestPreprocessData:
 
         assert status == 422
         assert body["success"] is False
+
+    @pytest.mark.parametrize(
+        ("transformation", "params"),
+        [
+            ("Min-Max Normalization", None),
+            ("Z-score Standardization", None),
+            ("Clip Outliers", {"method": "iqr"}),
+            ("Clip Outliers", {"method": "zscore"}),
+            ("Clip Outliers", {"method": "percentile"}),
+        ],
+    )
+    @patch("app.services.data_process.get_settings")
+    def test_rejects_infinite_values_in_statistical_transforms(
+        self, mock_settings, mock_db, file_id, tmp_path, transformation, params
+    ):
+        """inf/-inf make min/max/mean/std/quantiles non-finite, so these
+        transforms must reject the column instead of silently corrupting it."""
+        csv_path = tmp_path / "inf_scale.csv"
+        csv_path.write_text("x\n10.0\n20.0\ninf\n", encoding="utf-8")
+
+        inf_file = MagicMock(spec=DataFile)
+        inf_file.id = file_id
+        inf_file.file_name = "inf_scale"
+        inf_file.file_type = "csv"
+        inf_file.disk_name = "inf_scale.csv"
+
+        mock_settings.return_value.upload_folder = str(tmp_path)
+        mock_db.exec.return_value.first.return_value = inf_file
+
+        t = MagicMock()
+        t.transformation = transformation
+        t.feature = "x"
+        t.params = params
+
+        body, status = preprocess_data(mock_db, file_id, [t])
+
+        assert status == 422
+        assert body["success"] is False
+        assert "non-finite" in body["message"]
+        # The request fails before writing, so the dataset is left intact.
+        assert pd.read_csv(csv_path)["x"].tolist() == [10.0, 20.0, float("inf")]
+
+    @patch("app.services.data_process.get_settings")
+    def test_min_max_still_allows_missing_values(self, mock_settings, mock_db, file_id, tmp_path):
+        """NaN is not non-finite: it must stay allowed and be ignored by the stats."""
+        csv_path = tmp_path / "nan_scale.csv"
+        csv_path.write_text("x\n10.0\nNaN\n20.0\n", encoding="utf-8")
+
+        nan_file = MagicMock(spec=DataFile)
+        nan_file.id = file_id
+        nan_file.file_name = "nan_scale"
+        nan_file.file_type = "csv"
+        nan_file.disk_name = "nan_scale.csv"
+
+        mock_settings.return_value.upload_folder = str(tmp_path)
+        mock_db.exec.return_value.first.return_value = nan_file
+
+        t = MagicMock()
+        t.transformation = "Min-Max Normalization"
+        t.feature = "x"
+        t.params = None
+
+        body, status = preprocess_data(mock_db, file_id, [t])
+
+        assert status == 200
+        saved = pd.read_csv(csv_path)["x"].tolist()
+        assert saved[0] == 0.0
+        assert pd.isna(saved[1])
+        assert saved[2] == 1.0
 
 
 class TestDataProcessPathAndPaginationGuards:

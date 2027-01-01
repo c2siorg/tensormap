@@ -58,17 +58,23 @@ class BestModelCheckpointCallback(tf.keras.callbacks.Callback):
         self.job_id = job_id
         self.session_factory = session_factory
         self.monitor = monitor
+        if not math.isfinite(min_delta):
+            raise ValueError(f"min_delta must be finite, got {min_delta!r}")
         self.min_delta = abs(min_delta)
         self.sio = sio
         self.loop = loop
 
-        if mode == "auto":
+        normalized_mode = mode.strip().lower() if isinstance(mode, str) else ""
+        if normalized_mode not in ("auto", "min", "max"):
+            raise ValueError(f"mode must be 'auto', 'min', or 'max', got {mode!r}")
+
+        if normalized_mode == "auto":
             if any(term in monitor.lower() for term in ("loss", "mae", "mse", "error")):
                 self.mode = "min"
             else:
                 self.mode = "max"
         else:
-            self.mode = mode.lower()
+            self.mode = normalized_mode
 
         if self.mode == "min":
             self.best_value = float("inf")

@@ -217,3 +217,44 @@ def test_distribution_api_endpoint(tmp_path):
             assert "columns" in data["data"]
     finally:
         app.dependency_overrides.pop(get_db, None)
+
+
+def test_histogram_extreme_finite_range(tmp_path):
+    """Finite values whose range overflows a float still produce a histogram."""
+    body, status = _run(tmp_path, "x\n1e308\n-1e308\n0\n1e308\n")
+
+    assert status == 200
+    col = body["data"]["columns"][0]
+    assert sum(b["count"] for b in col["histogram"]) == 4
+    assert col["histogram"][0]["bin_start"] == -1e308
+    assert col["histogram"][-1]["bin_end"] == 1e308
+
+
+def test_tiny_scale_distribution_outliers(tmp_path):
+    """Tiny-scale columns keep real quartiles/bounds and outlier counts."""
+    csv = "x\n0.000001\n0.000002\n0.000003\n0.000001\n0.000002\n0.000001\n0.000003\n0.0001\n"
+    body, status = _run(tmp_path, csv)
+    assert status == 200
+    col = body["data"]["columns"][0]
+    assert col["min"] == pytest.approx(1e-6)
+    assert col["q25"] == pytest.approx(1e-6)
+    assert col["median"] == pytest.approx(2e-6)
+    assert col["q75"] == pytest.approx(3e-6)
+    assert col["iqr"] == pytest.approx(2e-6)
+    assert col["lower_bound"] < 1e-6
+    assert col["upper_bound"] == pytest.approx(6e-6)
+    # Only the 0.0001 value is outside the fences, not every row.
+    assert col["outlier_count"] == 1
+    assert col["outlier_percentage"] == pytest.approx(12.5)
+    assert col["histogram"][0]["bin_start"] == pytest.approx(1e-6)
+
+
+def test_negative_tiny_scale_distribution(tmp_path):
+    """Negative tiny-scale values do not collapse to zero bounds."""
+    csv = "x\n-0.000003\n-0.000002\n-0.000001\n-0.000002\n-0.000003\n-0.000001\n-0.000002\n-0.0001\n"
+    body, status = _run(tmp_path, csv)
+    assert status == 200
+    col = body["data"]["columns"][0]
+    assert col["max"] == pytest.approx(-1e-6)
+    assert col["upper_bound"] > -1e-6
+    assert col["outlier_count"] == 1

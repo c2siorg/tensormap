@@ -205,7 +205,11 @@ class TestGenerateCodeHappyPaths:
     @patch("app.services.code_generation.Environment")
     @patch("app.services.code_generation.FileSystemLoader")
     def test_image_classification_includes_image_properties(self, mock_loader, mock_env, mock_db):
-        model = _make_model(ProblemType.IMAGE_CLASSIFICATION, target_field=None)
+        model = _make_model(
+            ProblemType.IMAGE_CLASSIFICATION,
+            target_field=None,
+            loss=LossFunction.CATEGORICAL_CROSSENTROPY,
+        )
         file = _make_file(file_type="zip", file_name="images.zip")
 
         image_props = MagicMock()
@@ -629,7 +633,7 @@ class TestModelEmitsLogitsEdgeCases:
         """An OSError reading the disk file logs a warning and falls back to graph_json."""
         from app.services import code_generation
 
-        monkeypatch.setattr(os.path, "exists", lambda p: True)
+        monkeypatch.setattr(os.path, "isfile", lambda p: True)
 
         def mock_open(*args, **kwargs):
             raise OSError("Permission denied")
@@ -708,7 +712,9 @@ class TestTemplateOneHotEncoding:
         }
         rendered = template.render(data=data)
         assert 'if "categorical_crossentropy" == "categorical_crossentropy":' in rendered
-        assert "y = pd.get_dummies(y)" in rendered
+        assert "tf.keras.utils.to_categorical" in rendered
+        assert 'getattr(model, "output_shape", None)' in rendered
+        assert "y = pd.get_dummies(y)" not in rendered
 
     def test_multi_class_template_raw_labels_for_sparse_categorical_crossentropy(self, template_env):
         template = template_env.get_template(CODE_TEMPLATE_FOLDER + "multi-class-all-float-classification-csv.py")
@@ -899,3 +905,21 @@ class TestDatasetLinkAndFilenameSanitization:
 
         assert _file_location(_make_file(file_type="csv", file_name="../../etc/passwd")) == "passwd.csv"
         assert _file_location(_make_file(file_type="zip", file_name="..\\..\\images.zip")) == "images"
+
+    def test_model_emits_logits_rejects_path_traversal(self, tmp_path):
+        from app.services.code_generation import _model_emits_logits
+
+        model_dir = tmp_path / "json-model"
+        model_dir.mkdir()
+        outside_file = tmp_path / "secret.json"
+        outside_file.write_text('{"config": {"layers": []}}', encoding="utf-8")
+
+        model = _make_model(ProblemType.CLASSIFICATION)
+        with (
+            patch("app.services.code_generation.MODEL_GENERATION_LOCATION", str(model_dir) + "/"),
+            pytest.raises(CodeGenerationError) as exc_info,
+        ):
+            _model_emits_logits("../secret", model)
+
+        assert exc_info.value.status_code == 400
+        assert "escapes model directory" in str(exc_info.value)

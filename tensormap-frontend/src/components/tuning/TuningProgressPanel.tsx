@@ -57,11 +57,11 @@ export default function TuningProgressPanel({
     const cleanup = subscribeToTuning(tuningId, (data: TuningProgress) => {
       if (data.type === "tuning_catchup") {
         // Handle catch-up: restore current state
-        setCompletedTrials(data.completed_trials ?? 0);
-        setStatus(
+        const catchupStatus =
           (data.status as "pending" | "running" | "completed" | "cancelled" | "failed") ||
-            "pending",
-        );
+          "pending";
+        setCompletedTrials(data.completed_trials ?? 0);
+        setStatus(catchupStatus);
         setEarlyStopped(data.early_stopped || false);
         if (data.best_job_id) {
           setBestJobId(data.best_job_id);
@@ -78,6 +78,16 @@ export default function TuningProgressPanel({
               setBestMetric(bestTrial.metric_value);
             }
           }
+        }
+        // A terminal catch-up means the session ended before this client
+        // attached, so no tuning_complete event will follow.
+        if (
+          (catchupStatus === "completed" ||
+            catchupStatus === "cancelled" ||
+            catchupStatus === "failed") &&
+          onComplete
+        ) {
+          onComplete();
         }
       } else if (data.type === "tuning_progress") {
         // New trial completed

@@ -1,4 +1,5 @@
 import contextlib
+import io
 import json
 import math
 import os
@@ -16,6 +17,7 @@ from app.config import get_settings
 from app.models import DataFile, DataProcess, ModelBasic
 from app.shared.csv_columns import read_csv_columns
 from app.shared.logging_config import get_logger
+from app.utils.df_cache import invalidate_csv_cache, read_csv_cached
 
 logger = get_logger(__name__)
 
@@ -64,6 +66,24 @@ def _safe_float(v: Any) -> float | None:
         return val if math.isfinite(val) else None
     except (TypeError, ValueError):
         return None
+
+
+def _correlation_matrix(frame: pd.DataFrame) -> pd.DataFrame:
+    """Pearson correlation for numeric/bool columns, safe at extreme scales.
+
+    Correlation is scale-invariant, but pandas squares the deviations:
+    columns around 1e200 overflow to inf and columns around 1e-200
+    underflow to 0, so every entry (including the diagonal) comes back
+    NaN. Dividing each column by its largest absolute value first keeps
+    the result identical for ordinary data and finite at extreme scales.
+    Non-finite values are treated as missing, as in the other profilers.
+    """
+    scaled = frame.replace([np.inf, -np.inf], np.nan).astype(float)
+    for col in scaled.columns:
+        peak = scaled[col].abs().max(skipna=True)
+        if pd.notna(peak) and peak > 0:
+            scaled[col] = scaled[col] / peak
+    return scaled.corr()
 
 
 def _require_csv_file(file: DataFile, operation: str = "tabular data processing") -> tuple | None:
@@ -193,7 +213,7 @@ def get_data_metrics(db: Session, file_id: uuid_pkg.UUID) -> tuple:
 
     file_path = _get_file_path(file)
     try:
-        df = pd.read_csv(file_path)
+        df = read_csv_cached(file_path)
     except FileNotFoundError:
         return _resp(500, False, f"File not found: {file_path}")
     except pd.errors.ParserError as e:
@@ -215,7 +235,7 @@ def get_data_metrics(db: Session, file_id: uuid_pkg.UUID) -> tuple:
 
     metrics = {
         "data_types": df.dtypes.apply(str).to_dict(),
-        "correlation_matrix": _clean_str_dict(df.corr(numeric_only=True)),
+        "correlation_matrix": _clean_str_dict(_correlation_matrix(df.select_dtypes(include=["number", "bool"]))),
         "metric": _clean_str_dict(df.describe()),
     }
     return _resp(200, True, "Dataset metrics generated successfully", metrics)
@@ -233,7 +253,7 @@ def get_column_stats_service(db: Session, file_id: uuid_pkg.UUID) -> tuple:
 
     file_path = _get_file_path(file)
     try:
-        df = pd.read_csv(file_path)
+        df = read_csv_cached(file_path)
     except FileNotFoundError:
         return _resp(500, False, f"File not found: {file_path}")
     except pd.errors.ParserError as e:
@@ -278,7 +298,7 @@ def get_feature_distribution_service(db: Session, file_id: uuid_pkg.UUID) -> tup
 
     file_path = _get_file_path(file)
     try:
-        df = pd.read_csv(file_path)
+        df = read_csv_cached(file_path)
     except FileNotFoundError:
         return _resp(500, False, f"File not found: {file_path}")
     except pd.errors.ParserError as e:
@@ -292,10 +312,19 @@ def get_feature_distribution_service(db: Session, file_id: uuid_pkg.UUID) -> tup
     total_cols = len(df.columns)
 
     def _safe_float(v: Any, ndigits: int = 4) -> float | None:
-        """Return float(v) rounded if v is a finite number, else None."""
+        """Return float(v) rounded if v is a finite number, else None.
+
+        Values too small to survive decimal rounding keep significant
+        digits instead of collapsing to 0.0, so tiny-scale columns do
+        not report zero quartiles, bounds, and histogram edges.
+        """
         if pd.isna(v) or not np.isfinite(v):
             return None
-        return round(float(v), ndigits)
+        value = float(v)
+        rounded = round(value, ndigits)
+        if rounded == 0.0 and value != 0.0:
+            return float(f"{value:.6g}")
+        return rounded
 
     numeric_cols = df.select_dtypes(include="number").columns
     columns = []
@@ -324,25 +353,26 @@ def get_feature_distribution_service(db: Session, file_id: uuid_pkg.UUID) -> tup
                 std_val = _safe_float(finite_series.std()) if n_finite > 1 else 0.0
                 min_val = _safe_float(finite_series.min())
                 max_val = _safe_float(finite_series.max())
-                q25_val = _safe_float(np.percentile(finite_series, 25))
+                q25_raw = float(np.percentile(finite_series, 25))
+                q75_raw = float(np.percentile(finite_series, 75))
+                q25_val = _safe_float(q25_raw)
                 median_val = _safe_float(np.percentile(finite_series, 50))
-                q75_val = _safe_float(np.percentile(finite_series, 75))
+                q75_val = _safe_float(q75_raw)
 
-                iqr_val = _safe_float(q75_val - q25_val) if (q25_val is not None and q75_val is not None) else 0.0
+                iqr_raw = q75_raw - q25_raw
+                iqr_val = _safe_float(iqr_raw)
                 skew_val = _safe_float(finite_series.skew()) if (n_finite > 2 and finite_series.std() > 0) else 0.0
 
-                lower_bound = (
-                    _safe_float(q25_val - 1.5 * iqr_val) if (q25_val is not None and iqr_val is not None) else None
-                )
-                upper_bound = (
-                    _safe_float(q75_val + 1.5 * iqr_val) if (q75_val is not None and iqr_val is not None) else None
-                )
+                # Fences and the outlier count use unrounded quartiles;
+                # rounded values would flag every row of a tiny-scale
+                # column whose quartiles round to the same number.
+                lower_raw = q25_raw - 1.5 * iqr_raw
+                upper_raw = q75_raw + 1.5 * iqr_raw
+                lower_bound = _safe_float(lower_raw)
+                upper_bound = _safe_float(upper_raw)
 
-                if lower_bound is not None and upper_bound is not None:
-                    outliers = finite_series[(finite_series < lower_bound) | (finite_series > upper_bound)]
-                    outlier_count = int(len(outliers))
-                else:
-                    outlier_count = 0
+                outliers = finite_series[(finite_series < lower_raw) | (finite_series > upper_raw)]
+                outlier_count = int(len(outliers))
 
                 outlier_pct = round((outlier_count / n_finite) * 100.0, 2)
 
@@ -359,7 +389,15 @@ def get_feature_distribution_service(db: Session, file_id: uuid_pkg.UUID) -> tup
                         )
                     else:
                         num_bins = min(12, max(5, int(np.ceil(np.sqrt(n_finite)))))
-                        counts, bin_edges = np.histogram(finite_series, bins=num_bins)
+                        values = finite_series.to_numpy(dtype=float)
+                        # A range such as -1e308..1e308 overflows to inf, which
+                        # makes np.histogram raise instead of binning. Bin in
+                        # scaled units and scale the edges back.
+                        scale = 1.0
+                        if not math.isfinite(float(values.max()) - float(values.min())):
+                            scale = float(np.max(np.abs(values)))
+                        counts, bin_edges = np.histogram(values / scale, bins=num_bins)
+                        bin_edges = bin_edges * scale
                         for i in range(len(counts)):
                             b_start = _safe_float(bin_edges[i])
                             b_end = _safe_float(bin_edges[i + 1])
@@ -460,7 +498,7 @@ def get_correlation_matrix(db: Session, file_id: uuid_pkg.UUID) -> tuple:
 
     file_path = _get_file_path(file)
     try:
-        df = pd.read_csv(file_path)
+        df = read_csv_cached(file_path)
     except FileNotFoundError:
         return _resp(500, False, f"File not found: {file_path}")
     except pd.errors.ParserError as e:
@@ -474,7 +512,7 @@ def get_correlation_matrix(db: Session, file_id: uuid_pkg.UUID) -> tuple:
     if numeric_df.empty:
         return _resp(200, True, "No numeric columns found", {"columns": [], "matrix": []})
 
-    corr = numeric_df.corr()
+    corr = _correlation_matrix(numeric_df)
     # Convert the DataFrame to a plain list-of-lists; NaN and non-finite values become None (JSON null)
     columns = corr.columns.tolist()
     matrix = [[round(val, 6) if (val := _safe_float(v)) is not None else None for v in row] for row in corr.to_numpy()]
@@ -530,7 +568,7 @@ def get_vif_metrics(db: Session, file_id: uuid_pkg.UUID) -> tuple:
 
     file_path = _get_file_path(file)
     try:
-        df = pd.read_csv(file_path)
+        df = read_csv_cached(file_path)
     except FileNotFoundError:
         return _resp(500, False, f"File not found: {file_path}")
     except Exception as e:
@@ -549,8 +587,18 @@ def get_vif_metrics(db: Session, file_id: uuid_pkg.UUID) -> tuple:
     numeric_df = numeric_df.replace([np.inf, -np.inf], np.nan)
     has_missing_values = bool(numeric_df.isna().any().any())
 
+    # VIF is scale-invariant, so divide each column by its largest absolute
+    # value first. Without this, squared terms overflow to inf for columns
+    # around 1e200 (non-collinear features then report perfect collinearity)
+    # and underflow to 0 for columns around 1e-200 (varying features then
+    # look constant). Scaling before imputation also keeps the column mean
+    # finite for values near the float range limit.
+    scales = numeric_df.abs().max()
+    scales = scales.where((scales > 0) & np.isfinite(scales), 1.0)
+    scaled_numeric = numeric_df / scales
+
     # Impute missing values with column mean rather than dropping rows across sparse NaNs
-    clean_numeric = numeric_df.fillna(numeric_df.mean())
+    clean_numeric = scaled_numeric.fillna(scaled_numeric.mean())
     clean_numeric = clean_numeric.dropna(axis=1, how="all")
     clean_numeric = clean_numeric.fillna(0.0)
 
@@ -567,6 +615,17 @@ def get_vif_metrics(db: Session, file_id: uuid_pkg.UUID) -> tuple:
         )
 
     X = clean_numeric[valid_cols].to_numpy(dtype=float)
+    # Centre each column and rescale by its largest centred value. VIF with
+    # an intercept is unchanged by centring or per-column scaling, but a
+    # large-offset column (e.g. timestamps around 1.7e9 varying by a few
+    # units) otherwise keeps a tiny variance after the max-abs scaling
+    # above and falls below the absolute ss_tot guard in the regression
+    # loop, hiding perfect collinearity. After this, every non-constant
+    # column has a centred value of magnitude 1, so ss_tot is at least 1.
+    X = X - np.mean(X, axis=0)
+    centred_scales = np.max(np.abs(X), axis=0)
+    centred_scales = np.where((centred_scales > 0) & np.isfinite(centred_scales), centred_scales, 1.0)
+    X = X / centred_scales
     n_samples, n_features = X.shape
 
     # Guard against design matrix rank deficiency when rows are fewer than or equal to features + 1
@@ -774,6 +833,23 @@ def get_file_data(db: Session, file_id: uuid_pkg.UUID, page: int = 1, page_size:
 
 
 def _one_hot_encode(df: pd.DataFrame, col: str, _params: dict | None) -> pd.DataFrame:
+    # get_dummies produces no dummy columns for an all-missing column, so the
+    # column would silently disappear from the saved dataset. Reject it so the
+    # user fills or drops the column first.
+    if df[col].isnull().all():
+        raise ValueError(
+            f"One Hot Encoding: Column '{col}' contains only missing values and has no categories to encode. "
+            "Fill or drop the column before one-hot encoding it."
+        )
+    # get_dummies keeps an existing column with the same name as a new dummy
+    # column, so the saved CSV would get duplicate headers. Reject it instead.
+    dummy_cols = pd.get_dummies(df[col], prefix=col).columns
+    collisions = [c for c in dummy_cols if c in df.columns and c != col]
+    if collisions:
+        raise ValueError(
+            f"One Hot Encoding: column '{col}' produces column(s) {collisions} that already exist. "
+            "Rename or drop the existing column(s) first."
+        )
     return pd.get_dummies(df, columns=[col], dtype=int)
 
 
@@ -793,7 +869,10 @@ def _categorical_to_numerical(df: pd.DataFrame, col: str, _params: dict | None) 
 
 
 def _drop_column(df: pd.DataFrame, col: str, _params: dict | None) -> pd.DataFrame:
-    return df.drop(columns=[col])
+    df = df.drop(columns=[col])
+    if df.columns.empty:
+        raise ValueError(f"Drop Column: Dropping column '{col}' leaves the dataset with no columns.")
+    return df
 
 
 def _require_numeric_column(series: pd.Series, col: str, operation: str) -> None:
@@ -805,9 +884,27 @@ def _require_numeric_column(series: pd.Series, col: str, operation: str) -> None
         )
 
 
+def _require_finite_values(series: pd.Series, col: str, operation: str) -> None:
+    """Reject +inf/-inf before statistics-based transforms.
+
+    min/max, mean/std and quantiles all become non-finite when the column
+    holds inf/-inf, so scaling silently collapses finite rows and clipping
+    either shifts values or does nothing. NaN stays allowed: pandas ignores
+    it in those statistics.
+    """
+    non_finite = int(np.isinf(series.to_numpy(dtype="float64", na_value=np.nan)).sum())
+    if non_finite:
+        raise ValueError(
+            f"{operation}: Column '{col}' contains {non_finite} non-finite value(s) (inf or -inf). "
+            "Replace or drop them before applying this transformation."
+        )
+
+
 def _parse_finite_float(params: dict, key: str, default: float, operation: str) -> float:
     """Parse a numeric parameter and ensure it is a finite float."""
     raw = params.get(key, default)
+    if isinstance(raw, (bool, np.bool_)):
+        raise ValueError(f"{operation}: Parameter '{key}' must be a number, got {raw!r}.")
     try:
         value = float(raw)
     except (TypeError, ValueError) as exc:
@@ -819,27 +916,56 @@ def _parse_finite_float(params: dict, key: str, default: float, operation: str) 
 
 def _min_max_normalize(df: pd.DataFrame, col: str, _params: dict | None) -> pd.DataFrame:
     _require_numeric_column(df[col], col, "Min-Max Normalization")
+    _require_finite_values(df[col], col, "Min-Max Normalization")
     col_min = df[col].min()
     col_max = df[col].max()
+    # Work in float64: int64 subtraction wraps around near the dtype limits.
+    col_min, col_max = float(col_min), float(col_max)
+    if math.isinf(col_max - col_min):
+        raise ValueError(
+            f"Min-Max Normalization: Column '{col}' has a range (max - min) too large to compute. "
+            "Rescale or clip the values first."
+        )
     if pd.isna(col_min) or pd.isna(col_max):
         raise ValueError(f"Cannot normalize column '{col}' because it contains only missing values.")
-    df[col] = 0.0 if np.isclose(col_min, col_max) else (df[col] - col_min) / (col_max - col_min)
+    # atol=0: the default absolute tolerance (1e-8) would flatten small-scale columns to 0.
+    # A scalar 0.0 would also fill missing cells; keep them missing.
+    df[col] = (
+        np.where(df[col].isna(), np.nan, 0.0)
+        if np.isclose(col_min, col_max, rtol=1e-12, atol=0.0)
+        else (df[col] - col_min) / (col_max - col_min)
+    )
     return df
 
 
 def _zscore_standardize(df: pd.DataFrame, col: str, _params: dict | None) -> pd.DataFrame:
     _require_numeric_column(df[col], col, "Z-score Standardization")
+    _require_finite_values(df[col], col, "Z-score Standardization")
     mean = df[col].mean()
     std = df[col].std()
+    if np.isinf(mean) or np.isinf(std):
+        raise ValueError(
+            f"Z-score Standardization: Column '{col}' has values too large to compute the mean and "
+            "standard deviation. Rescale or clip the values first."
+        )
     if pd.isna(mean) or pd.isna(std):
         raise ValueError(f"Cannot standardize column '{col}' because it contains only missing values.")
-    df[col] = 0.0 if np.isclose(std, 0) else (df[col] - mean) / std
+    # A scalar 0.0 would also fill missing cells; keep them missing.
+    df[col] = np.where(df[col].isna(), np.nan, 0.0) if std <= 1e-12 * abs(mean) else (df[col] - mean) / std
     return df
+
+
+def _reject_infinite_values(s: pd.Series, col: str, op_name: str) -> None:
+    """Reject columns containing +inf or -inf before applying non-finite-preserving math."""
+    inf_count = int(np.isinf(s).sum())
+    if inf_count:
+        raise ValueError(f"{op_name}: {inf_count} infinite (inf/-inf) value(s) in column '{col}'.")
 
 
 def _log_transform(df: pd.DataFrame, col: str, _params: dict | None) -> pd.DataFrame:
     _require_numeric_column(df[col], col, "Log Transform")
     s = df[col]
+    _reject_infinite_values(s, col, "Log Transform")
     # log(1+x) is non-finite for x <= -1: at x == -1 it evaluates to -inf
     # (log 0), so reject those values instead of silently corrupting the CSV.
     invalid = int((s <= -1).sum())
@@ -855,6 +981,7 @@ def _log_transform(df: pd.DataFrame, col: str, _params: dict | None) -> pd.DataF
 def _sqrt_transform(df: pd.DataFrame, col: str, _params: dict | None) -> pd.DataFrame:
     _require_numeric_column(df[col], col, "Square Root Transform")
     s = df[col]
+    _reject_infinite_values(s, col, "Square Root Transform")
     invalid = int((s < 0).sum())
     if invalid:
         raise ValueError(
@@ -867,6 +994,7 @@ def _sqrt_transform(df: pd.DataFrame, col: str, _params: dict | None) -> pd.Data
 
 def _clip_outliers(df: pd.DataFrame, col: str, params: dict | None) -> pd.DataFrame:
     _require_numeric_column(df[col], col, "Clip Outliers")
+    _require_finite_values(df[col], col, "Clip Outliers")
     params = params or {}
     method = params.get("method", "iqr")
 
@@ -885,7 +1013,7 @@ def _clip_outliers(df: pd.DataFrame, col: str, params: dict | None) -> pd.DataFr
             raise ValueError("Clip Outliers: Parameter 'threshold' must be > 0.")
         mean = df[col].mean()
         std = df[col].std()
-        if np.isclose(std, 0):
+        if std <= 1e-12 * abs(mean):
             return df
         lower = mean - threshold * std
         upper = mean + threshold * std
@@ -914,6 +1042,8 @@ def _drop_missing_rows(df: pd.DataFrame, col: str, _params: dict | None) -> pd.D
 
 def _fill_missing(df: pd.DataFrame, col: str, params: dict | None) -> pd.DataFrame:
     strategy = (params or {}).get("strategy")
+    if strategy is not None and not isinstance(strategy, str):
+        raise ValueError(f"Unknown fill strategy '{strategy}'. Valid: 'auto', 'mean', 'median', 'mode', 'constant'")
     # bool counts as numeric in pandas, but mean/median on it is meaningless, so auto picks mode.
     is_numeric = pd.api.types.is_numeric_dtype(df[col]) and not pd.api.types.is_bool_dtype(df[col])
     if not strategy or strategy == "auto":
@@ -921,6 +1051,13 @@ def _fill_missing(df: pd.DataFrame, col: str, params: dict | None) -> pd.DataFra
 
     if strategy in {"mean", "median"}:
         _require_numeric_column(df[col], col, f"Fill Missing Values (strategy='{strategy}')")
+        _require_finite_values(df[col], col, f"Fill Missing Values (strategy='{strategy}')")
+        # The mean/median of an all-missing column is NaN, so fillna would
+        # silently leave every value missing while reporting success.
+        if df[col].isnull().all():
+            raise ValueError(
+                f"Fill Missing Values: Column '{col}' contains only missing values and has no {strategy} to impute."
+            )
     if strategy == "median":
         df[col] = df[col].fillna(df[col].median())
     elif strategy == "mode":
@@ -949,6 +1086,23 @@ def _fill_missing(df: pd.DataFrame, col: str, params: dict | None) -> pd.DataFra
                         f"Fill Missing Values: Constant fill_value '{fill_val}' "
                         f"is not valid for numeric column '{col}'."
                     ) from err
+            try:
+                finite = math.isfinite(fill_val)
+            except OverflowError:
+                finite = False
+            if not finite:
+                raise ValueError(
+                    f"Fill Missing Values: Constant fill_value for numeric column '{col}' must be a finite number."
+                )
+        else:
+            # read_csv parses strings like "NA", "null" and "" as missing, so the
+            # filled cells come back as missing when the saved CSV is reloaded.
+            saved = pd.DataFrame({"value": [fill_val]}).to_csv(index=False)
+            if pd.read_csv(io.StringIO(saved))["value"].isna().all():
+                raise ValueError(
+                    f"Fill Missing Values: Constant fill_value '{fill_val}' is read back as a missing value. "
+                    f"Use a different value for column '{col}'."
+                )
         df[col] = df[col].fillna(fill_val)
     else:
         raise ValueError(f"Unknown fill strategy '{strategy}'. Valid: 'auto', 'mean', 'median', 'mode', 'constant'")
@@ -986,13 +1140,22 @@ def preprocess_data(db: Session, file_id: uuid_pkg.UUID, transformations: list) 
     if csv_err:
         return csv_err
 
+    if not transformations:
+        return _resp(422, False, "At least one transformation is required")
+
     try:
         file_path = _get_file_path(file)
     except ValueError as e:
         return _resp(400, False, str(e))
 
     try:
-        df = pd.read_csv(file_path)
+        # Infer types only for columns whose values will change. Inferring the others
+        # would rewrite them on save (02139 -> 2139, "NA" -> empty, 3 -> 3.0).
+        changed = {t.feature for t in transformations if t.transformation != "Drop Missing Rows"}
+        # Drop Missing Rows removes rows only: keep its column as text, but detect missing values.
+        filtered = {t.feature for t in transformations} - changed
+        untouched = [col for col in read_csv_columns(file_path) or [] if col not in changed | filtered]
+        df = pd.read_csv(file_path, dtype=dict.fromkeys(filtered, str), converters=dict.fromkeys(untouched, str))
 
         # Look up active target column protection across DataProcess and ModelBasic.
         target_sources: dict[str, list[str]] = {}
@@ -1057,6 +1220,7 @@ def preprocess_data(db: Session, file_id: uuid_pkg.UUID, transformations: list) 
         try:
             df.to_csv(tmp_path, index=False)
             os.replace(tmp_path, file_path)
+            invalidate_csv_cache(file_path)
         finally:
             with contextlib.suppress(OSError):
                 os.remove(tmp_path)
@@ -1114,6 +1278,7 @@ def revert_data_process_service(db: Session, file_id: uuid_pkg.UUID) -> tuple:
     # Atomically replace current transformed file with the backup
     try:
         os.replace(bak_path, file_path)
+        invalidate_csv_cache(file_path)
     except OSError as e:
         logger.exception("Failed to restore backup from %s to %s", bak_path, file_path)
         return _resp(500, False, f"Failed to restore dataset from backup: {e}")
@@ -1144,6 +1309,21 @@ def revert_data_process_service(db: Session, file_id: uuid_pkg.UUID) -> tuple:
         )
         target_record.target = None
         db.add(target_record)
+
+    # Synchronize target_field on any ModelBasic rows referencing this dataset
+    if file.columns:
+        linked_models = db.exec(select(ModelBasic).where(ModelBasic.file_id == file_id)).all()
+        for model in linked_models:
+            if isinstance(model, ModelBasic) and model.target_field and model.target_field not in file.columns:
+                logger.info(
+                    "Clearing invalid target_field '%s' on model '%s' after revert for file %s (available: %s)",
+                    model.target_field,
+                    model.model_name,
+                    file_id,
+                    file.columns,
+                )
+                model.target_field = None
+                db.add(model)
 
     db.commit()
 
@@ -1352,7 +1532,7 @@ def get_class_imbalance_service(
 
     file_path = _get_file_path(file)
     try:
-        df = pd.read_csv(file_path)
+        df = read_csv_cached(file_path)
     except FileNotFoundError:
         return _resp(500, False, f"File not found: {file_path}")
     except pd.errors.EmptyDataError:

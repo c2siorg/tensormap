@@ -47,7 +47,7 @@ class TestVIFService:
         assert "CSV" in body["message"]
 
     @patch(_FILE_PATH_PATCH, return_value=_FAKE_PATH)
-    @patch("app.services.data_process.pd.read_csv", side_effect=FileNotFoundError("Disk read error"))
+    @patch("app.services.data_process.read_csv_cached", side_effect=FileNotFoundError("Disk read error"))
     def test_missing_file_on_disk(self, _mock_read, _mock_path):
         db = _make_db(_fake_file())
         body, status = get_vif_metrics(db, file_id=FILE_ID)
@@ -56,7 +56,7 @@ class TestVIFService:
         assert "File not found" in body["message"]
 
     @patch(_FILE_PATH_PATCH, return_value=_FAKE_PATH)
-    @patch("app.services.data_process.pd.read_csv")
+    @patch("app.services.data_process.read_csv_cached")
     def test_no_numeric_columns(self, mock_read, _mock_path):
         mock_read.return_value = pd.DataFrame(
             {
@@ -72,7 +72,7 @@ class TestVIFService:
         assert body["data"]["summary"]["total_features_evaluated"] == 0
 
     @patch(_FILE_PATH_PATCH, return_value=_FAKE_PATH)
-    @patch("app.services.data_process.pd.read_csv")
+    @patch("app.services.data_process.read_csv_cached")
     def test_less_than_two_numeric_features(self, mock_read, _mock_path):
         mock_read.return_value = pd.DataFrame(
             {
@@ -88,7 +88,7 @@ class TestVIFService:
         assert "At least 2 non-constant numeric features" in body["message"]
 
     @patch(_FILE_PATH_PATCH, return_value=_FAKE_PATH)
-    @patch("app.services.data_process.pd.read_csv")
+    @patch("app.services.data_process.read_csv_cached")
     def test_constant_columns_excluded(self, mock_read, _mock_path):
         mock_read.return_value = pd.DataFrame(
             {
@@ -107,7 +107,7 @@ class TestVIFService:
         assert "var_2" in features
 
     @patch(_FILE_PATH_PATCH, return_value=_FAKE_PATH)
-    @patch("app.services.data_process.pd.read_csv")
+    @patch("app.services.data_process.read_csv_cached")
     def test_independent_features_have_low_vif(self, mock_read, _mock_path):
         np.random.seed(42)
         n = 100
@@ -134,7 +134,7 @@ class TestVIFService:
         assert body["data"]["summary"]["high_vif_features"] == 0
 
     @patch(_FILE_PATH_PATCH, return_value=_FAKE_PATH)
-    @patch("app.services.data_process.pd.read_csv")
+    @patch("app.services.data_process.read_csv_cached")
     def test_perfect_collinearity(self, mock_read, _mock_path):
         x1 = np.array([1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0])
         x2 = 2.0 * x1  # exact linear dependency
@@ -157,7 +157,7 @@ class TestVIFService:
         assert body["data"]["summary"]["high_vif_features"] >= 2
 
     @patch(_FILE_PATH_PATCH, return_value=_FAKE_PATH)
-    @patch("app.services.data_process.pd.read_csv")
+    @patch("app.services.data_process.read_csv_cached")
     @patch("app.services.data_process.np.linalg.lstsq", side_effect=np.linalg.LinAlgError("SVD did not converge"))
     def test_lstsq_failure_reports_error_severity(self, _mock_lstsq, mock_read, _mock_path):
         mock_read.return_value = pd.DataFrame(
@@ -177,7 +177,7 @@ class TestVIFService:
             assert "error" in item
 
     @patch(_FILE_PATH_PATCH, return_value=_FAKE_PATH)
-    @patch("app.services.data_process.pd.read_csv")
+    @patch("app.services.data_process.read_csv_cached")
     def test_high_collinearity_linear_combination(self, mock_read, _mock_path):
         np.random.seed(42)
         n = 100
@@ -198,7 +198,7 @@ class TestVIFService:
         assert body["data"]["summary"]["overall_multicollinearity"] == "HIGH"
 
     @patch(_FILE_PATH_PATCH, return_value=_FAKE_PATH)
-    @patch("app.services.data_process.pd.read_csv")
+    @patch("app.services.data_process.read_csv_cached")
     def test_nan_values_handled_gracefully(self, mock_read, _mock_path):
         mock_read.return_value = pd.DataFrame(
             {
@@ -213,7 +213,7 @@ class TestVIFService:
         assert len(body["data"]["vif_scores"]) == 3
 
     @patch(_FILE_PATH_PATCH, return_value=_FAKE_PATH)
-    @patch("app.services.data_process.pd.read_csv")
+    @patch("app.services.data_process.read_csv_cached")
     def test_infinite_values_handled_gracefully(self, mock_read, _mock_path):
         mock_read.return_value = pd.DataFrame(
             {
@@ -231,7 +231,7 @@ class TestVIFService:
             assert isinstance(score["tolerance"], float)
 
     @patch(_FILE_PATH_PATCH, return_value=_FAKE_PATH)
-    @patch("app.services.data_process.pd.read_csv")
+    @patch("app.services.data_process.read_csv_cached")
     def test_small_scale_data_not_falsely_flagged_as_perfect_collinearity(self, mock_read, _mock_path):
         mock_read.return_value = pd.DataFrame(
             {
@@ -247,7 +247,71 @@ class TestVIFService:
             assert score["severity"] != "PERFECT_COLLINEARITY"
 
     @patch(_FILE_PATH_PATCH, return_value=_FAKE_PATH)
-    @patch("app.services.data_process.pd.read_csv")
+    @patch("app.services.data_process.read_csv_cached")
+    def test_extreme_scale_columns_match_unscaled_vif(self, mock_read, _mock_path):
+        # VIF is scale-invariant: multiplying both columns by 1e200 or
+        # 1e-200 must not change the result. Unscaled, the squared terms
+        # overflow (false PERFECT_COLLINEARITY) or underflow (varying
+        # columns reported as constant).
+        base_a = [1.0, 2.0, 3.0, 4.0, 5.0, 6.0]
+        base_b = [3.0, 1.0, 4.0, 2.0, 5.0, 3.0]
+        for scale in (1.0, 1e200, 1e-200):
+            mock_read.return_value = pd.DataFrame(
+                {
+                    "a": [v * scale for v in base_a],
+                    "b": [v * scale for v in base_b],
+                }
+            )
+            db = _make_db(_fake_file())
+            body, status = get_vif_metrics(db, file_id=FILE_ID)
+            assert status == 200
+            assert body["data"]["constant_columns"] == []
+            assert body["data"]["summary"]["total_features_evaluated"] == 2
+            for score in body["data"]["vif_scores"]:
+                assert score["severity"] == "LOW"
+                assert score["vif"] == 1.17
+                assert score["r_squared"] == 0.1429
+
+    @patch(_FILE_PATH_PATCH, return_value=_FAKE_PATH)
+    @patch("app.services.data_process.read_csv_cached")
+    def test_extreme_scale_collinear_columns_still_detected(self, mock_read, _mock_path):
+        for scale in (1e200, 1e-200):
+            mock_read.return_value = pd.DataFrame(
+                {
+                    "a": [v * scale for v in [1.0, 2.0, 3.0, 4.0, 5.0, 6.0]],
+                    "b": [v * scale for v in [2.0, 4.0, 6.0, 8.0, 10.0, 12.0]],
+                }
+            )
+            db = _make_db(_fake_file())
+            body, status = get_vif_metrics(db, file_id=FILE_ID)
+            assert status == 200
+            assert body["data"]["constant_columns"] == []
+            for score in body["data"]["vif_scores"]:
+                assert score["severity"] == "PERFECT_COLLINEARITY"
+
+    @patch(_FILE_PATH_PATCH, return_value=_FAKE_PATH)
+    @patch("app.services.data_process.read_csv_cached")
+    def test_large_offset_collinear_columns_still_detected(self, mock_read, _mock_path):
+        # Timestamp-like columns: a large offset with small variation.
+        # Max-abs scaling alone shrinks the variance below the absolute
+        # ss_tot guard, so perfect collinearity (b = 2a) was missed.
+        base = [1.7e9 + v for v in range(6)]
+        mock_read.return_value = pd.DataFrame(
+            {
+                "a": base,
+                "b": [2.0 * v for v in base],
+            }
+        )
+        db = _make_db(_fake_file())
+        body, status = get_vif_metrics(db, file_id=FILE_ID)
+        assert status == 200
+        assert body["data"]["constant_columns"] == []
+        for score in body["data"]["vif_scores"]:
+            assert score["severity"] == "PERFECT_COLLINEARITY"
+            assert score["r_squared"] == 1.0
+
+    @patch(_FILE_PATH_PATCH, return_value=_FAKE_PATH)
+    @patch("app.services.data_process.read_csv_cached")
     def test_not_enough_rows_guard(self, mock_read, _mock_path):
         # 3 rows, 2 features -> n_samples (3) <= n_features + 1 (3)
         mock_read.return_value = pd.DataFrame(

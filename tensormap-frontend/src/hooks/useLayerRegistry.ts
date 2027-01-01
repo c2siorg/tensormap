@@ -47,7 +47,10 @@ async function fetchRegistry(): Promise<LayerRegistryResponse> {
   isFetching = true;
 
   try {
-    const response = await fetch(`${base_URL}/layers`);
+    const apiKey = import.meta.env.VITE_API_KEY;
+    const response = await fetch(`${base_URL}/layers`, {
+      headers: apiKey ? { "X-API-Key": apiKey } : undefined,
+    });
 
     if (!response.ok) {
       throw new Error(`Failed to fetch layer registry: ${response.statusText}`);

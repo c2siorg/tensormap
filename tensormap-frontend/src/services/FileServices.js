@@ -1,6 +1,7 @@
 import axios from "../shared/Axios";
 import * as urls from "../constants/Urls";
 import logger from "../shared/logger";
+import { fetchAllPages } from "../shared/fetchAllPages";
 
 /**
  * Fetches the list of uploaded files, optionally scoped to a project.
@@ -10,8 +11,7 @@ import logger from "../shared/logger";
  */
 export const getAllFiles = async (projectId) => {
   const params = projectId ? { project_id: projectId } : {};
-  return axios
-    .get(urls.BACKEND_GET_ALL_FILES, { params })
+  return fetchAllPages(urls.BACKEND_GET_ALL_FILES, params)
     .then((resp) => {
       if (resp.data.success === true) {
         return resp.data.data;
@@ -43,13 +43,17 @@ export const uploadFile = async (file, projectId) => {
       headers: { "Content-Type": "multipart/form-data" },
     })
     .then((resp) => {
-      if (resp.data.success === true) {
+      if (resp.data?.success === true) {
         return true;
       }
-      return false;
+      throw new Error(resp.data?.message || "Failed to upload file");
     })
     .catch((err) => {
       logger.error(err);
+      const backendMessage = err.response?.data?.message;
+      if (backendMessage) {
+        throw new Error(backendMessage);
+      }
       throw err;
     });
 };
@@ -174,10 +178,10 @@ export const transformData = async (file_id, transformations) => {
   return axios
     .post(urls.BACKEND_TRANSFORM_DATA + file_id, data)
     .then((resp) => {
-      if (resp.data.success === true) {
+      if (resp.data?.success === true) {
         return resp.data;
       }
-      return resp.data;
+      throw new Error(resp.data?.message || "Transformation failed");
     })
     .catch((err) => {
       logger.error(err);

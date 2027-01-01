@@ -4,12 +4,20 @@ import uuid as uuid_pkg
 from fastapi import APIRouter, Depends, Query
 from fastapi.responses import JSONResponse, StreamingResponse
 from sqlmodel import Session
+from werkzeug.utils import secure_filename
 
 from app.database import get_db
 from app.layers.registry import serialize_registry
-from app.schemas.deep_learning import ModelNameRequest, ModelSaveRequest, ModelValidateRequest, TrainingConfigRequest
+from app.schemas.deep_learning import (
+    ModelCloneRequest,
+    ModelNameRequest,
+    ModelSaveRequest,
+    ModelValidateRequest,
+    TrainingConfigRequest,
+)
 from app.services.deep_learning import (
     check_model_name_service,
+    clone_model_service,
     delete_model_service,
     get_available_model_list,
     get_code_service,
@@ -76,11 +84,12 @@ def get_code(request: ModelNameRequest, db: Session = Depends(get_db)):
     logger.debug("Generating code for model_name=%s", request.model_name)
     result, status_code = get_code_service(db, model_name=request.model_name, project_id=request.project_id)
     if status_code == 200:
+        safe_name = secure_filename(str(result.get("file_name") or "")) or "model.py"
         temp_file = io.BytesIO(result["content"].encode())
         return StreamingResponse(
             temp_file,
             media_type="application/octet-stream",
-            headers={"Content-Disposition": f"attachment; filename={result['file_name']}"},
+            headers={"Content-Disposition": f'attachment; filename="{safe_name}"'},
         )
     return JSONResponse(status_code=status_code, content=result)
 
@@ -104,6 +113,24 @@ async def delete_model(
     """Delete a saved model and its associated configuration records."""
     logger.info("Deleting model id=%s", model_id)
     body, status_code = delete_model_service(db, model_id=model_id)
+    return JSONResponse(status_code=status_code, content=body)
+
+
+@router.post("/model/{model_id}/clone", status_code=201)
+def clone_model(
+    model_id: int,
+    request: ModelCloneRequest,
+    db: Session = Depends(get_db),
+):
+    """Clone an existing model architecture (and optionally training config) under a new name."""
+    logger.info("Cloning model id=%s to model_name=%s", model_id, request.model_name)
+    body, status_code = clone_model_service(
+        db,
+        model_id=model_id,
+        model_name=request.model_name,
+        project_id=request.project_id,
+        include_training_config=request.include_training_config,
+    )
     return JSONResponse(status_code=status_code, content=body)
 
 

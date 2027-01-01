@@ -3,6 +3,7 @@ import contextlib
 import contextvars
 import json
 import os
+from pathlib import Path
 from typing import Any
 
 import numpy as np
@@ -11,11 +12,13 @@ import tensorflow as tf
 from sqlmodel import Session, select
 
 from app.callbacks import CancellationCheckCallback, MetricsCallback
+from app.callbacks.non_finite_loss import NonFiniteLossCallback
 from app.callbacks.resume_checkpoint import LatestCheckpointCallback, clear_checkpoints, latest_checkpoint
 from app.config import get_settings
 from app.models.data import DataFile, ImageProperties
 from app.models.ml import ModelBasic
 from app.models.training_job import TrainingJob, TrainingStatus
+from app.services.image_process import _scan_image_classes
 from app.shared.constants import (
     MODEL_GENERATION_LOCATION,
     MODEL_GENERATION_TYPE,
@@ -26,6 +29,7 @@ from app.shared.enums import LossFunction, ProblemType
 from app.shared.logging_config import get_logger
 from app.shared.training_events import training_event
 from app.socketio_instance import sio
+from app.utils.df_cache import read_csv_cached
 
 logger = get_logger(__name__)
 
@@ -119,6 +123,27 @@ def compute_balanced_class_weights(y: Any) -> dict[int, float] | None:
             weights[class_idx] = round(float(n_samples / (n_classes * float(count))), 4)
 
     return weights if weights else None
+
+
+def compute_image_balanced_class_weights(directory: str) -> dict[int, float] | None:
+    """Compute balanced class weights for an image directory using ``_scan_image_classes``.
+
+    Uses the same recursive, extension-filtered, symlink-safe scan as image
+    preprocessing so nested subdirectories are counted and non-image files
+    or symlinks do not skew class weights.
+    """
+    classes, total_images, directory_exists = _scan_image_classes(Path(directory))
+    if not directory_exists or len(classes) <= 1 or total_images <= 0:
+        return None
+
+    total_samples = float(total_images)
+    n_classes = float(len(classes))
+    weights = {
+        i: round(float(total_samples / (n_classes * cls["count"])), 4)
+        for i, cls in enumerate(classes)
+        if cls["count"] > 0
+    }
+    return weights if len(weights) > 1 else None
 
 
 # Keras loss classes keyed by the name stored on ModelBasic.loss.
@@ -349,7 +374,7 @@ def _build_training_callbacks(
 
     loop = _training_loop_ctx.get()
     callbacks: list[tf.keras.callbacks.Callback] = [
-        MetricsCallback(job_id, make_session, sio, loop),
+        MetricsCallback(job_id, make_session, sio, loop, defer_completion=True),
         CancellationCheckCallback(job_id, make_session),
     ]
 
@@ -437,22 +462,29 @@ def model_run(
 
             try:
                 with make_session() as session:
-                    update_job_status(job_id, TrainingStatus.FAILED, session, error_message=str(e))
-                schedule_room_emit(
-                    sio,
-                    loop,
-                    job_id,
-                    training_event(
+                    transitioned = update_job_status(
                         job_id,
-                        "status",
-                        status="failed",
-                        phase=None,
-                        epoch=None,
-                        batch=None,
-                        steps=None,
-                        error=str(e),
-                    ),
-                )
+                        TrainingStatus.FAILED,
+                        session,
+                        error_message=str(e),
+                        allowed_statuses=(TrainingStatus.PENDING, TrainingStatus.RUNNING),
+                    )
+                if transitioned:
+                    schedule_room_emit(
+                        sio,
+                        loop,
+                        job_id,
+                        training_event(
+                            job_id,
+                            "status",
+                            status="failed",
+                            phase=None,
+                            epoch=None,
+                            batch=None,
+                            steps=None,
+                            error=str(e),
+                        ),
+                    )
             except Exception:  # noqa: BLE001 - never mask the original training error
                 logger.exception("Failed to mark job %s as failed", job_id)
         else:
@@ -550,13 +582,16 @@ def _encode_targets_for_loss(
     return y_train_oh, y_test_oh
 
 
-def _resolve_image_label_mode(configured_label_mode: str, loss: str | None) -> str:
+def resolve_image_label_mode(configured_label_mode: str, loss: str | None) -> str:
     """Align image_dataset_from_directory label_mode with the selected loss function."""
     if loss == LossFunction.CATEGORICAL_CROSSENTROPY.value:
         return "categorical"
     if loss == LossFunction.SPARSE_CATEGORICAL_CROSSENTROPY.value:
         return "int"
     return configured_label_mode
+
+
+_resolve_image_label_mode = resolve_image_label_mode
 
 
 def _should_skip_evaluation(callbacks: list[tf.keras.callbacks.Callback], model: tf.keras.Model) -> bool:
@@ -632,7 +667,7 @@ def _run(model_name: str, db: Session, job_id: str | None = None, resume: bool =
         image_size = (image_properties.image_size, image_properties.image_size)
         effective_batch_size = batch_size or image_properties.batch_size or 32
         color_mode = image_properties.color_mode
-        label_mode = _resolve_image_label_mode(image_properties.label_mode, model_configs.loss)
+        label_mode = resolve_image_label_mode(image_properties.label_mode, model_configs.loss)
 
         directory = _helper_generate_file_location(db, file_id=model_configs.file_id)
         logger.debug(
@@ -644,6 +679,13 @@ def _run(model_name: str, db: Session, job_id: str | None = None, resume: bool =
             color_mode,
             label_mode,
         )
+        scanned_classes, _, _ = _scan_image_classes(Path(directory))
+        class_names = [cls["name"] for cls in scanned_classes if cls["count"] > 0]
+        if len(class_names) < 2:
+            raise ModelRunError(
+                "Image classification needs images from at least two classes, "
+                f"but found: {', '.join(class_names) or 'none'}. Upload a ZIP with one folder per class."
+            )
         validation_split = 1 - (float(training_split) / 100)
         train_data = tf.keras.utils.image_dataset_from_directory(
             directory,
@@ -667,7 +709,7 @@ def _run(model_name: str, db: Session, job_id: str | None = None, resume: bool =
         )
     else:
         file_location = _helper_generate_file_location(db, file_id=model_configs.file_id)
-        features = pd.read_csv(file_location)
+        features = read_csv_cached(file_location)
 
         # Issue #5: use _prepare_training_data for transparent missing-value handling
         x_training, y_training, x_testing, y_testing = _prepare_training_data(
@@ -716,27 +758,7 @@ def _run(model_name: str, db: Session, job_id: str | None = None, resume: bool =
                     y_arr = y_arr.ravel()
                 class_weights = compute_balanced_class_weights(y_arr)
             elif model_configs.model_type == ProblemType.IMAGE_CLASSIFICATION:
-                class_dirs = sorted(
-                    [
-                        d
-                        for d in os.listdir(directory)
-                        if os.path.isdir(os.path.join(directory, d)) and not d.startswith(".")
-                    ]
-                )
-                if len(class_dirs) > 1:
-                    class_counts = []
-                    for c_name in class_dirs:
-                        c_path = os.path.join(directory, c_name)
-                        count = sum(1 for f in os.scandir(c_path) if f.is_file() and not f.name.startswith("."))
-                        class_counts.append(count)
-                    total_samples = float(sum(class_counts))
-                    n_classes = float(len(class_dirs))
-                    if total_samples > 0 and n_classes > 1:
-                        class_weights = {
-                            i: round(float(total_samples / (n_classes * cnt)), 4)
-                            for i, cnt in enumerate(class_counts)
-                            if cnt > 0
-                        }
+                class_weights = compute_image_balanced_class_weights(directory)
             if class_weights is None:
                 raise ModelRunError(
                     f"Cannot compute balanced class weights for model '{model_name}': "
@@ -752,6 +774,7 @@ def _run(model_name: str, db: Session, job_id: str | None = None, resume: bool =
     if model_configs.model_type == ProblemType.IMAGE_CLASSIFICATION:
         callbacks = _build_training_callbacks(job_id, hyperparams=hyperparams, has_validation=True)
         if job_id is not None:
+            callbacks.append(NonFiniteLossCallback())
             callbacks.append(LatestCheckpointCallback(job_id))
         model.fit(
             train_data,
@@ -786,6 +809,7 @@ def _run(model_name: str, db: Session, job_id: str | None = None, resume: bool =
             has_validation=validation_data is not None,
         )
         if job_id is not None:
+            callbacks.append(NonFiniteLossCallback())
             callbacks.append(LatestCheckpointCallback(job_id))
         model.fit(
             x_training,
@@ -808,10 +832,25 @@ def _run(model_name: str, db: Session, job_id: str | None = None, resume: bool =
             if validation_data is not None or not hasattr(x_testing, "__len__") or len(x_testing) > 0:
                 model.evaluate(x_testing, y_testing, callbacks=callbacks, verbose=0)
 
-    # A completed job no longer needs resume checkpoints; keep them for failed or
-    # cancelled jobs so ``POST .../resume`` can continue the run. This is
-    # best-effort cleanup and must not turn a successful run into a failure.
-    if job_id is not None:
+    # Finalize training only after fit, callbacks (e.g. EarlyStopping weight
+    # restoration), and post-fit evaluation have all succeeded, then clear
+    # resume checkpoints. Failed/cancelled runs keep their checkpoints.
+    _finalize_training_job(job_id, model, callbacks)
+
+
+def _finalize_training_job(
+    job_id: str | None,
+    model: Any,
+    callbacks: list[tf.keras.callbacks.Callback],
+) -> None:
+    """Persist ``model.keras`` atomically, mark the job COMPLETED, and clean checkpoints."""
+    if job_id is None:
+        return
+
+    metrics_cb = next((cb for cb in callbacks if isinstance(cb, MetricsCallback)), None)
+    if metrics_cb is not None:
+        completed = metrics_cb.finalize_training(model)
+    else:
         from app.services.training_service import make_session
 
         try:
@@ -820,6 +859,10 @@ def _run(model_name: str, db: Session, job_id: str | None = None, resume: bool =
                 completed = finished_job is not None and finished_job.status == TrainingStatus.COMPLETED
         except Exception:  # noqa: BLE001 - cleanup must never fail a completed run
             logger.warning("Could not inspect job %s for checkpoint cleanup", job_id)
-        else:
-            if completed:
-                clear_checkpoints(job_id)
+            return
+
+    if completed:
+        try:
+            clear_checkpoints(job_id)
+        except Exception:  # noqa: BLE001 - cleanup must never fail a completed run
+            logger.warning("Could not clear checkpoints for completed job %s", job_id)

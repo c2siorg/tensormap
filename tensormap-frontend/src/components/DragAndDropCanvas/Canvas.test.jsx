@@ -1,8 +1,11 @@
-import { render, screen, fireEvent, act } from "@testing-library/react";
+import { render, screen, fireEvent, act, waitFor } from "@testing-library/react";
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
-import { RecoilRoot } from "recoil";
+import { RecoilRoot, useRecoilValue } from "recoil";
 import { MemoryRouter } from "react-router-dom";
 import Canvas from "./Canvas";
+import { getAllModels, saveModel } from "../../services/ModelServices";
+import { trainingHistory as trainingHistoryAtom, modelListSelector } from "../../shared/atoms";
+import * as strings from "../../constants/Strings";
 import {
   getMiniMapNodeColor,
   MINIMAP_NODE_COLORS,
@@ -233,6 +236,101 @@ describe("Canvas MiniMap", () => {
   });
 });
 
+describe("Canvas undo for moved layers", () => {
+  const DRAFT_KEY = "tensormap_draft_default";
+  const START = { x: 0, y: 0 };
+  const MOVED = { x: 120, y: 80 };
+  const layer = (id) => ({
+    id,
+    type: "genericlayer",
+    position: START,
+    data: { layerType: "dense", params: {}, label: "dense" },
+  });
+
+  const renderCanvas = () => {
+    localStorage.setItem(
+      DRAFT_KEY,
+      JSON.stringify({ modelName: "", nodes: [layer("n1"), layer("n2")], edges: [] }),
+    );
+    render(
+      <RecoilRoot>
+        <MemoryRouter>
+          <Canvas />
+        </MemoryRouter>
+      </RecoilRoot>,
+    );
+  };
+
+  const positions = () => reactFlowProps.current.nodes.map((n) => n.position);
+  const change = (changes) => act(() => reactFlowProps.current.onNodesChange(changes));
+
+  // Replays what ReactFlow sends for a mouse gesture on the given layers. It ends every
+  // gesture, also a plain click, with a position change that has no `position`.
+  const mouseGesture = (ids, position, { box = false } = {}) => {
+    const [startEvent, stopEvent] = box
+      ? ["onSelectionDragStart", "onSelectionDragStop"]
+      : ["onNodeDragStart", "onNodeDragStop"];
+    const fire = (name) => {
+      const dragged = reactFlowProps.current.nodes.filter((n) => ids.includes(n.id));
+      act(() => reactFlowProps.current[name]?.({}, box ? dragged : dragged[0], dragged));
+    };
+
+    fire(startEvent);
+    if (position) {
+      change(ids.map((id) => ({ id, type: "position", dragging: true, position })));
+    }
+    change(ids.map((id) => ({ id, type: "position", dragging: false })));
+    fire(stopEvent);
+  };
+
+  afterEach(() => {
+    localStorage.removeItem(DRAFT_KEY);
+    vi.clearAllMocks();
+  });
+
+  it("puts a dragged layer back in its old position", () => {
+    renderCanvas();
+    mouseGesture(["n1"], MOVED);
+    expect(positions()).toEqual([MOVED, START]);
+
+    fireEvent.click(screen.getByTitle(/^Undo/));
+    expect(positions()).toEqual([START, START]);
+
+    fireEvent.click(screen.getByTitle(/^Redo/));
+    expect(positions()).toEqual([MOVED, START]);
+  });
+
+  it("puts box-selected layers back in their old positions", () => {
+    renderCanvas();
+    mouseGesture(["n1", "n2"], MOVED, { box: true });
+    expect(positions()).toEqual([MOVED, MOVED]);
+
+    fireEvent.click(screen.getByTitle(/^Undo/));
+    expect(positions()).toEqual([START, START]);
+  });
+
+  it("puts a layer moved with the arrow keys back in its old position", () => {
+    renderCanvas();
+    change([{ id: "n1", type: "position", dragging: false, position: { x: 5, y: 0 } }]);
+
+    fireEvent.click(screen.getByTitle(/^Undo/));
+    expect(positions()).toEqual([START, START]);
+  });
+
+  it("keeps the undo and redo history when a layer is only clicked", () => {
+    renderCanvas();
+    act(() => reactFlowProps.current.onConnect({ source: "n1", target: "n2" }));
+    fireEvent.click(screen.getByTitle(/^Undo/));
+    expect(reactFlowProps.current.edges).toHaveLength(0);
+
+    mouseGesture(["n1"], null);
+
+    expect(screen.getByTitle(/^Undo/)).toBeDisabled();
+    fireEvent.click(screen.getByTitle(/^Redo/));
+    expect(reactFlowProps.current.edges).toHaveLength(1);
+  });
+});
+
 describe("Canvas connection guard", () => {
   // Canvas restores this draft on mount (no projectId in MemoryRouter).
   const DRAFT_KEY = "tensormap_draft_default";
@@ -364,5 +462,72 @@ describe("Canvas connection guard", () => {
       reactFlowProps.current.onConnect(connection("n2", "n3"));
     });
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  });
+});
+
+describe("Canvas — trainingHistory atom shape after saveModel", () => {
+  afterEach(() => {
+    vi.clearAllMocks();
+    localStorage.clear();
+  });
+
+  it("stores raw model objects with model_name so modelListSelector derives valid options", async () => {
+    saveModel.mockResolvedValue({ success: true, message: "Saved", data: {} });
+    getAllModels
+      .mockResolvedValueOnce([])
+      .mockResolvedValueOnce([{ id: 7, model_name: "my_saved_model" }]);
+
+    let latestHistory = [];
+    let latestOptions = [];
+    function HistoryProbe() {
+      latestHistory = useRecoilValue(trainingHistoryAtom);
+      latestOptions = useRecoilValue(modelListSelector);
+      return null;
+    }
+
+    const savedGraph = {
+      nodes: [
+        { id: "n1", type: "inputNode", position: { x: 0, y: 0 }, data: { layerType: "input" } },
+        { id: "n2", type: "denseNode", position: { x: 100, y: 0 }, data: { layerType: "dense" } },
+      ],
+      edges: [{ id: "e1", source: "n1", target: "n2" }],
+      modelName: "my_saved_model",
+    };
+    localStorage.setItem("tensormap_draft_global", JSON.stringify(savedGraph));
+
+    render(
+      <RecoilRoot>
+        <MemoryRouter>
+          <HistoryProbe />
+          <Canvas />
+        </MemoryRouter>
+      </RecoilRoot>,
+    );
+
+    act(() => {
+      reactFlowProps.current.onInit({
+        toObject: () => ({ nodes: savedGraph.nodes, edges: savedGraph.edges }),
+      });
+    });
+
+    fireEvent.change(screen.getByPlaceholderText("Enter model name"), {
+      target: { value: "my_saved_model" },
+    });
+
+    const saveButton = screen.getByRole("button", { name: /save/i });
+    expect(saveButton).toBeEnabled();
+    fireEvent.click(saveButton);
+
+    await waitFor(() => {
+      expect(latestHistory).toEqual([{ id: 7, model_name: "my_saved_model" }]);
+    });
+
+    expect(latestOptions).toEqual([
+      {
+        label: `my_saved_model${strings.MODEL_EXTENSION}`,
+        value: "my_saved_model",
+        id: 7,
+      },
+    ]);
   });
 });

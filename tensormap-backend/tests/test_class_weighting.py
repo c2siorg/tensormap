@@ -266,7 +266,7 @@ def test_run_tabular_model_passes_balanced_class_weights_to_fit():
     with (
         patch("app.services.model_run._build_training_callbacks", return_value=[]),
         patch("app.services.model_run._helper_generate_file_location", return_value="/fake/data.csv"),
-        patch("app.services.model_run.pd.read_csv", return_value=MagicMock()),
+        patch("app.services.model_run.read_csv_cached", return_value=MagicMock()),
         patch(
             "app.services.model_run._prepare_training_data",
             return_value=(mock_x_train, mock_y_train, mock_x_test, mock_y_test),
@@ -339,3 +339,38 @@ def test_run_image_model_computes_class_weights_without_decoding(tmp_path):
     # 100 total samples, 2 classes. Class 0: 100 / (2 * 80) = 0.625, Class 1: 100 / (2 * 20) = 2.5
     assert pytest.approx(weights[0], abs=1e-3) == 0.625
     assert pytest.approx(weights[1], abs=1e-3) == 2.5
+
+
+def test_compute_image_balanced_class_weights_recursive_and_filtered(tmp_path):
+    """Image class weights count nested images and ignore non-image files."""
+    from app.services.model_run import compute_image_balanced_class_weights
+
+    cats = tmp_path / "cats" / "nested"
+    cats.mkdir(parents=True)
+    for i in range(6):
+        (cats / f"cat_{i}.png").write_text("img")
+    (tmp_path / "cats" / "README.txt").write_text("ignore me")
+
+    dogs = tmp_path / "dogs" / "sub"
+    dogs.mkdir(parents=True)
+    for i in range(2):
+        (dogs / f"dog_{i}.jpg").write_text("img")
+    (tmp_path / "dogs" / "Thumbs.db").write_text("ignore me")
+
+    weights = compute_image_balanced_class_weights(str(tmp_path))
+    assert weights == {0: 0.6667, 1: 2.0}
+
+
+def test_compute_image_balanced_class_weights_requires_two_positive_classes(tmp_path):
+    """Returns None when only one class has valid image files."""
+    from app.services.model_run import compute_image_balanced_class_weights
+
+    cats = tmp_path / "cats"
+    cats.mkdir()
+    (cats / "cat_0.jpg").write_text("img")
+
+    dogs = tmp_path / "dogs"
+    dogs.mkdir()
+    (dogs / "notes.txt").write_text("not an image")
+
+    assert compute_image_balanced_class_weights(str(tmp_path)) is None

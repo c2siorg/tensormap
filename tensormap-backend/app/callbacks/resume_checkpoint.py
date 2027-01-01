@@ -68,6 +68,9 @@ def clear_checkpoints(job_id: str, export_base: Path | None = None) -> None:
 class LatestCheckpointCallback(tf.keras.callbacks.Callback):
     """Save the model after each epoch, keeping only the newest checkpoint.
 
+    ``fit`` also calls ``on_epoch_end`` for an epoch that a stop request cut short.
+    Such an epoch is not saved, so a resumed job trains it again in full.
+
     Saving is best-effort: a failed write is logged and training continues, so a
     storage problem can degrade resume support but must not fail a healthy run.
     """
@@ -77,9 +80,18 @@ class LatestCheckpointCallback(tf.keras.callbacks.Callback):
         self.job_id = job_id
         self.export_base = export_base
         self.saved_epoch: int | None = None
+        self.epoch_interrupted = False
+
+    def on_train_batch_end(self, batch: int, logs: dict | None = None) -> None:
+        """Record whether a stop request ends this epoch before its final batch."""
+        self.epoch_interrupted = self.model.stop_training and batch + 1 != self.params["steps"]
 
     def on_epoch_end(self, epoch: int, logs: dict | None = None) -> None:
         """Persist the epoch that just completed, replacing the previous checkpoint."""
+        if self.epoch_interrupted:
+            logger.info("Epoch %d of job %s was interrupted; checkpoint not updated", epoch + 1, self.job_id)
+            return
+
         completed_epoch = epoch + 1
         try:
             directory = checkpoint_directory(self.job_id, self.export_base)

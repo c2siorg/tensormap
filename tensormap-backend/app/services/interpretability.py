@@ -10,6 +10,7 @@ Results are cached in training_job.analysis_cache JSON column.
 """
 
 import asyncio
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -28,11 +29,13 @@ from sklearn.metrics import (
     r2_score,
     roc_curve,
 )
+from sqlalchemy.engine import Connection, Engine
 from sqlmodel import Session
 
 from app.models.ml import ModelBasic
 from app.models.training_job import TrainingJob
 from app.shared.logging_config import get_logger
+from app.utils.df_cache import read_csv_cached
 
 logger = get_logger(__name__)
 
@@ -233,6 +236,21 @@ class AnalysisCache:
         logger.info(f"Cleared {analysis_type} from analysis cache for job {job_id}")
 
 
+def _extract_layer_bias(layer: Any) -> np.ndarray | None:
+    """Return the layer's actual bias tensor as a numpy array, if present.
+
+    Checks ``layer.bias`` (and ``layer.cell.bias`` for RNN wrappers such as
+    LSTM/GRU) rather than assuming ``weights[1]`` is always a bias tensor.
+    """
+    for target in (layer, getattr(layer, "cell", None)):
+        if target is None or not getattr(target, "use_bias", True):
+            continue
+        bias_var = getattr(target, "bias", None)
+        if bias_var is not None:
+            return bias_var.numpy() if hasattr(bias_var, "numpy") else np.asarray(bias_var)
+    return None
+
+
 class InterpretabilityService:
     """Computes interpretability analyses for trained models.
 
@@ -243,6 +261,28 @@ class InterpretabilityService:
 
     def __init__(self):
         self.cache = AnalysisCache()
+
+    @staticmethod
+    def _get_session_engine(session: Session) -> Engine:
+        bind = session.get_bind()
+        return bind.engine if isinstance(bind, Connection) else bind
+
+    @staticmethod
+    def _run_sync_with_session(compute: Callable[..., Any], engine: Engine, *args: Any, **kwargs: Any) -> Any:
+        with Session(bind=engine) as worker_session:
+            return compute(*args, session=worker_session, **kwargs)
+
+    async def _offload_sync_with_session(
+        self, compute: Callable[..., Any], session: Session, *args: Any, **kwargs: Any
+    ) -> Any:
+        bind = session.get_bind()
+        engine = bind.engine if isinstance(bind, Connection) else bind
+        # Release the request session's pooled connection before the worker
+        # checks out a dedicated session (skip when bound to an external
+        # Connection so caller-managed transactions stay intact).
+        if not isinstance(bind, Connection) and session.in_transaction():
+            session.commit()
+        return await asyncio.to_thread(self._run_sync_with_session, compute, engine, *args, **kwargs)
 
     # ------------------------------------------------------------------
     # Data loading helpers
@@ -349,6 +389,21 @@ class InterpretabilityService:
         }
         return type_map.get(model.model_type, "classification")
 
+    def _load_keras_model(self, job_id: str) -> Any:
+        """Load trained Keras model for ``job_id``, raising FileNotFoundError if absent."""
+        import tensorflow as tf
+
+        model_path = EXPORTS_BASE / job_id / "model.keras"
+        try:
+            return tf.keras.models.load_model(model_path)
+        except FileNotFoundError:
+            raise
+        except ValueError as exc:
+            # Keras 3 raises ValueError("File not found: filepath=...") when model.keras is missing.
+            if not model_path.exists():
+                raise FileNotFoundError(f"model.keras not found for job: {job_id}") from exc
+            raise
+
     def _evaluate_model_on_test_data(
         self,
         job_id: str,
@@ -361,10 +416,7 @@ class InterpretabilityService:
         Returns:
             Tuple of (y_true_classes, y_pred_classes, y_pred_probs, class_names, analysis_type)
         """
-        import tensorflow as tf
-
-        model_path = EXPORTS_BASE / job_id / "model.keras"
-        model = tf.keras.models.load_model(model_path)
+        model = self._load_keras_model(job_id)
         analysis_type = self.get_analysis_type(job_id, session)
 
         if analysis_type == "image_classification":
@@ -428,13 +480,22 @@ class InterpretabilityService:
         upload_folder = get_settings().upload_folder
         file_path = f"{upload_folder}/{data_file.disk_name}"
 
-        features = pd.read_csv(file_path)
+        features = read_csv_cached(file_path)
 
         target_field = model.target_field
         if target_field not in features.columns:
             raise ValueError(f"Target field '{target_field}' not found in dataset")
 
-        features = features.dropna()
+        # Mirror model_run._prepare_training_data: drop rows with NaN or inf/-inf
+        # before deterministic shuffling and splitting so test rows stay aligned.
+        numeric_cols = features.select_dtypes(include=[np.number]).columns
+        has_inf = (
+            np.isinf(features[numeric_cols]).any(axis=1)
+            if len(numeric_cols) > 0
+            else pd.Series(False, index=features.index)
+        )
+        has_missing = features.isnull().any(axis=1)
+        features = features[~(has_missing | has_inf)]
         features = features.sample(frac=1, random_state=42).reset_index(drop=True)
 
         training_split = model.training_split if model.training_split else 80
@@ -516,7 +577,7 @@ class InterpretabilityService:
         if cache:
             return cache
 
-        result = await asyncio.to_thread(self._compute_confusion_matrix_sync, job_id, session)
+        result = await self._offload_sync_with_session(self._compute_confusion_matrix_sync, session, job_id)
         self.cache.set_cached(job_id, "confusion_matrix", result, session)
         return result
 
@@ -576,7 +637,7 @@ class InterpretabilityService:
         if cache:
             return cache
 
-        result = await asyncio.to_thread(self._compute_roc_curve_sync, job_id, session)
+        result = await self._offload_sync_with_session(self._compute_roc_curve_sync, session, job_id)
         self.cache.set_cached(job_id, "roc_curve", result, session)
         return result
 
@@ -704,7 +765,9 @@ class InterpretabilityService:
         if cache:
             return cache
 
-        result = await asyncio.to_thread(self._compute_calibration_curve_sync, job_id, session, n_bins)
+        result = await self._offload_sync_with_session(
+            self._compute_calibration_curve_sync, session, job_id, n_bins=n_bins
+        )
         self.cache.set_cached(job_id, cache_key, result, session)
         return result
 
@@ -872,7 +935,7 @@ class InterpretabilityService:
         if cache:
             return cache
 
-        result = await asyncio.to_thread(self._compute_regression_analysis_sync, job_id, session)
+        result = await self._offload_sync_with_session(self._compute_regression_analysis_sync, session, job_id)
         self.cache.set_cached(job_id, "regression_analysis", result, session)
         return result
 
@@ -886,10 +949,7 @@ class InterpretabilityService:
         Returns:
             Dictionary with residuals, y_pred, y_true, mae, mse, analysis_type
         """
-        import tensorflow as tf
-
-        model_path = EXPORTS_BASE / job_id / "model.keras"
-        model = tf.keras.models.load_model(model_path)
+        model = self._load_keras_model(job_id)
 
         X_test, y_test, _ = self._load_test_data(job_id, session)
 
@@ -1019,7 +1079,6 @@ class InterpretabilityService:
             Dictionary with features, importances_mean, importances_std,
             n_samples_used, n_repeats, analysis_type
         """
-        import tensorflow as tf
         from sklearn.base import BaseEstimator, ClassifierMixin, RegressorMixin
         from sklearn.inspection import permutation_importance
 
@@ -1037,8 +1096,7 @@ class InterpretabilityService:
 
         is_regression = model_basic.model_type == ProblemType.REGRESSION
 
-        model_path = EXPORTS_BASE / job_id / "model.keras"
-        keras_model = tf.keras.models.load_model(model_path)
+        keras_model = self._load_keras_model(job_id)
 
         X_test, y_test, feature_names = self._load_test_data_with_features(job_id, session)
 
@@ -1179,7 +1237,7 @@ class InterpretabilityService:
         cached = self.cache.get_cached(job_id, "predictions", session)
         if not cached:
             # Compute all predictions and cache (offload to thread pool)
-            cached = await asyncio.to_thread(self._compute_all_predictions_sync, job_id, session)
+            cached = await self._offload_sync_with_session(self._compute_all_predictions_sync, session, job_id)
             self.cache.set_cached(job_id, "predictions", cached, session)
 
         # Filter
@@ -1211,10 +1269,7 @@ class InterpretabilityService:
         Returns:
             Dictionary with all predictions (not paginated)
         """
-        import tensorflow as tf
-
-        model_path = EXPORTS_BASE / job_id / "model.keras"
-        model = tf.keras.models.load_model(model_path)
+        model = self._load_keras_model(job_id)
 
         # Load test data with both class names and feature names in a single pass
         X_test, y_test, class_names, feature_names = self._load_test_data_complete(job_id, session)
@@ -1280,13 +1335,13 @@ class InterpretabilityService:
         if cached:
             return cached
 
-        result = await asyncio.to_thread(
+        result = await self._offload_sync_with_session(
             self._compute_fairness_audit_sync,
+            session,
             job_id,
             sensitive_feature,
             privileged_group,
-            session,
-            positive_label,
+            positive_label=positive_label,
         )
         self.cache.set_cached(job_id, cache_key, result, session)
         return result
@@ -1300,8 +1355,6 @@ class InterpretabilityService:
         positive_label: str | None = None,
     ) -> dict:
         """Compute disparate impact and demographic disparity metrics (blocking)."""
-        import tensorflow as tf
-
         job = session.get(TrainingJob, job_id)
         if not job:
             raise ValueError(f"Training job not found: {job_id}")
@@ -1318,10 +1371,7 @@ class InterpretabilityService:
             available = list(raw_test_df.columns)
             raise ValueError(f"Sensitive feature '{sensitive_feature}' not found in dataset. Available: {available}")
 
-        model_path = EXPORTS_BASE / job_id / "model.keras"
-        if not model_path.exists():
-            raise FileNotFoundError(f"model.keras not found for job: {job_id}")
-        model = tf.keras.models.load_model(model_path)
+        model = self._load_keras_model(job_id)
 
         y_pred_raw = model.predict(X_test, verbose=0)
         y_pred_classes, _ = _resolve_classification_predictions(y_pred_raw)
@@ -1456,18 +1506,13 @@ class InterpretabilityService:
         if cached:
             return cached
 
-        result = await asyncio.to_thread(self._compute_layer_diagnostics_sync, job_id, session)
+        result = await self._offload_sync_with_session(self._compute_layer_diagnostics_sync, session, job_id)
         self.cache.set_cached(job_id, "layer_diagnostics", result, session)
         return result
 
     def _compute_layer_diagnostics_sync(self, job_id: str, session: Session) -> dict:
         """Analyze trainable weights for each layer in the trained model (blocking)."""
-        import tensorflow as tf
-
-        model_path = EXPORTS_BASE / job_id / "model.keras"
-        if not model_path.exists():
-            raise FileNotFoundError(f"model.keras not found for job: {job_id}")
-        model = tf.keras.models.load_model(model_path)
+        model = self._load_keras_model(job_id)
 
         layers_diag: list[dict[str, Any]] = []
         total_parameters = 0
@@ -1539,8 +1584,9 @@ class InterpretabilityService:
                 "histogram": histogram,
             }
 
-            if len(weights) > 1:
-                b = weights[1].flatten()
+            bias_tensor = _extract_layer_bias(layer)
+            if bias_tensor is not None:
+                b = bias_tensor.flatten()
                 bias_has_non_finite = np.any(np.isnan(b)) or np.any(np.isinf(b))
                 layer_info["bias_l2_norm"] = round(float(np.linalg.norm(b)), 4) if not bias_has_non_finite else None
                 layer_info["bias_mean"] = round(float(np.mean(b)), 4) if not bias_has_non_finite else None
@@ -1575,7 +1621,7 @@ class InterpretabilityService:
         if cache:
             return cache, True
 
-        result = await asyncio.to_thread(self._compute_prediction_uncertainty_sync, job_id, session)
+        result = await self._offload_sync_with_session(self._compute_prediction_uncertainty_sync, session, job_id)
         self.cache.set_cached(job_id, "uncertainty", result, session)
         return result, False
 
@@ -1585,10 +1631,7 @@ class InterpretabilityService:
         Loads the trained model from exports, runs predictions on the test split,
         and computes prediction uncertainty metrics.
         """
-        import tensorflow as tf
-
-        model_path = EXPORTS_BASE / job_id / "model.keras"
-        model = tf.keras.models.load_model(model_path)
+        model = self._load_keras_model(job_id)
 
         X_test, y_test, class_names = self._load_test_data(job_id, session)
         if len(X_test) == 0:

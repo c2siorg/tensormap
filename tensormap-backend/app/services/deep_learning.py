@@ -4,6 +4,7 @@ import json
 import math
 import os
 import re
+import tempfile
 import uuid as uuid_pkg
 from collections import defaultdict, deque
 from datetime import UTC
@@ -154,6 +155,77 @@ def _get_tensorflow():
         ) from exc
 
 
+def _persist_model_record_and_json(
+    db: Session,
+    model: ModelBasic,
+    configs: list[ModelConfigs],
+    model_name: str,
+    model_generated: dict,
+):
+    """Write model JSON to a unique temp file, flush DB records, then atomically replace.
+
+    Staging to a per-request temp file and flushing before ``os.replace`` ensures
+    a concurrent duplicate insert hitting ``IntegrityError`` cleans up only its
+    own temp file and never deletes the winning request's committed model JSON.
+    """
+    model_path = _validate_model_path(model_name)
+    model_dir = os.path.dirname(model_path)
+    tmp_path: str | None = None
+    try:
+        os.makedirs(model_dir, exist_ok=True)
+        with tempfile.NamedTemporaryFile(
+            mode="w",
+            dir=model_dir,
+            prefix=f".{model_name}.",
+            suffix=".json.tmp",
+            delete=False,
+            encoding="utf-8",
+        ) as f:
+            tmp_path = f.name
+            f.write(json.dumps(model_generated) + "\n")
+        logger.info("Model JSON staged to %s", tmp_path)
+    except OSError:
+        if tmp_path is not None:
+            with contextlib.suppress(OSError):
+                os.remove(tmp_path)
+        logger.exception("Error writing model file")
+        return _resp(400, False, "Model validated but failed to save")
+
+    replaced = False
+    try:
+        db.add(model)
+        db.flush()
+        db.refresh(model)
+        for cfg in configs:
+            cfg.model_id = model.id
+        db.add_all(configs)
+        db.flush()
+        os.replace(tmp_path, model_path)
+        replaced = True
+        db.commit()
+    except IntegrityError as e:
+        db.rollback()
+        cleanup_target = model_path if replaced else tmp_path
+        if cleanup_target is not None:
+            with contextlib.suppress(OSError):
+                os.remove(cleanup_target)
+        logger.exception("IntegrityError saving model: %s", str(e))
+        for error in errors.err_msgs:
+            if error in str(e):
+                return _resp(400, False, errors.err_msgs[error])
+        return _resp(400, False, "Model saving failed. Please recheck the model configs")
+    except Exception as e:
+        db.rollback()
+        cleanup_target = model_path if replaced else tmp_path
+        if cleanup_target is not None:
+            with contextlib.suppress(OSError):
+                os.remove(cleanup_target)
+        logger.exception("Unexpected error saving model: %s", str(e))
+        return _resp(500, False, "Model saving failed. Please try again.")
+
+    return None
+
+
 def model_validate_service(db: Session, incoming: dict, project_id: uuid_pkg.UUID | None = None) -> tuple:
     """Validate a model graph with Keras, persist the configuration, and save the JSON file."""
     # NEW: Try to convert to IRGraph and use new generator
@@ -254,42 +326,9 @@ def model_validate_service(db: Session, incoming: dict, project_id: uuid_pkg.UUI
         if params[param] is not None:
             configs.append(ModelConfigs(parameter=param, value=str(params[param])))
 
-    # Issue #6: write file BEFORE DB commit so DB and filesystem stay in sync.
-    # If file write fails, DB is never touched. If DB fails, file is cleaned up.
-    model_path = _validate_model_path(code[DL_MODEL][MODEL_NAME])  # Issue #1
-    try:
-        # Ensure the directory exists before writing
-        os.makedirs(os.path.dirname(model_path), exist_ok=True)
-        with open(model_path, "w+") as f:
-            f.write(json.dumps(model_generated) + "\n")
-        logger.info("Model JSON written to %s", model_path)
-    except OSError:
-        logger.exception("Error writing model file")
-        return _resp(400, False, "Model validated but failed to save")
-
-    try:
-        db.add(model)
-        db.flush()
-        db.refresh(model)
-        for cfg in configs:
-            cfg.model_id = model.id
-        db.add_all(configs)
-        db.commit()
-    except IntegrityError as e:
-        db.rollback()
-        with contextlib.suppress(OSError):
-            os.remove(model_path)
-        logger.exception("IntegrityError saving model: %s", str(e))
-        for error in errors.err_msgs:
-            if error in str(e):
-                return _resp(400, False, errors.err_msgs[error])
-        return _resp(400, False, "Model saving failed. Please recheck the model configs")
-    except Exception as e:
-        db.rollback()
-        with contextlib.suppress(OSError):
-            os.remove(model_path)
-        logger.exception("Unexpected error saving model: %s", str(e))
-        return _resp(500, False, "Model saving failed. Please try again.")
+    err_resp = _persist_model_record_and_json(db, model, configs, code[DL_MODEL][MODEL_NAME], model_generated)
+    if err_resp is not None:
+        return err_resp
 
     logger.info("Model '%s' validated and saved successfully", code[DL_MODEL][MODEL_NAME])
     return _resp(200, True, "Model Validation and saving successful", {"summary": _build_model_summary(keras_model)})
@@ -386,42 +425,9 @@ def model_save_service(db: Session, incoming: dict, model_name: str, project_id:
         if params[param] is not None:
             configs.append(ModelConfigs(parameter=param, value=str(params[param])))
 
-    # Issue #6: write file BEFORE DB commit so DB and filesystem stay in sync.
-    # If file write fails, DB is never touched. If DB fails, file is cleaned up.
-    model_path = _validate_model_path(model_name)  # Issue #1
-    try:
-        # Ensure the directory exists before writing
-        os.makedirs(os.path.dirname(model_path), exist_ok=True)
-        with open(model_path, "w+") as f:
-            f.write(json.dumps(model_generated) + "\n")
-        logger.info("Model JSON written to %s", model_path)
-    except OSError:
-        logger.exception("Error writing model file")
-        return _resp(400, False, "Model validated but failed to save")
-
-    try:
-        db.add(model)
-        db.flush()
-        db.refresh(model)
-        for cfg in configs:
-            cfg.model_id = model.id
-        db.add_all(configs)
-        db.commit()
-    except IntegrityError as e:
-        db.rollback()
-        with contextlib.suppress(OSError):
-            os.remove(model_path)
-        logger.exception("IntegrityError saving model: %s", str(e))
-        for error in errors.err_msgs:
-            if error in str(e):
-                return _resp(400, False, errors.err_msgs[error])
-        return _resp(400, False, "Model saving failed. Please recheck the model configs")
-    except Exception as e:
-        db.rollback()
-        with contextlib.suppress(OSError):
-            os.remove(model_path)
-        logger.exception("Unexpected error saving model: %s", str(e))
-        return _resp(500, False, "Model saving failed. Please try again.")
+    err_resp = _persist_model_record_and_json(db, model, configs, model_name, model_generated)
+    if err_resp is not None:
+        return err_resp
 
     logger.info("Model '%s' validated and saved successfully", model_name)
     return _resp(200, True, "Model validated and saved successfully", {"summary": _build_model_summary(keras_model)})
@@ -520,9 +526,13 @@ def update_training_config_service(
         raw_target = config.get("target_field")
         if not raw_target or not str(raw_target).strip():
             return _resp(400, False, "Target field is required for tabular datasets")
-        target_field = str(raw_target).strip()
+        target_field = str(raw_target)
         columns = getattr(data_file, "columns", None)
-        if isinstance(columns, (list, tuple)) and len(columns) > 0 and target_field not in columns:
+        has_columns = isinstance(columns, (list, tuple)) and len(columns) > 0
+        # A header like "x, label" keeps the space in the column name, so try the exact name first.
+        if not has_columns or target_field not in columns:
+            target_field = target_field.strip()
+        if has_columns and target_field not in columns:
             return _resp(400, False, f"Target field '{target_field}' not found in dataset columns: {columns}")
     else:
         target_field = None
@@ -942,6 +952,125 @@ def delete_model_service(db: Session, model_id: int) -> tuple:
 
     logger.info("Model '%s' (id=%s) deleted successfully", model_name, model_id)
     return _resp(200, True, f"Model '{model_name}' deleted successfully")
+
+
+def _filter_clone_model_configs(source_configs: list[ModelConfigs], new_name: str) -> list[ModelConfigs]:
+    """Copy graph-related ModelConfigs rows without leaking source metadata or bindings."""
+    code_prefix = f"{CODE}."
+    cloned_configs: list[ModelConfigs] = []
+    for cfg in source_configs:
+        param = cfg.parameter
+        if param.startswith(code_prefix) or param == "project_id":
+            continue
+        value = new_name if (param == "model_name" or param.endswith(".model_name")) else cfg.value
+        cloned_configs.append(ModelConfigs(parameter=param, value=value))
+    return cloned_configs
+
+
+def clone_model_service(
+    db: Session,
+    model_id: int,
+    model_name: str,
+    project_id: uuid_pkg.UUID | None = None,
+    include_training_config: bool = True,
+) -> tuple:
+    """Clone an existing model architecture (and optionally training config) under a new name.
+
+    Copies ``ModelBasic`` metadata, deep-copied ``graph_json`` / ``graph_ir``, and
+    graph-related ``ModelConfigs`` rows (excluding ``code.*`` dataset bindings and
+    training metadata, and rewriting ``model_name``). Training jobs and metrics are
+    intentionally not copied so the clone starts fresh. When cloning into a different
+    project, dataset binding fields (``file_id``, ``target_field``, ``training_split``)
+    are cleared to avoid cross-project dataset references. The serialized Keras JSON
+    file is staged to a temp file and atomically replaced via
+    ``_persist_model_record_and_json`` before the DB commit succeeds; if the source
+    file is missing, a symbolic link, unreadable, or cannot be written, the request
+    fails and no clone record is persisted.
+    """
+    from app.models.project import Project
+
+    source = db.get(ModelBasic, model_id)
+    if not source:
+        return _resp(404, False, "Model not found")
+
+    try:
+        new_name = _sanitize_model_name(model_name)
+    except ValueError as e:
+        return _resp(400, False, str(e))
+
+    existing = db.exec(select(ModelBasic).where(ModelBasic.model_name == new_name)).first()
+    if existing:
+        return _resp(409, False, f"Model name '{new_name}' is already in use")
+
+    target_project_id = project_id if project_id is not None else source.project_id
+    if project_id is not None and not db.get(Project, project_id):
+        return _resp(404, False, "Target project not found")
+
+    raw_src_path = os.path.join(MODEL_GENERATION_LOCATION, source.model_name + MODEL_GENERATION_TYPE)
+    if os.path.islink(raw_src_path):
+        return _resp(400, False, "Source model JSON file cannot be a symbolic link")
+
+    try:
+        src_path = _validate_model_path(source.model_name)
+    except ValueError as e:
+        return _resp(400, False, str(e))
+
+    if not os.path.isfile(src_path):
+        return _resp(404, False, f"Source model JSON file for '{source.model_name}' not found")
+
+    try:
+        with open(src_path, encoding="utf-8") as f:
+            model_generated = json.load(f)
+    except (OSError, json.JSONDecodeError) as e:
+        logger.warning("Failed to read source model JSON while cloning id=%s: %s", model_id, e)
+        return _resp(500, False, "Failed to read source model JSON file")
+
+    same_project = target_project_id == source.project_id
+    cloned = ModelBasic(
+        model_name=new_name,
+        project_id=target_project_id,
+        model_type=source.model_type,
+        graph_json=copy.deepcopy(source.graph_json),
+        graph_ir=copy.deepcopy(source.graph_ir),
+    )
+
+    if include_training_config:
+        cloned.optimizer = source.optimizer
+        cloned.metric = source.metric
+        cloned.epochs = source.epochs
+        cloned.batch_size = source.batch_size
+        cloned.loss = source.loss
+        cloned.class_weight_mode = source.class_weight_mode
+        if same_project:
+            cloned.file_id = source.file_id
+            cloned.target_field = source.target_field
+            cloned.training_split = source.training_split
+
+    source_configs = db.exec(select(ModelConfigs).where(ModelConfigs.model_id == source.id)).all()
+    cloned_configs = _filter_clone_model_configs(source_configs, new_name)
+
+    err_resp = _persist_model_record_and_json(db, cloned, cloned_configs, new_name, model_generated)
+    if err_resp is not None:
+        return err_resp
+
+    db.refresh(cloned)
+    logger.info("Cloned model '%s' (id=%s) to '%s' (id=%s)", source.model_name, source.id, new_name, cloned.id)
+    return _resp(
+        201,
+        True,
+        f"Model '{source.model_name}' cloned to '{new_name}'",
+        {
+            "id": cloned.id,
+            "model_name": cloned.model_name,
+            "source_model_id": source.id,
+            "source_model_name": source.model_name,
+            "project_id": str(cloned.project_id) if cloned.project_id else None,
+            "model_type": cloned.model_type,
+            "include_training_config": include_training_config,
+            "copied_configs_count": len(cloned_configs),
+            "copied_model_file": True,
+        },
+    )
 
 
 def _validate_model_path(model_name: str) -> str:

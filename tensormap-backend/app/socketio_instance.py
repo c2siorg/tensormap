@@ -9,22 +9,29 @@ import asyncio
 
 import socketio
 
+from app.auth import api_key_valid, socket_api_key
 from app.config import get_settings
 from app.shared.constants import SOCKETIO_DL_NAMESPACE, SOCKETIO_LISTENER
+from app.shared.datetimes import isoformat_utc
 from app.shared.logging_config import get_logger
 from app.shared.training_events import training_event
 
 logger = get_logger(__name__)
 
+_settings = get_settings()
+
 sio = socketio.AsyncServer(
     async_mode="asgi",
-    cors_allowed_origins=get_settings().cors_allowed_origins_list,
+    cors_allowed_origins=_settings.cors_allowed_origins_list,
+    cors_credentials=_settings.cors_allow_credentials,
 )
 
 
 @sio.on("connect", namespace=SOCKETIO_DL_NAMESPACE)
-async def dl_connect(sid, environ):
+async def dl_connect(sid, environ, auth=None):
     """Accept and log client connections to the training progress namespace."""
+    if not api_key_valid(socket_api_key(auth, environ), get_settings().api_key):
+        raise ConnectionRefusedError("Invalid API key")
     client_ip = environ.get("REMOTE_ADDR", "unknown")
     logger.info("Client connected to training namespace: sid=%s, ip=%s", sid, client_ip)
 
@@ -46,7 +53,7 @@ def _load_catchup(job_id: str) -> dict | None:
             job_id,
             "catchup",
             status=job.status.value,
-            started_at=job.started_at.isoformat() if job.started_at else None,
+            started_at=isoformat_utc(job.started_at),
             metrics=get_job_metrics_grouped(job_id, session),
             best_checkpoint=(job.analysis_cache or {}).get("best_checkpoint"),
         )

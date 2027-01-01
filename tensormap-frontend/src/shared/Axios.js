@@ -12,6 +12,11 @@ import logger from "./logger";
 const Axios = axios.create({ baseURL: urls.base_URL });
 
 Axios.interceptors.request.use((config) => {
+  const apiKey = import.meta.env.VITE_API_KEY;
+  if (apiKey) {
+    config.headers = config.headers ?? {};
+    config.headers["X-API-Key"] = apiKey;
+  }
   logger.debug(`${config.method?.toUpperCase()} ${config.baseURL}${config.url}`);
   return config;
 });

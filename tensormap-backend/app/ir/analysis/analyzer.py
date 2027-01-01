@@ -340,18 +340,51 @@ def _topological_order(
             if indegree[target] == 0:
                 queue.append(target)
 
-    placed = set(order)
-    remaining = [e.id for e in entries if e.id not in placed]
-    # Peel off nodes that only sit downstream of the cycle, leaving the cycle itself.
-    remaining_set = set(remaining)
-    changed = True
-    while changed:
-        changed = False
-        for node_id in list(remaining_set):
-            if not any(t in remaining_set for t in outgoing.get(node_id, [])):
-                remaining_set.discard(node_id)
-                changed = True
-    return order, [i for i in remaining if i in remaining_set]
+    if len(order) == len(entries):
+        return order, []
+
+    remaining = {node_id for node_id, degree in indegree.items() if degree}
+    cyclic = _cycle_members(remaining, incoming, outgoing)
+    return order, [e.id for e in entries if e.id in cyclic]
+
+
+def _cycle_members(remaining: set[str], incoming: dict[str, list[str]], outgoing: dict[str, list[str]]) -> set[str]:
+    """Find strongly connected components in Kahn's remainder with iterative Kosaraju passes.
+
+    A one-way path between cycles survives both topological sorting and leaf removal, but
+    none of its intermediate nodes belong to either cycle.
+    """
+    seen: set[str] = set()
+    finished: list[str] = []
+    for root in remaining:
+        if root in seen:
+            continue
+        stack = [(root, False)]
+        while stack:
+            node, exiting = stack.pop()
+            if exiting:
+                finished.append(node)
+            elif node not in seen:
+                seen.add(node)
+                stack.append((node, True))
+                stack.extend((target, False) for target in outgoing.get(node, []) if target in remaining)
+
+    cyclic: set[str] = set()
+    seen.clear()
+    for root in reversed(finished):
+        if root in seen:
+            continue
+        component = {root}
+        pending = [root]
+        while pending:
+            for source in incoming.get(pending.pop(), []):
+                if source in remaining and source not in seen and source not in component:
+                    component.add(source)
+                    pending.append(source)
+        seen.update(component)
+        if len(component) > 1:  # Self-loops already have their own diagnostic.
+            cyclic.update(component)
+    return cyclic
 
 
 def _analyze_node(

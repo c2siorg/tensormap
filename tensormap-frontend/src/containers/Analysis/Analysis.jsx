@@ -22,6 +22,7 @@ import {
 } from "@/components/ui/select";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import AnalysisDashboard from "@/components/analysis/AnalysisDashboard";
+import ModelProfilePanel from "@/components/analysis/ModelProfilePanel";
 import { ComparisonDashboard } from "@/components/comparison";
 import ExportPanel from "@/components/export/ExportPanel";
 import ReproducibilityDetails from "@/components/training/ReproducibilityDetails";
@@ -59,6 +60,7 @@ export default function Analysis() {
   const searchParamsRef = useRef(searchParams);
   searchParamsRef.current = searchParams;
   const initialModelsLoadedRef = useRef(false);
+  const jobsRequestRef = useRef(0);
 
   const loadModels = useCallback(async () => {
     if (!initialModelsLoadedRef.current) {
@@ -91,15 +93,18 @@ export default function Analysis() {
   }, [projectId]);
 
   const loadJobs = useCallback(async (modelName) => {
+    const requestId = ++jobsRequestRef.current;
     if (!modelName) {
       setJobs([]);
       setSelectedJobId("");
+      setLoadingJobs(false);
       return;
     }
     setLoadingJobs(true);
     setError(null);
     try {
       const resp = await getTrainingJobs(modelName);
+      if (requestId !== jobsRequestRef.current) return;
       const jobList = resp.data?.data || [];
       setJobs(jobList);
 
@@ -111,6 +116,7 @@ export default function Analysis() {
         setSelectedJobId(completedJob?.job_id || jobList[0]?.job_id || "");
       }
     } catch (err) {
+      if (requestId !== jobsRequestRef.current) return;
       logger.error("Failed to load training runs:", err);
       setError(
         err.response?.data?.detail ||
@@ -120,7 +126,7 @@ export default function Analysis() {
       setJobs([]);
       setSelectedJobId("");
     } finally {
-      setLoadingJobs(false);
+      if (requestId === jobsRequestRef.current) setLoadingJobs(false);
     }
   }, []);
 
@@ -129,17 +135,20 @@ export default function Analysis() {
   }, [loadModels]);
 
   useEffect(() => {
-    if (selectedModel) {
-      loadJobs(selectedModel);
-    } else {
-      setJobs([]);
-      setSelectedJobId("");
-    }
+    loadJobs(selectedModel);
+    return () => {
+      jobsRequestRef.current += 1;
+    };
   }, [selectedModel, loadJobs]);
 
   const selectedJob = useMemo(
     () => jobs.find((j) => j.job_id === selectedJobId) || null,
     [jobs, selectedJobId],
+  );
+
+  const selectedModelRecord = useMemo(
+    () => models.find((m) => m.model_name === selectedModel) || null,
+    [models, selectedModel],
   );
 
   const handleModelChange = (modelName) => {
@@ -286,6 +295,10 @@ export default function Analysis() {
       {selectedModel && (
         <Tabs value={activeTab} onValueChange={setActiveTab}>
           <TabsList>
+            <TabsTrigger value="profile" className="gap-1.5">
+              <Layers className="h-4 w-4" />
+              Model Profile
+            </TabsTrigger>
             <TabsTrigger value="diagnostics" className="gap-1.5">
               <BarChart2 className="h-4 w-4" />
               Run Diagnostics
@@ -299,6 +312,18 @@ export default function Analysis() {
               Compare Runs
             </TabsTrigger>
           </TabsList>
+
+          <TabsContent value="profile" className="mt-4">
+            {selectedModelRecord?.id ? (
+              <ModelProfilePanel modelId={selectedModelRecord.id} />
+            ) : (
+              <Card className="border-dashed">
+                <CardContent className="py-10 text-center text-sm text-muted-foreground">
+                  Select a saved model to profile its architecture.
+                </CardContent>
+              </Card>
+            )}
+          </TabsContent>
 
           <TabsContent value="diagnostics" className="mt-4">
             {!selectedJob ? (

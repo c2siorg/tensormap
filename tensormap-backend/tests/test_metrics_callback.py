@@ -244,7 +244,7 @@ def test_cancellation_no_stop_when_running(training_session_factory):
     assert cb.cancelled is False
 
 
-def test_job_stores_error_on_exception(training_session_factory):
+def test_job_stores_error_when_model_run_fails_before_fit(training_session_factory):
     job_id = _seed_job(training_session_factory)
 
     with patch("app.services.model_run.model_run", side_effect=RuntimeError("boom")):
@@ -367,3 +367,11 @@ def test_as_float_helper():
     assert _as_float("not_a_number") is None
     assert _as_float([1, 2, 3]) is None
     assert _as_float({"a": 1}) is None
+
+
+def test_schedule_room_emit_handles_none_sio_safely():
+    from app.callbacks.metrics_callback import schedule_room_emit
+
+    loop = MagicMock()
+    loop.is_running.return_value = True
+    schedule_room_emit(None, loop, "job-1", {"type": "status"})

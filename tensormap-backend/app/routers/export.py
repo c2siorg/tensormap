@@ -13,11 +13,14 @@ from app.models.ml import ModelBasic
 from app.models.training_job import TrainingJob, TrainingStatus
 from app.services.model_export import (
     ONNXUnsupportedError,
+    _sanitize_filename,
+    clear_job_export_cache,
     export_keras,
     export_onnx,
     export_savedmodel,
     export_tflite,
     get_export_formats,
+    get_export_inventory,
 )
 from app.shared.logging_config import get_logger
 
@@ -116,27 +119,28 @@ async def download_export(
         raise HTTPException(status_code=404, detail="Model not found")
 
     model_name = model.model_name
+    safe_model_name = _sanitize_filename(model_name)
 
     # Generate export based on format (run in threadpool to avoid blocking)
     try:
         if format == "savedmodel":
             file_path = await run_in_threadpool(export_savedmodel, job_id, model_name)
-            filename = f"{model_name}.savedmodel.zip"
+            filename = f"{safe_model_name}.savedmodel.zip"
             media_type = "application/zip"
 
         elif format == "tflite":
             file_path = await run_in_threadpool(export_tflite, job_id, model_name)
-            filename = f"{model_name}.tflite"
+            filename = f"{safe_model_name}.tflite"
             media_type = "application/octet-stream"
 
         elif format == "onnx":
             file_path = await run_in_threadpool(export_onnx, job_id, model_name, model.graph_ir)
-            filename = f"{model_name}.onnx"
+            filename = f"{safe_model_name}.onnx"
             media_type = "application/octet-stream"
 
         elif format == "keras":
             file_path = await run_in_threadpool(export_keras, job_id, model_name)
-            filename = f"{model_name}.keras"
+            filename = f"{safe_model_name}.keras"
             media_type = "application/octet-stream"
 
         else:
@@ -180,3 +184,50 @@ async def download_export(
         filename=filename,
         media_type=media_type,
     )
+
+
+@router.get("/{job_id}/inventory")
+async def get_job_export_inventory(
+    job_id: str,
+    db: Session = Depends(get_db),
+) -> dict:
+    """List cached export artifacts on disk with sizes and expiry timestamps."""
+    job = db.get(TrainingJob, job_id)
+    if not job:
+        raise HTTPException(status_code=404, detail="Training job not found")
+
+    try:
+        inventory = await run_in_threadpool(get_export_inventory, job_id)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e)) from e
+
+    return {
+        "success": True,
+        "message": "Export inventory retrieved successfully",
+        "data": inventory,
+    }
+
+
+@router.delete("/{job_id}")
+async def delete_job_export_cache(
+    job_id: str,
+    db: Session = Depends(get_db),
+) -> dict:
+    """Delete cached export artifacts on disk for a training job."""
+    job = db.get(TrainingJob, job_id)
+    if not job:
+        raise HTTPException(status_code=404, detail="Training job not found")
+    if job.status in (TrainingStatus.PENDING, TrainingStatus.RUNNING):
+        raise HTTPException(status_code=409, detail="Cannot clear export cache while training job is active")
+
+    try:
+        deleted = await run_in_threadpool(clear_job_export_cache, job_id)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e)) from e
+
+    msg = "Export artifacts deleted successfully" if deleted else "No export artifacts found to delete"
+    return {
+        "success": True,
+        "message": msg,
+        "data": {"job_id": job_id, "deleted": deleted},
+    }

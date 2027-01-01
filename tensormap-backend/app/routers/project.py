@@ -1,4 +1,5 @@
 import uuid as uuid_pkg
+from typing import Literal
 
 from fastapi import APIRouter, Depends, Query
 from fastapi.responses import JSONResponse
@@ -11,6 +12,7 @@ from app.services.project import (
     delete_project_service,
     get_all_projects_service,
     get_project_by_id_service,
+    get_project_summary_service,
     update_project_service,
 )
 from app.shared.logging_config import get_logger
@@ -32,10 +34,20 @@ def create_project(request: ProjectCreateRequest, db: Session = Depends(get_db))
 def get_all_projects(
     offset: int = Query(0, ge=0),
     limit: int = Query(50, ge=1, le=100),
+    q: str | None = Query(None, description="Case-insensitive search on project name or description"),
+    sort_by: Literal["name", "created_on", "updated_on"] = Query("updated_on"),
+    order: Literal["asc", "desc"] = Query("desc"),
     db: Session = Depends(get_db),
 ):
-    """List all projects with file and model counts."""
-    body, status_code = get_all_projects_service(db, offset=offset, limit=limit)
+    """List all projects with file and model counts, optional search, and sorting."""
+    body, status_code = get_all_projects_service(
+        db,
+        offset=offset,
+        limit=limit,
+        q=q,
+        sort_by=sort_by,
+        order=order,
+    )
     return JSONResponse(status_code=status_code, content=body)
 
 
@@ -43,6 +55,13 @@ def get_all_projects(
 def get_project(project_id: uuid_pkg.UUID, db: Session = Depends(get_db)):
     """Retrieve a single project by its ID."""
     body, status_code = get_project_by_id_service(db, project_id=project_id)
+    return JSONResponse(status_code=status_code, content=body)
+
+
+@router.get("/project/{project_id}/summary")
+def get_project_summary(project_id: uuid_pkg.UUID, db: Session = Depends(get_db)):
+    """Retrieve an aggregated summary of a project's datasets, models, and training jobs."""
+    body, status_code = get_project_summary_service(db, project_id=project_id)
     return JSONResponse(status_code=status_code, content=body)
 
 

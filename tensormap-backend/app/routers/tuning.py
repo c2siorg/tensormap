@@ -6,9 +6,10 @@ hyperparameter combinations.  Progress is streamed via Socket.IO to a
 """
 
 import asyncio
+import uuid as uuid_pkg
 from datetime import UTC, datetime
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Query
 from fastapi.responses import JSONResponse, Response
 from sqlalchemy import update
 from sqlmodel import Session, select
@@ -27,6 +28,7 @@ from app.services.tuning_service import (
     tuning_service,
 )
 from app.shared.constants import SOCKETIO_DL_NAMESPACE, SOCKETIO_LISTENER
+from app.shared.datetimes import isoformat_utc
 from app.shared.logging_config import get_logger
 from app.shared.training_events import training_event
 from app.socketio_instance import sio
@@ -45,13 +47,17 @@ def _envelope(message: str, data) -> dict:
 async def start_tuning(
     model_name: str,
     body: TuningStartRequest,
+    project_id: uuid_pkg.UUID | None = Query(None, description="Optional project ID to scope model lookup."),
     db: Session = Depends(get_db),
 ) -> JSONResponse:
     """Create a tuning session and fire the background tuning loop.
 
     Returns 202 with the session ID, estimated duration, and trial count.
     """
-    model = db.exec(select(ModelBasic).where(ModelBasic.model_name == model_name)).first()
+    model_stmt = select(ModelBasic).where(ModelBasic.model_name == model_name)
+    if project_id is not None:
+        model_stmt = model_stmt.where(ModelBasic.project_id == project_id)
+    model = db.exec(model_stmt).first()
     if model is None:
         raise AppException(404, "Model not found")
     if model.file_id is None or model.epochs is None or model.training_split is None:
@@ -120,6 +126,58 @@ async def start_tuning(
     )
 
 
+@router.get("/tuning")
+def list_tuning_sessions(
+    model_name: str = Query(...),
+    project_id: uuid_pkg.UUID | None = Query(None, description="Optional project ID to scope model lookup."),
+    db: Session = Depends(get_db),
+) -> JSONResponse:
+    """List all tuning sessions for a model, most recently created first."""
+    model_stmt = select(ModelBasic).where(ModelBasic.model_name == model_name)
+    if project_id is not None:
+        model_stmt = model_stmt.where(ModelBasic.project_id == project_id)
+    model = db.exec(model_stmt).first()
+    if model is None:
+        raise AppException(404, "Model not found")
+
+    sessions = db.exec(
+        select(TuningSession)
+        .where(TuningSession.model_id == model.id)
+        .order_by(TuningSession.created_at.desc(), TuningSession.id.desc())
+    ).all()
+
+    data = []
+    for ts in sessions:
+        best_hyperparams = None
+        best_metric_value = None
+        if ts.best_job_id:
+            best_job = db.get(TrainingJob, ts.best_job_id)
+            if best_job:
+                best_hyperparams = best_job.hyperparams
+                if best_job.status == TrainingStatus.COMPLETED:
+                    best_metric_value = resolve_trial_metric(db, ts.best_job_id, ts.metric)
+
+        data.append(
+            {
+                "tuning_id": ts.id,
+                "model_id": ts.model_id,
+                "strategy": ts.strategy.value,
+                "metric": ts.metric,
+                "direction": ts.direction,
+                "best_job_id": ts.best_job_id,
+                "best_hyperparams": best_hyperparams,
+                "best_metric_value": best_metric_value,
+                "status": ts.status.value,
+                "total_trials": ts.total_trials,
+                "completed_trials": ts.completed_trials,
+                "early_stopped": ts.early_stopped,
+                "created_at": isoformat_utc(ts.created_at),
+                "completed_at": isoformat_utc(ts.completed_at),
+            }
+        )
+    return JSONResponse(status_code=200, content=_envelope("Tuning sessions retrieved", data))
+
+
 @router.get("/tuning/{tuning_id}")
 def get_tuning_session(tuning_id: str, db: Session = Depends(get_db)) -> JSONResponse:
     """Return session status, all trial results, and best params."""
@@ -143,8 +201,8 @@ def get_tuning_session(tuning_id: str, db: Session = Depends(get_db)) -> JSONRes
                 "status": job.status.value,
                 "hyperparams": job.hyperparams,
                 "metric_value": metric_val,
-                "started_at": job.started_at.isoformat() if job.started_at else None,
-                "completed_at": job.completed_at.isoformat() if job.completed_at else None,
+                "started_at": isoformat_utc(job.started_at),
+                "completed_at": isoformat_utc(job.completed_at),
             }
         )
 
@@ -170,8 +228,8 @@ def get_tuning_session(tuning_id: str, db: Session = Depends(get_db)) -> JSONRes
         "total_trials": ts.total_trials,
         "completed_trials": ts.completed_trials,
         "early_stopped": ts.early_stopped,
-        "created_at": ts.created_at.isoformat() if ts.created_at else None,
-        "completed_at": ts.completed_at.isoformat() if ts.completed_at else None,
+        "created_at": isoformat_utc(ts.created_at),
+        "completed_at": isoformat_utc(ts.completed_at),
         "trials": trial_data,
     }
     return JSONResponse(status_code=200, content=_envelope("Tuning session retrieved", data))
@@ -214,7 +272,15 @@ async def cancel_tuning(tuning_id: str, db: Session = Depends(get_db)) -> Respon
             )
         ).all()
         for job in running_jobs:
-            update_job_status(job.id, TrainingStatus.CANCELLED, db, error_message="Tuning session cancelled by user")
+            transitioned = update_job_status(
+                job.id,
+                TrainingStatus.CANCELLED,
+                db,
+                error_message="Tuning session cancelled by user",
+                allowed_statuses=(TrainingStatus.PENDING, TrainingStatus.RUNNING),
+            )
+            if not transitioned:
+                continue
             try:
                 await sio.emit(
                     SOCKETIO_LISTENER,

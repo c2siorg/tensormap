@@ -94,6 +94,29 @@ def resolve_trial_metric(session: Session, job_id: str, metric_name: str) -> flo
     return None
 
 
+def _contains_non_finite_value(value: object) -> bool:
+    """Return True if *value* is or contains a non-finite numeric value."""
+    if isinstance(value, bool) or value is None:
+        return False
+    if isinstance(value, float):
+        return not math.isfinite(value)
+    if isinstance(value, int):
+        try:
+            return not math.isfinite(float(value))
+        except OverflowError:
+            return True
+    if isinstance(value, str):
+        try:
+            return not math.isfinite(float(value.strip()))
+        except (ValueError, OverflowError):
+            return False
+    if isinstance(value, (list, tuple)):
+        return any(_contains_non_finite_value(item) for item in value)
+    if isinstance(value, dict):
+        return any(_contains_non_finite_value(item) for item in value.values())
+    return False
+
+
 class TuningService:
     """Orchestrates hyperparameter tuning sessions with grid or random search."""
 
@@ -112,13 +135,16 @@ class TuningService:
             return [{}]
         keys = list(discrete_params.keys())
         values = [discrete_params[k] for k in keys]
-        combinations = list(itertools.product(*values))
-        if len(combinations) > MAX_GRID_COMBINATIONS:
+        combination_count = 1
+        for parameter_values in values:
+            combination_count *= len(parameter_values)
+        if combination_count > MAX_GRID_COMBINATIONS:
             raise AppException(
                 400,
-                f"Grid search would produce {len(combinations)} combinations "
+                f"Grid search would produce {combination_count} combinations "
                 f"(max {MAX_GRID_COMBINATIONS}). Reduce your search space.",
             )
+        combinations = list(itertools.product(*values))
         return [dict(zip(keys, combo, strict=True)) for combo in combinations]
 
     def sample_random_combination(self, search_space: dict, rng: np.random.Generator) -> dict:
@@ -166,16 +192,38 @@ class TuningService:
                         400,
                         f"search_space['{key}'] must be a non-empty list",
                     )
+                if _contains_non_finite_value(spec):
+                    raise AppException(
+                        400,
+                        f"search_space['{key}'] cannot contain non-finite numeric values",
+                    )
                 has_discrete = True
             elif isinstance(spec, dict) and spec.get("type") in ("uniform", "log_uniform"):
-                try:
-                    min_val = float(spec["min"])
-                    max_val = float(spec["max"])
-                except (KeyError, TypeError, ValueError):
+                raw_min = spec.get("min")
+                raw_max = spec.get("max")
+                if (
+                    isinstance(raw_min, bool)
+                    or isinstance(raw_max, bool)
+                    or not isinstance(raw_min, (int, float))
+                    or not isinstance(raw_max, (int, float))
+                ):
                     raise AppException(
                         400,
                         f"search_space['{key}'] must define numeric 'min' and 'max'",
+                    )
+                try:
+                    min_val = float(raw_min)
+                    max_val = float(raw_max)
+                except (TypeError, ValueError, OverflowError):
+                    raise AppException(
+                        400,
+                        f"search_space['{key}'] bounds 'min' and 'max' must be finite numbers",
                     ) from None
+                if not (math.isfinite(min_val) and math.isfinite(max_val)):
+                    raise AppException(
+                        400,
+                        f"search_space['{key}'] bounds 'min' and 'max' must be finite numbers",
+                    )
                 if min_val >= max_val:
                     raise AppException(
                         400,
@@ -185,6 +233,11 @@ class TuningService:
                     raise AppException(
                         400,
                         f"search_space['{key}'] must have 'min' > 0 for log_uniform",
+                    )
+                if spec.get("type") == "uniform" and not math.isfinite(max_val - min_val):
+                    raise AppException(
+                        400,
+                        f"search_space['{key}'] range exceeds finite float bounds",
                     )
             else:
                 raise AppException(

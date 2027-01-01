@@ -90,11 +90,20 @@ class ONNXUnsupportedError(Exception):
         super().__init__(f"ONNX export not supported: {'; '.join(issues)}")
 
 
+def _keras_export_filename(safe_name: str) -> str:
+    """Return the cached Keras export filename, avoiding collision with source model.keras."""
+    filename = f"{safe_name}.keras"
+    if filename in SOURCE_ARTIFACTS:
+        return f"{safe_name}-export.keras"
+    return filename
+
+
 def export_keras(job_id: str, model_name: str) -> Path:
     """Exports model to native Keras (.keras) format. Returns .keras path."""
     safe_name = _sanitize_filename(model_name)
     export_dir = EXPORTS_BASE / job_id
-    keras_path = export_dir / f"{safe_name}.keras"
+    keras_filename = _keras_export_filename(safe_name)
+    keras_path = export_dir / keras_filename
 
     with _export_lock(keras_path):
         if keras_path.exists():
@@ -105,12 +114,9 @@ def export_keras(job_id: str, model_name: str) -> Path:
         if not source_path.exists():
             raise FileNotFoundError(f"model.keras not found for job {job_id}")
 
-        if source_path == keras_path:
-            return keras_path
-
         scratch_dir = _new_scratch_dir(export_dir)
         try:
-            staged_path = scratch_dir / f"{safe_name}.keras"
+            staged_path = scratch_dir / keras_filename
             shutil.copyfile(source_path, staged_path)
             os.replace(staged_path, keras_path)
         finally:
@@ -417,7 +423,7 @@ def get_export_formats(job_id: str, model_name: str, graph_ir: dict | None = Non
     }
 
     # Keras (.keras)
-    keras_file = export_dir / f"{safe_name}.keras"
+    keras_file = export_dir / _keras_export_filename(safe_name)
     formats["keras"] = {
         "available": keras_file.exists(),
         "size_bytes": keras_file.stat().st_size if keras_file.exists() else None,
@@ -548,16 +554,95 @@ def cleanup_exports(retention_days: int = 7, session: Session = None) -> int:
     return cleaned_count
 
 
+def _infer_artifact_format(filename: str) -> str:
+    lower = filename.lower()
+    if lower.endswith(".savedmodel.zip"):
+        return "savedmodel"
+    if lower.endswith(".tflite"):
+        return "tflite"
+    if lower.endswith(".onnx"):
+        return "onnx"
+    if lower.endswith(".keras"):
+        return "keras"
+    return "other"
+
+
+def _resolve_job_export_dir(job_id: str, action: str) -> Path:
+    """Resolve and validate a per-job directory under EXPORTS_BASE without following symlinks."""
+    if not job_id or Path(job_id).parts != (job_id,) or job_id in {".", ".."}:
+        raise ValueError(f"Invalid job_id for {action}: {job_id}")
+    raw_dir = EXPORTS_BASE / job_id
+    if raw_dir.is_symlink():
+        raise ValueError(f"Invalid job_id for {action}: {job_id}")
+    base_dir = EXPORTS_BASE.resolve()
+    export_dir = raw_dir.resolve()
+    if export_dir == base_dir or base_dir not in export_dir.parents:
+        raise ValueError(f"Invalid job_id for {action}: {job_id}")
+    return export_dir
+
+
+def get_export_inventory(job_id: str) -> dict:
+    """Return an inventory of cached export artifacts on disk for a training job."""
+    export_dir = _resolve_job_export_dir(job_id, "export inventory")
+
+    if not export_dir.is_dir():
+        return {
+            "job_id": job_id,
+            "directory_exists": False,
+            "total_files": 0,
+            "total_size_bytes": 0,
+            "artifacts": [],
+        }
+
+    artifacts = []
+    total_size = 0
+    for item in sorted(export_dir.iterdir(), key=lambda p: p.name):
+        if item.is_symlink() or not item.is_file():
+            continue
+        stat = item.stat()
+        total_size += stat.st_size
+        artifacts.append(
+            {
+                "filename": item.name,
+                "format": _infer_artifact_format(item.name),
+                "size_bytes": stat.st_size,
+                "modified_at": datetime.fromtimestamp(stat.st_mtime, UTC).isoformat(),
+                "expires_at": None if item.name in SOURCE_ARTIFACTS else _get_expiry_date(item),
+            }
+        )
+
+    return {
+        "job_id": job_id,
+        "directory_exists": True,
+        "total_files": len(artifacts),
+        "total_size_bytes": total_size,
+        "artifacts": artifacts,
+    }
+
+
+def clear_job_export_cache(job_id: str) -> bool:
+    """Delete derived export cache files for a job, preserving source artifacts, checkpoints, and scratch dirs."""
+    export_dir = _resolve_job_export_dir(job_id, "export cache cleanup")
+    if not export_dir.is_dir():
+        return False
+    removed = False
+    for entry in export_dir.iterdir():
+        if entry.is_symlink() or not entry.is_file():
+            continue
+        if entry.name in SOURCE_ARTIFACTS:
+            continue
+        entry.unlink()
+        removed = True
+    return removed
+
+
 def delete_job_exports(job_id: str) -> bool:
     """Delete all exports for a specific job.
 
     Returns True if directory was deleted, False if it didn't exist.
     Raises exception on deletion failure.
     """
-    base_dir = EXPORTS_BASE.resolve()
-    export_dir = (base_dir / job_id).resolve()
-    if export_dir == base_dir or base_dir not in export_dir.parents:
-        raise ValueError(f"Invalid job_id for export deletion: {job_id}")
+    export_dir = _resolve_job_export_dir(job_id, "export deletion")
     if export_dir.exists():
         shutil.rmtree(export_dir)
         logger.info(f"Deleted export directory for job {job_id}")

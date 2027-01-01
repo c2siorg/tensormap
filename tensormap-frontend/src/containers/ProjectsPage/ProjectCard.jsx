@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { useNavigate } from "react-router-dom";
+import { Link } from "react-router-dom";
 import PropTypes from "prop-types";
 import {
   Card,
@@ -43,7 +43,6 @@ import logger from "../../shared/logger";
  * @param {{ project: object, onDeleted: (id: string) => void, onUpdated: (project: object) => void }} props
  */
 export default function ProjectCard({ project, onDeleted, onUpdated }) {
-  const navigate = useNavigate();
   const [deleteDialogOpen, setDeleteDialogOpen] = useState(false);
   const [editDialogOpen, setEditDialogOpen] = useState(false);
   const [deleting, setDeleting] = useState(false);
@@ -52,10 +51,6 @@ export default function ProjectCard({ project, onDeleted, onUpdated }) {
   const [editError, setEditError] = useState(null);
   const [editName, setEditName] = useState(project.name);
   const [editDescription, setEditDescription] = useState(project.description ?? "");
-
-  const handleCardClick = () => {
-    navigate(`/workspace/${project.id}/datasets`);
-  };
 
   const openDeleteDialog = (e) => {
     e.stopPropagation();
@@ -119,10 +114,21 @@ export default function ProjectCard({ project, onDeleted, onUpdated }) {
 
   return (
     <>
-      <Card
-        className="relative cursor-pointer transition-shadow hover:shadow-md"
-        onClick={handleCardClick}
-      >
+      <Card className="relative transition-shadow hover:shadow-md">
+        <CardHeader className="pr-10">
+          <CardTitle className="text-lg">
+            <Link
+              to={`/workspace/${project.id}/datasets`}
+              className="after:absolute after:inset-0 after:rounded-lg focus-visible:outline-none focus-visible:after:ring-2 focus-visible:after:ring-ring"
+            >
+              {project.name}
+            </Link>
+          </CardTitle>
+          {project.description && (
+            <CardDescription className="line-clamp-2">{project.description}</CardDescription>
+          )}
+        </CardHeader>
+
         <div className="absolute right-3 top-3 z-10">
           <DropdownMenu>
             <DropdownMenuTrigger asChild>
@@ -131,7 +137,7 @@ export default function ProjectCard({ project, onDeleted, onUpdated }) {
                 size="icon"
                 className="h-7 w-7"
                 onClick={(e) => e.stopPropagation()}
-                aria-label="Project options"
+                aria-label={`Options for ${project.name}`}
               >
                 <MoreVertical className="h-4 w-4" />
               </Button>
@@ -149,12 +155,6 @@ export default function ProjectCard({ project, onDeleted, onUpdated }) {
           </DropdownMenu>
         </div>
 
-        <CardHeader className="pr-10">
-          <CardTitle className="text-lg">{project.name}</CardTitle>
-          {project.description && (
-            <CardDescription className="line-clamp-2">{project.description}</CardDescription>
-          )}
-        </CardHeader>
         <CardContent>
           <div className="flex gap-3">
             <Badge variant="secondary" className="flex items-center gap-1">

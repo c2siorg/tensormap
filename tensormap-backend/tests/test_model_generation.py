@@ -1326,3 +1326,71 @@ class TestTensorFlowGeneratorAddAndDanglingInput:
             match=r"Model contains layers that are not connected to any input layer: c1, c2",
         ):
             TensorFlowGenerator().build_model(graph)
+
+    def test_duplicate_node_id_raises_generator_error(self):
+        from app.generators.tensorflow_generator import TensorFlowGenerator, TensorFlowGeneratorError
+        from app.ir.schema import DenseParams, InputParams, IREdge, IRGraph, IRNode
+
+        graph = IRGraph(
+            nodes=[
+                IRNode(id="dup", node_params=InputParams(layer_type="input", shape=8)),
+                IRNode(id="dup", node_params=DenseParams(layer_type="dense", units=4)),
+            ],
+            edges=[IREdge(id="e1", source_id="dup", target_id="dup")],
+        )
+        with pytest.raises(TensorFlowGeneratorError, match="Duplicate node id in graph: dup"):
+            TensorFlowGenerator().build_model(graph)
+
+    def test_model_validate_and_save_services_reject_duplicate_node_ids(self):
+        from unittest.mock import MagicMock
+
+        from app.services.deep_learning import model_save_service, model_validate_service
+
+        canvas = {
+            "nodes": [
+                {"id": "a", "type": "input", "data": {"params": {"shape": 4}}},
+                {"id": "b", "type": "dense", "data": {"params": {"units": 8}}},
+                {"id": "b", "type": "dense", "data": {"params": {"units": 2}}},
+            ],
+            "edges": [{"id": "e1", "source": "a", "target": "b"}],
+        }
+
+        val_body, val_status = model_validate_service(MagicMock(), {"model": canvas})
+        assert val_status == 400
+        assert val_body["success"] is False
+        assert "Duplicate node ID: b" in val_body["message"]
+
+        save_body, save_status = model_save_service(MagicMock(), canvas, "dup-node-test")
+        assert save_status == 400
+        assert save_body["success"] is False
+        assert "Duplicate node ID: b" in save_body["message"]
+
+
+def test_build_layer_rejects_non_positive_dimensions():
+    """Dense units, MaxPool pool_size/stride, and Conv2D filter/kernel/stride must be >= 1."""
+    input_1d = tf.keras.Input(shape=(4,), name="inp1d")
+    with pytest.raises(ValueError, match="units.*>= 1"):
+        _build_layer(_dense_node("d_bad", units=0), input_1d)
+
+    input_3d = tf.keras.Input(shape=(8, 8, 3), name="inp3d")
+    pool_node = {"id": "p_bad", "type": "custommaxpool", "data": {"params": {"pool_size": 0, "stride": 2}}}
+    with pytest.raises(ValueError, match="pool_size.*>= 1"):
+        _build_layer(pool_node, input_3d)
+
+    conv_node = {
+        "id": "c_bad",
+        "type": "customconv",
+        "data": {
+            "params": {
+                "filter": -4,
+                "kernelX": 3,
+                "kernelY": 3,
+                "strideX": 1,
+                "strideY": 1,
+                "padding": "same",
+                "activation": "relu",
+            }
+        },
+    }
+    with pytest.raises(ValueError, match="filter.*>= 1"):
+        _build_layer(conv_node, input_3d)

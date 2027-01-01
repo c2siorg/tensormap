@@ -18,6 +18,7 @@ from sqlmodel import Session, select
 from app.config import get_settings
 from app.models import DataFile
 from app.shared.logging_config import get_logger
+from app.utils.df_cache import read_csv_cached
 
 logger = get_logger(__name__)
 
@@ -25,6 +26,42 @@ logger = get_logger(__name__)
 def _response(status_code: int, success: bool, message: str, data: Any = None) -> tuple:
     """Build the standard API response tuple."""
     return {"success": success, "message": message, "data": data}, status_code
+
+
+def _safe_round(value: float | None, digits: int = 4) -> float | None:
+    """Round a float value if it is finite; otherwise return None for JSON safety."""
+    if value is None:
+        return None
+    fval = float(value)
+    if not math.isfinite(fval):
+        return None
+    return round(fval, digits)
+
+
+def _safe_mean(values: np.ndarray) -> float | None:
+    """Compute the arithmetic mean without overflowing on extreme finite values."""
+    if len(values) == 0:
+        return None
+    scale = float(np.max(np.abs(values)))
+    if not math.isfinite(scale):
+        return None
+    if scale == 0.0:
+        return 0.0
+    result = float(np.mean(values / scale)) * scale
+    return result if math.isfinite(result) else None
+
+
+def _safe_std(values: np.ndarray) -> float | None:
+    """Compute population standard deviation without overflowing on extreme finite values."""
+    if len(values) == 0:
+        return None
+    scale = float(np.max(np.abs(values)))
+    if not math.isfinite(scale):
+        return None
+    if scale == 0.0:
+        return 0.0
+    result = float(np.std(values / scale)) * scale
+    return result if math.isfinite(result) else None
 
 
 def _compute_numeric_psi(
@@ -37,12 +74,16 @@ def _compute_numeric_psi(
     if n_bins is None:
         n_bins = min(10, max(3, int(min(len(vals_base), len(vals_target)) / 15)))
 
-    # Decile percentiles on baseline
+    # Decile percentiles on baseline (only scale for extreme magnitudes to avoid overflow)
     percentiles = np.linspace(0, 100, n_bins + 1)
-    raw_edges = np.percentile(vals_base, percentiles)
+    base_peak = float(np.max(np.abs(vals_base)))
+    if math.isfinite(base_peak) and base_peak > 1e100:
+        raw_edges = np.percentile(vals_base / base_peak, percentiles) * base_peak
+    else:
+        raw_edges = np.percentile(vals_base, percentiles)
     bin_edges = np.unique(raw_edges)
 
-    # If all baseline values are identical, create 2 trivial bins
+    # If all baseline values are identical, create trivial bins
     if len(bin_edges) < 2:
         val = float(bin_edges[0])
         bin_edges = np.array([val - 1.0, val, val + 1.0])
@@ -157,6 +198,9 @@ def compute_dataset_drift(
     if split_strategy not in ("sequential", "random"):
         return _response(400, False, "split_strategy must be 'sequential' or 'random'.")
 
+    if not (0 <= seed <= 2**32 - 1):
+        return _response(400, False, "seed must be between 0 and 4294967295.")
+
     file = db.exec(select(DataFile).where(DataFile.id == file_id)).first()
     if file is None:
         return _response(404, False, "Dataset file was not found")
@@ -177,7 +221,7 @@ def compute_dataset_drift(
         return _response(400, False, "Could not access target CSV file.")
 
     try:
-        frame_target = pd.read_csv(target_path)
+        frame_target = read_csv_cached(target_path)
     except pd.errors.EmptyDataError:
         return _response(400, False, "Target dataset contains no rows.")
     except (pd.errors.ParserError, OSError, UnicodeDecodeError, MemoryError, ValueError):
@@ -206,7 +250,7 @@ def compute_dataset_drift(
             return _response(400, False, "Could not access baseline CSV file.")
 
         try:
-            frame_baseline = pd.read_csv(baseline_path)
+            frame_baseline = read_csv_cached(baseline_path)
         except pd.errors.EmptyDataError:
             return _response(400, False, "Baseline dataset contains no rows.")
         except (pd.errors.ParserError, OSError, UnicodeDecodeError, MemoryError, ValueError):
@@ -305,18 +349,18 @@ def compute_dataset_drift(
                         "stats": {
                             "baseline": {
                                 "count": len(base_clean),
-                                "mean": round(float(np.mean(base_clean)), 4) if len(base_clean) > 0 else None,
-                                "std": round(float(np.std(base_clean)), 4) if len(base_clean) > 0 else None,
-                                "min": round(float(np.min(base_clean)), 4) if len(base_clean) > 0 else None,
-                                "max": round(float(np.max(base_clean)), 4) if len(base_clean) > 0 else None,
+                                "mean": _safe_round(_safe_mean(base_clean)),
+                                "std": _safe_round(_safe_std(base_clean)),
+                                "min": _safe_round(float(np.min(base_clean))) if len(base_clean) > 0 else None,
+                                "max": _safe_round(float(np.max(base_clean))) if len(base_clean) > 0 else None,
                                 "missing_pct": base_missing_pct,
                             },
                             "target": {
                                 "count": len(target_clean),
-                                "mean": round(float(np.mean(target_clean)), 4) if len(target_clean) > 0 else None,
-                                "std": round(float(np.std(target_clean)), 4) if len(target_clean) > 0 else None,
-                                "min": round(float(np.min(target_clean)), 4) if len(target_clean) > 0 else None,
-                                "max": round(float(np.max(target_clean)), 4) if len(target_clean) > 0 else None,
+                                "mean": _safe_round(_safe_mean(target_clean)),
+                                "std": _safe_round(_safe_std(target_clean)),
+                                "min": _safe_round(float(np.min(target_clean))) if len(target_clean) > 0 else None,
+                                "max": _safe_round(float(np.max(target_clean))) if len(target_clean) > 0 else None,
                                 "missing_pct": target_missing_pct,
                             },
                         },
@@ -330,10 +374,39 @@ def compute_dataset_drift(
             ks_stat = round(float(ks_res.statistic), 4)
             ks_pvalue = round(float(ks_res.pvalue), 4)
 
+            # Overflow-safe summary statistics
+            base_mean = _safe_mean(base_clean)
+            base_std = _safe_std(base_clean)
+            target_mean = _safe_mean(target_clean)
+            target_std = _safe_std(target_clean)
+
             # Wasserstein distance & normalized distance
-            w_dist = float(wasserstein_distance(base_clean, target_clean))
-            pooled_std = float(np.sqrt((np.var(base_clean) + np.var(target_clean)) / 2.0))
-            norm_w_dist = round(float(w_dist / pooled_std), 4) if pooled_std > 1e-9 else 0.0
+            scale = max(float(np.max(np.abs(base_clean))), float(np.max(np.abs(target_clean))))
+            if scale > 0.0 and math.isfinite(scale):
+                w_dist_scaled = float(wasserstein_distance(base_clean / scale, target_clean / scale))
+                w_dist = w_dist_scaled * scale
+            else:
+                w_dist = 0.0
+                w_dist_scaled = 0.0
+
+            if base_std is not None and target_std is not None:
+                pooled_std = math.hypot(base_std, target_std) / math.sqrt(2.0)
+            else:
+                pooled_std = None
+
+            if pooled_std is not None and pooled_std > 1e-9 and math.isfinite(w_dist) and math.isfinite(pooled_std):
+                norm_w_dist = _safe_round(w_dist / pooled_std)
+            elif (
+                scale > 0.0
+                and base_std is not None
+                and target_std is not None
+                and (not math.isfinite(w_dist) or not math.isfinite(pooled_std or float("inf")))
+                and math.hypot(base_std / scale, target_std / scale) > 1e-9
+            ):
+                pooled_scaled = math.hypot(base_std / scale, target_std / scale) / math.sqrt(2.0)
+                norm_w_dist = _safe_round(w_dist_scaled / pooled_scaled)
+            else:
+                norm_w_dist = 0.0
 
             # PSI & histogram distribution
             psi, distribution_bins = _compute_numeric_psi(base_clean, target_clean)
@@ -362,24 +435,24 @@ def compute_dataset_drift(
                     "insufficient_data": False,
                     "ks_statistic": ks_stat,
                     "ks_pvalue": ks_pvalue,
-                    "wasserstein_distance": round(w_dist, 4),
+                    "wasserstein_distance": _safe_round(w_dist),
                     "normalized_wasserstein": norm_w_dist,
-                    "psi": psi,
+                    "psi": _safe_round(psi),
                     "stats": {
                         "baseline": {
                             "count": len(base_clean),
-                            "mean": round(float(np.mean(base_clean)), 4),
-                            "std": round(float(np.std(base_clean)), 4),
-                            "min": round(float(np.min(base_clean)), 4),
-                            "max": round(float(np.max(base_clean)), 4),
+                            "mean": _safe_round(base_mean),
+                            "std": _safe_round(base_std),
+                            "min": _safe_round(float(np.min(base_clean))),
+                            "max": _safe_round(float(np.max(base_clean))),
                             "missing_pct": base_missing_pct,
                         },
                         "target": {
                             "count": len(target_clean),
-                            "mean": round(float(np.mean(target_clean)), 4),
-                            "std": round(float(np.std(target_clean)), 4),
-                            "min": round(float(np.min(target_clean)), 4),
-                            "max": round(float(np.max(target_clean)), 4),
+                            "mean": _safe_round(target_mean),
+                            "std": _safe_round(target_std),
+                            "min": _safe_round(float(np.min(target_clean))),
+                            "max": _safe_round(float(np.max(target_clean))),
                             "missing_pct": target_missing_pct,
                         },
                     },

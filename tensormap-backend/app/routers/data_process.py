@@ -59,9 +59,9 @@ def get_dataset_quality(
     return JSONResponse(status_code=status_code, content=body)
 
 
-@router.get("/data/process/{file_id}/class-imbalance")
 @router.get("/data/process/class-imbalance/{file_id}")
-@router.get("/data/process/imbalance/{file_id}")
+@router.get("/data/process/{file_id}/class-imbalance", deprecated=True, include_in_schema=False)
+@router.get("/data/process/imbalance/{file_id}", deprecated=True, include_in_schema=False)
 def get_class_imbalance(
     file_id: uuid_pkg.UUID,
     target_field: str | None = Query(None),
@@ -78,7 +78,7 @@ def get_dataset_drift(
     baseline_file_id: uuid_pkg.UUID | None = Query(None),
     training_split: float = Query(0.8, ge=0.1, le=0.9),
     split_strategy: str = Query("sequential", pattern="^(sequential|random)$"),
-    seed: int = Query(42),
+    seed: int = Query(42, ge=0, le=2**32 - 1),
     alpha: float = Query(0.05, ge=0.001, le=0.5),
     db: Session = Depends(get_db),
 ):

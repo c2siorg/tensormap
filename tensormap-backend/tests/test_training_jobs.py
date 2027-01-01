@@ -336,6 +336,17 @@ def test_list_jobs_for_model(client, db_session):
     assert all(row["hyperparams"] == {} for row in data)
 
 
+def test_list_jobs_serializes_started_at_with_utc_offset(client, db_session):
+    """Naive ISO strings parse as local time in browsers; the API must emit the offset."""
+    model = _seed_model(db_session, "m1")
+    _seed_job(db_session, model.id, TrainingStatus.COMPLETED, started_at=datetime(2026, 12, 15, 9, 13, 19))
+
+    resp = client.get(f"{BASE}/training-jobs", params={"model_name": "m1"})
+    assert resp.status_code == 200
+    started = resp.json()["data"][0]["started_at"]
+    assert started.endswith("+00:00")
+
+
 def test_list_jobs_reports_resume_state(client, db_session, monkeypatch):
     model = _seed_model(db_session, "m1")
     job = _seed_job(db_session, model.id, TrainingStatus.CANCELLED)
@@ -350,6 +361,33 @@ def test_list_jobs_reports_resume_state(client, db_session, monkeypatch):
     assert row["job_id"] == job.id
     assert row["resumable"] is True
     assert row["checkpoint_epoch"] == 4
+
+
+def test_list_jobs_status_filter(client, db_session):
+    model = _seed_model(db_session, "m_status")
+    completed = _seed_job(db_session, model.id, TrainingStatus.COMPLETED)
+    failed = _seed_job(db_session, model.id, TrainingStatus.FAILED)
+    _seed_job(db_session, model.id, TrainingStatus.CANCELLED)
+
+    resp_completed = client.get(
+        f"{BASE}/training-jobs",
+        params={"model_name": "m_status", "status": TrainingStatus.COMPLETED.value},
+    )
+    assert resp_completed.status_code == 200
+    assert [row["job_id"] for row in resp_completed.json()["data"]] == [completed.id]
+
+    resp_failed = client.get(
+        f"{BASE}/training-jobs",
+        params={"model_name": "m_status", "status": TrainingStatus.FAILED.value},
+    )
+    assert resp_failed.status_code == 200
+    assert [row["job_id"] for row in resp_failed.json()["data"]] == [failed.id]
+
+    resp_invalid = client.get(
+        f"{BASE}/training-jobs",
+        params={"model_name": "m_status", "status": "not_a_status"},
+    )
+    assert resp_invalid.status_code == 422
 
 
 def test_start_training_missing_training_split_400(client, db_session):

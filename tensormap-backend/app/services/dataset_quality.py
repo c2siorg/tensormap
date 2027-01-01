@@ -12,6 +12,7 @@ from app.config import get_settings
 from app.models import DataFile
 from app.shared.enums import ProblemType
 from app.shared.logging_config import get_logger
+from app.utils.df_cache import read_csv_cached
 
 logger = get_logger(__name__)
 
@@ -67,7 +68,7 @@ def analyze_dataset_quality(
         if path.stat().st_size > settings.max_content_length:
             return _response(413, False, "Dataset exceeds the configured upload size limit and cannot be analyzed.")
         try:
-            frame = pd.read_csv(path)
+            frame = read_csv_cached(path)
         except pd.errors.EmptyDataError:
             frame = pd.DataFrame()
     except (pd.errors.ParserError, OSError, UnicodeDecodeError, MemoryError, ValueError):
@@ -188,7 +189,7 @@ def analyze_dataset_quality(
         ]
         inf_mask = np.logical_or.reduce(inf_arrays)
     else:
-        inf_mask = False
+        inf_mask = np.zeros(len(frame), dtype=bool)
     usable_mask = (~frame.isna().any(axis=1)) & (~inf_mask) if columns else None
     usable_rows = int(usable_mask.sum()) if usable_mask is not None else 0
     if rows and usable_rows == 0:
@@ -258,7 +259,8 @@ def analyze_dataset_quality(
                     distinct_count=target_distinct,
                 )
             elif usable_rows > 0 and usable_mask is not None:
-                usable_target_distinct = int(frame.loc[usable_mask, selected_target].nunique(dropna=True))
+                usable_target_values = frame.loc[usable_mask, selected_target]
+                usable_target_distinct = int(usable_target_values.nunique(dropna=True))
                 if usable_target_distinct <= 1:
                     add_issue(
                         "single_class_target",
@@ -272,6 +274,22 @@ def analyze_dataset_quality(
                         blocking=True,
                         distinct_count=usable_target_distinct,
                     )
+                elif pd.api.types.is_numeric_dtype(target_values) and not pd.api.types.is_bool_dtype(target_values):
+                    class_labels = np.sort(usable_target_values.dropna().unique())
+                    expected_labels = np.arange(len(class_labels))
+                    if not np.array_equal(class_labels, expected_labels):
+                        add_issue(
+                            "invalid_class_labels",
+                            "error",
+                            (
+                                f"Numeric classification target '{selected_target}' must use contiguous "
+                                "zero-based integer labels (0 to n-1). Apply Categorical to Numerical "
+                                "to encode the class labels before training."
+                            ),
+                            [selected_target],
+                            blocking=True,
+                            class_labels=class_labels.tolist(),
+                        )
         elif problem_type_id == int(ProblemType.REGRESSION) and (
             not pd.api.types.is_numeric_dtype(target_values) or pd.api.types.is_bool_dtype(target_values)
         ):

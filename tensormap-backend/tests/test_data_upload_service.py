@@ -452,6 +452,26 @@ class TestAddFileService:
         record = db.add.call_args.args[0]
         assert record.disk_name.startswith("escaped_")
 
+    @pytest.mark.parametrize("bad_filename", ["data.csv/../../evil", "notes.txt", "archive.tar.gz"])
+    def test_rejects_disallowed_or_traversal_extension(self, tmp_path, bad_filename):
+        db = MagicMock()
+        fw = MagicMock()
+        fw.filename = bad_filename
+        fw.file.seek = MagicMock()
+        fw.file.tell = MagicMock(return_value=100)
+        fw.save = MagicMock()
+
+        with patch("app.services.data_upload.get_settings") as ms:
+            ms.return_value.max_content_length = 200 * 1024 * 1024
+            ms.return_value.upload_folder = str(tmp_path)
+            body, status = add_file_service(db, fw)
+
+        assert status == 400
+        assert body["success"] is False
+        assert "Only CSV and ZIP" in body["message"]
+        fw.save.assert_not_called()
+        db.add.assert_not_called()
+
     def test_zip_happy_path_creates_db_record_and_image_properties(self, tmp_path):
         db = MagicMock()
         fw = MagicMock()
@@ -642,7 +662,7 @@ class TestAddFileService:
         fw = self._make_fw("corrupt_archive.zip", size=500)
         fw.save = MagicMock(side_effect=lambda path: self._write_file(path, "dummy archive data"))
 
-        def _fake_extractall(target_dir):
+        def _fake_extractall(target_dir, members=None):
             os.makedirs(target_dir, exist_ok=True)
             with open(os.path.join(target_dir, "partial.txt"), "w") as f:
                 f.write("partial content")
@@ -676,7 +696,7 @@ class TestAddFileService:
         fw = self._make_fw("dataset.zip", size=500)
         fw.save = MagicMock(side_effect=lambda path: self._write_file(path, "dummy zip bytes"))
 
-        def _fake_extractall(target_dir):
+        def _fake_extractall(target_dir, members=None):
             os.makedirs(target_dir, exist_ok=True)
             with open(os.path.join(target_dir, "partial.txt"), "w") as f:
                 f.write("partial content")
@@ -907,6 +927,109 @@ class TestDataUploadSecurityAndZipEdges:
         assert body["success"] is False
         assert "missing file extension" in body["message"]
 
+    def test_zip_skips_hidden_entries_and_macosx_metadata(self, tmp_path):
+        import io
+        import zipfile
+        from pathlib import Path
+
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w") as zf:
+            zf.writestr("cats/real.png", b"pngbytes")
+            zf.writestr("cats/._real.png", b"junk")
+            zf.writestr("cats/.thumbnails/thumb.png", b"junk")
+            zf.writestr(".hidden_cls/ignored.png", b"junk")
+            zf.writestr("__MACOSX/cats/._real.png", b"junk")
+            zf.writestr(".DS_Store", b"junk")
+        zip_bytes = buf.getvalue()
+
+        fw = MagicMock()
+        fw.filename = "images.zip"
+        fw.file = io.BytesIO(zip_bytes)
+        fw.save = lambda p: Path(p).write_bytes(zip_bytes)
+
+        db = MagicMock()
+        with patch("app.services.data_upload.get_settings") as ms:
+            ms.return_value.upload_folder = str(tmp_path)
+            ms.return_value.max_content_length = 10 * 1024 * 1024
+            body, status = add_file_service(db, fw)
+
+        assert status == 201
+        assert body["success"] is True
+
+        extract_dirs = [p for p in tmp_path.iterdir() if p.is_dir()]
+        assert len(extract_dirs) == 1
+        extracted_files = sorted(
+            str(p.relative_to(extract_dirs[0]).as_posix()) for p in extract_dirs[0].rglob("*") if p.is_file()
+        )
+        assert extracted_files == ["cats/real.png"]
+
+    @staticmethod
+    def _upload_zip(tmp_path, members):
+        import io
+        from pathlib import Path
+
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w") as zf:
+            for member in members:
+                zf.writestr(member, b"pngbytes")
+        zip_bytes = buf.getvalue()
+
+        fw = MagicMock()
+        fw.filename = "images.zip"
+        fw.file = io.BytesIO(zip_bytes)
+        fw.save = lambda p: Path(p).write_bytes(zip_bytes)
+
+        with patch("app.services.data_upload.get_settings") as ms:
+            ms.return_value.upload_folder = str(tmp_path)
+            ms.return_value.max_content_length = 10 * 1024 * 1024
+            return add_file_service(MagicMock(), fw)
+
+    @pytest.mark.parametrize(
+        ("members", "expected"),
+        [
+            pytest.param(["pets/cats/1.png", "pets/dogs/1.png"], ["cats/1.png", "dogs/1.png"], id="one-parent"),
+            pytest.param(["a/pets/cats/1.png", "a/pets/dogs/1.png"], ["cats/1.png", "dogs/1.png"], id="two-parents"),
+            pytest.param(
+                ["pets/", "pets/.DS_Store", "pets/cats/1.png", "pets/dogs/1.png", "__MACOSX/pets/cats/._1.png"],
+                ["cats/1.png", "dogs/1.png"],
+                id="macos-archive",
+            ),
+            pytest.param(
+                ["pets/pets/1.png", "pets/dogs/1.png"], ["dogs/1.png", "pets/1.png"], id="class-named-as-parent"
+            ),
+            pytest.param(
+                ["README.md", "docs/a.txt", "pets/cats/1.png", "pets/dogs/1.png"],
+                ["cats/1.png", "dogs/1.png"],
+                id="other-files-beside-parent",
+            ),
+            pytest.param(["cats/1.png", "dogs/1.png"], ["cats/1.png", "dogs/1.png"], id="no-parent"),
+            pytest.param(["pets/cats/1.png"], ["pets/cats/1.png"], id="single-class"),
+            pytest.param(["pets/1.png", "pets/cats/2.png"], ["pets/1.png", "pets/cats/2.png"], id="images-in-parent"),
+            pytest.param(["cats/a/1.png", "dogs/b/1.png"], ["cats/a/1.png", "dogs/b/1.png"], id="nested-classes"),
+            pytest.param(
+                ["pets/train/cats/1.png", "pets/test/cats/1.png"],
+                ["pets/test/cats/1.png", "pets/train/cats/1.png"],
+                id="train-test-splits",
+            ),
+        ],
+    )
+    def test_zip_class_folders_are_moved_out_of_parent_folders(self, tmp_path, members, expected):
+        body, status = self._upload_zip(tmp_path, members)
+
+        assert status == 201, body
+        extract_dirs = [p for p in tmp_path.iterdir() if p.is_dir()]
+        assert len(extract_dirs) == 1
+        root = extract_dirs[0]
+        assert sorted(p.relative_to(root).as_posix() for p in root.rglob("*") if p.is_file()) == expected
+
+    def test_zip_failure_while_moving_class_folders_leaves_nothing_behind(self, tmp_path):
+        with patch("app.services.data_upload.os.rename", side_effect=OSError("disk error")):
+            body, status = self._upload_zip(tmp_path, ["pets/cats/1.png", "pets/dogs/1.png"])
+
+        assert status == 500
+        assert body["success"] is False
+        assert list(tmp_path.iterdir()) == []
+
     def test_zip_allows_root_directory_entry(self, tmp_path):
         import io
         import zipfile
@@ -972,3 +1095,65 @@ class TestDataUploadSecurityAndZipEdges:
         assert status == 400
         assert body["success"] is False
         assert "escapes upload directory" in body["message"]
+
+    def test_get_all_files_rejects_invalid_pagination(self):
+        db = MagicMock()
+        for offset, limit in [(-1, 10), (0, 0), (0, 101)]:
+            body, status = get_all_files_service(db, offset=offset, limit=limit)
+            assert status == 400
+            assert body["success"] is False
+
+    def test_add_file_service_empty_csv_does_not_crash(self, tmp_path):
+        import io
+        from pathlib import Path
+
+        fw = MagicMock()
+        fw.filename = "empty.csv"
+        fw.file = io.BytesIO(b"")
+        fw.save = lambda p: Path(p).write_bytes(b"")
+
+        db = MagicMock()
+        with patch("app.services.data_upload.get_settings") as ms:
+            ms.return_value.upload_folder = str(tmp_path)
+            ms.return_value.max_content_length = 10 * 1024 * 1024
+            body, status = add_file_service(db, fw)
+
+        assert status == 400
+        assert body["success"] is False
+        assert list(tmp_path.iterdir()) == []
+
+    def test_get_all_files_backfill_blocks_traversal_and_handles_empty_csv(self, tmp_path):
+        upload_dir = tmp_path / "uploads"
+        upload_dir.mkdir()
+        (tmp_path / "secret.csv").write_text("secret\n1\n")
+        (upload_dir / "empty.csv").write_text("")
+
+        trav_file = MagicMock()
+        trav_file.id = uuid.uuid4()
+        trav_file.file_name = "secret.csv"
+        trav_file.file_type = "csv"
+        trav_file.disk_name = "../secret.csv"
+        trav_file.columns = None
+        trav_file.row_count = None
+
+        empty_file = MagicMock()
+        empty_file.id = uuid.uuid4()
+        empty_file.file_name = "empty.csv"
+        empty_file.file_type = "csv"
+        empty_file.disk_name = "empty.csv"
+        empty_file.columns = None
+        empty_file.row_count = None
+
+        db = MagicMock()
+        db.exec.side_effect = [
+            MagicMock(one=MagicMock(return_value=2)),
+            MagicMock(all=MagicMock(return_value=[trav_file, empty_file])),
+        ]
+
+        with patch("app.services.data_upload.get_settings") as ms:
+            ms.return_value.upload_folder = str(upload_dir)
+            body, status = get_all_files_service(db)
+
+        assert status == 200
+        assert body["data"][0]["fields"] == []
+        assert body["data"][1]["fields"] == []

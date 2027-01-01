@@ -4,7 +4,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from app.models.training_job import TrainingJob
+from app.models.training_job import TrainingJob, TrainingStatus
 from app.services.code_generation import CodeGenerationError
 from app.services.deep_learning import get_code_service, run_code_service
 from app.services.model_run import (
@@ -53,6 +53,10 @@ class TestModelRunEmitsErrorOnFailure:
             model_run("my_model", MagicMock(), loop=None, job_id="job-123")
 
         update_status.assert_called_once()
+        assert update_status.call_args.kwargs["allowed_statuses"] == (
+            TrainingStatus.PENDING,
+            TrainingStatus.RUNNING,
+        )
         args = emit.call_args.args
         event = args[3]
         assert args[2] == "job-123"
@@ -77,7 +81,7 @@ class TestModelRunEmitsErrorOnFailure:
                 return_value="/fake/path",
             ),
             patch(
-                "app.services.model_run.pd.read_csv",
+                "app.services.model_run.read_csv_cached",
                 side_effect=FileNotFoundError("data file missing"),
             ),
             pytest.raises(FileNotFoundError),
@@ -96,7 +100,7 @@ class TestModelRunEmitsErrorOnFailure:
                 return_value="/fake/path",
             ),
             patch(
-                "app.services.model_run.pd.read_csv",
+                "app.services.model_run.read_csv_cached",
                 side_effect=ValueError("shape mismatch"),
             ),
             pytest.raises(ValueError),
@@ -114,7 +118,7 @@ class TestModelRunEmitsErrorOnFailure:
                 "app.services.model_run._helper_generate_file_location",
                 return_value="/fake/path",
             ),
-            patch("app.services.model_run.pd.read_csv", side_effect=RuntimeError("OOM")),
+            patch("app.services.model_run.read_csv_cached", side_effect=RuntimeError("OOM")),
             pytest.raises(RuntimeError, match="OOM"),
         ):
             model_run("my_model", db)
@@ -309,7 +313,7 @@ class TestRunHyperparameterOverrides:
         with (
             patch("app.services.model_run._build_training_callbacks", return_value=[]),
             patch("app.services.model_run._helper_generate_file_location", return_value="/fake/data.csv"),
-            patch("app.services.model_run.pd.read_csv", return_value=MagicMock()),
+            patch("app.services.model_run.read_csv_cached", return_value=MagicMock()),
             patch(
                 "app.services.model_run._prepare_training_data",
                 return_value=(MagicMock(), MagicMock(), MagicMock(), MagicMock()),
@@ -334,6 +338,25 @@ class TestRunHyperparameterOverrides:
         assert fit_kwargs["batch_size"] == 64
 
 
+class TestImageClassCount:
+    @pytest.mark.parametrize("empty_folder", [None, "dogs"])
+    def test_image_run_requires_images_from_two_classes(self, tmp_path, empty_folder):
+        (tmp_path / "pets").mkdir()
+        (tmp_path / "pets" / "1.png").write_bytes(b"pngbytes")
+        if empty_folder:
+            (tmp_path / empty_folder).mkdir()
+        db = _make_db(_make_model_config(ProblemType.IMAGE_CLASSIFICATION))
+
+        with (
+            patch("app.services.model_run._helper_generate_file_location", return_value=str(tmp_path)),
+            patch("app.services.model_run.tf.keras.utils.image_dataset_from_directory") as mock_loader,
+            pytest.raises(ModelRunError, match="at least two classes, but found: pets"),
+        ):
+            _run("test_model", db)
+
+        mock_loader.assert_not_called()
+
+
 class TestTabularValidationData:
     def test_tabular_model_run_passes_validation_data_to_fit(self):
         import pandas as pd
@@ -356,7 +379,7 @@ class TestTabularValidationData:
         with (
             patch("app.services.model_run._build_training_callbacks", return_value=[]),
             patch("app.services.model_run._helper_generate_file_location", return_value="/fake/data.csv"),
-            patch("app.services.model_run.pd.read_csv", return_value=MagicMock()),
+            patch("app.services.model_run.read_csv_cached", return_value=MagicMock()),
             patch(
                 "app.services.model_run._prepare_training_data",
                 return_value=(mock_x_train, mock_y_train, mock_x_test, mock_y_test),
@@ -392,7 +415,7 @@ class TestTabularValidationData:
         with (
             patch("app.services.model_run._build_training_callbacks", return_value=[]),
             patch("app.services.model_run._helper_generate_file_location", return_value="/fake/data.csv"),
-            patch("app.services.model_run.pd.read_csv", return_value=MagicMock()),
+            patch("app.services.model_run.read_csv_cached", return_value=MagicMock()),
             patch(
                 "app.services.model_run._prepare_training_data",
                 return_value=(mock_x_train, mock_y_train, mock_x_test, mock_y_test),

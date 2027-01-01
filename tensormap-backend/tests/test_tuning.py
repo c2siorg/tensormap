@@ -4,6 +4,7 @@ Background tuning is patched out in HTTP tests so we deterministically test
 the request/persistence behaviour without spinning up real Keras runs.
 """
 
+import uuid
 from datetime import UTC, datetime, timedelta
 from unittest.mock import AsyncMock, patch
 
@@ -18,6 +19,7 @@ from app.models.training_job import TrainingJob, TrainingStatus
 from app.models.training_metric import TrainingMetric
 from app.models.tuning_session import TuningSession, TuningStrategy
 from app.models.tuning_session import TuningStatus as TuningSessionStatus
+from app.services import tuning_service as tuning_service_module
 from app.services.tuning_service import (
     TuningService,
     check_tuning_concurrency_limit,
@@ -163,6 +165,54 @@ class TestGridCombinations:
             svc.generate_grid_combinations(space)
         assert exc_info.value.status_code == 400
         assert "1000" in str(exc_info.value.detail)
+
+    def test_grid_at_max_is_accepted(self, monkeypatch):
+        monkeypatch.setattr(tuning_service_module, "MAX_GRID_COMBINATIONS", 6)
+        space = {"a": [1, 2], "b": ["x", "y", "z"]}
+
+        combos = TuningService().generate_grid_combinations(space)
+
+        assert len(combos) == 6
+        assert combos == [
+            {"a": 1, "b": "x"},
+            {"a": 1, "b": "y"},
+            {"a": 1, "b": "z"},
+            {"a": 2, "b": "x"},
+            {"a": 2, "b": "y"},
+            {"a": 2, "b": "z"},
+        ]
+
+    def test_grid_one_above_max_rejected_before_product(self, monkeypatch):
+        from app.exceptions import AppException
+
+        monkeypatch.setattr(tuning_service_module, "MAX_GRID_COMBINATIONS", 6)
+
+        def fail_if_product_called(*_args, **_kwargs):
+            pytest.fail("itertools.product must not be called for an oversized grid")
+
+        monkeypatch.setattr(tuning_service_module.itertools, "product", fail_if_product_called)
+
+        with pytest.raises(AppException) as exc_info:
+            TuningService().generate_grid_combinations({"a": list(range(7))})
+
+        assert exc_info.value.status_code == 400
+        assert exc_info.value.detail == "Grid search would produce 7 combinations (max 6). Reduce your search space."
+
+    def test_grid_multiple_small_dimensions_over_max_rejected_before_product(self, monkeypatch):
+        from app.exceptions import AppException
+
+        monkeypatch.setattr(tuning_service_module, "MAX_GRID_COMBINATIONS", 7)
+
+        def fail_if_product_called(*_args, **_kwargs):
+            pytest.fail("itertools.product must not be called for an oversized grid")
+
+        monkeypatch.setattr(tuning_service_module.itertools, "product", fail_if_product_called)
+
+        with pytest.raises(AppException) as exc_info:
+            TuningService().generate_grid_combinations({"a": [1, 2], "b": [3, 4], "c": [5, 6]})
+
+        assert exc_info.value.status_code == 400
+        assert "8 combinations (max 7)" in exc_info.value.detail
 
     def test_grid_empty_discrete_returns_single_empty(self):
         """No discrete params → single empty dict."""
@@ -312,6 +362,80 @@ class TestSearchSpaceValidation:
         assert exc_info.value.status_code == 400
         assert "at least one discrete" in str(exc_info.value.detail)
 
+    @pytest.mark.parametrize(
+        "spec",
+        [
+            {"type": "uniform", "min": "nan", "max": 1.0},
+            {"type": "uniform", "min": 0.0, "max": "inf"},
+            {"type": "uniform", "min": "-inf", "max": 1.0},
+            {"type": "uniform", "min": float("nan"), "max": 1.0},
+            {"type": "uniform", "min": 0.0, "max": float("inf")},
+            {"type": "uniform", "min": float("-inf"), "max": 1.0},
+            {"type": "uniform", "min": "0", "max": "1"},
+            {"type": "uniform", "min": 0, "max": 10**400},
+            {"type": "log_uniform", "min": "nan", "max": 1.0},
+            {"type": "log_uniform", "min": 1e-5, "max": "inf"},
+            {"type": "log_uniform", "min": 1e-5, "max": float("inf")},
+            {"type": "log_uniform", "min": "1e-5", "max": "1e-2"},
+            {"type": "log_uniform", "min": 1, "max": 10**400},
+        ],
+    )
+    def test_non_finite_bounds_rejected(self, spec):
+        """NaN, Inf, overflow, and non-numeric bounds must be rejected with 400 before sampling."""
+        from app.exceptions import AppException
+
+        svc = TuningService()
+        with pytest.raises(AppException) as exc_info:
+            svc.validate_search_space({"learning_rate": spec}, TuningStrategy.RANDOM)
+        assert exc_info.value.status_code == 400
+
+    def test_bool_bounds_rejected(self):
+        """Boolean bounds must not be coerced to 0.0 / 1.0."""
+        from app.exceptions import AppException
+
+        svc = TuningService()
+        with pytest.raises(AppException) as exc_info:
+            svc.validate_search_space(
+                {"dropout": {"type": "uniform", "min": False, "max": True}},
+                TuningStrategy.RANDOM,
+            )
+        assert exc_info.value.status_code == 400
+
+    def test_overflowing_uniform_range_rejected(self):
+        """Uniform range exceeding finite float span (max - min = inf) must be rejected."""
+        from app.exceptions import AppException
+
+        svc = TuningService()
+        with pytest.raises(AppException) as exc_info:
+            svc.validate_search_space(
+                {"dropout": {"type": "uniform", "min": -1e308, "max": 1e308}},
+                TuningStrategy.RANDOM,
+            )
+        assert exc_info.value.status_code == 400
+
+    @pytest.mark.parametrize(
+        "bad_val",
+        [
+            float("nan"),
+            float("inf"),
+            float("-inf"),
+            "nan",
+            "inf",
+            "-inf",
+            [float("nan")],
+            [float("inf")],
+            10**400,
+        ],
+    )
+    def test_non_finite_discrete_value_rejected(self, bad_val):
+        """Discrete lists containing non-finite or nested non-finite values must be rejected."""
+        from app.exceptions import AppException
+
+        svc = TuningService()
+        with pytest.raises(AppException) as exc_info:
+            svc.validate_search_space({"learning_rate": [0.001, bad_val]}, TuningStrategy.RANDOM)
+        assert exc_info.value.status_code == 400
+
 
 # ---------------------------------------------------------------------------
 # HTTP endpoint tests
@@ -423,6 +547,67 @@ class TestStartTuning:
         assert resp.status_code == 400
         assert resp.json()["success"] is False
 
+    @pytest.mark.parametrize("bad_threshold", ["nan", "inf", "-inf"])
+    def test_non_finite_early_stop_threshold_rejected(self, client, db_session, bad_threshold):
+        """POST rejects non-finite early_stop_threshold before persisting non-JSON float values."""
+        _seed_model(db_session, "tuning_model")
+        resp = client.post(
+            f"{BASE}/tuning/tuning_model",
+            json={
+                "model_name": "tuning_model",
+                "strategy": "random",
+                "search_space": {"optimizer": ["adam", "sgd"]},
+                "early_stop_threshold": bad_threshold,
+            },
+        )
+        assert resp.status_code == 422
+
+    @pytest.mark.parametrize("raw_token", ["NaN", "Infinity", "-Infinity", "1e400"])
+    def test_raw_json_non_finite_early_stop_threshold_rejected_422(self, client, db_session, raw_token):
+        """Raw JSON NaN/Infinity/1e400 early_stop_threshold returns 422 instead of 500."""
+        _seed_model(db_session, "tuning_model")
+        raw_body = (
+            '{"model_name": "tuning_model", "strategy": "random", '
+            '"search_space": {"optimizer": ["adam", "sgd"]}, '
+            f'"early_stop_threshold": {raw_token}}}'
+        )
+        resp = client.post(
+            f"{BASE}/tuning/tuning_model",
+            content=raw_body,
+            headers={"Content-Type": "application/json"},
+        )
+        assert resp.status_code == 422
+        assert resp.json()["success"] is False
+
+    @pytest.mark.parametrize("bad_threshold", [True, False])
+    def test_bool_early_stop_threshold_rejected(self, client, db_session, bad_threshold):
+        """POST rejects boolean early_stop_threshold instead of coercing to 1.0 / 0.0."""
+        _seed_model(db_session, "tuning_model")
+        resp = client.post(
+            f"{BASE}/tuning/tuning_model",
+            json={
+                "model_name": "tuning_model",
+                "strategy": "random",
+                "search_space": {"optimizer": ["adam", "sgd"]},
+                "early_stop_threshold": bad_threshold,
+            },
+        )
+        assert resp.status_code == 422
+
+    def test_infinite_search_space_bound_rejected_400(self, client, db_session):
+        """POST rejects infinite continuous bounds with 400 instead of failing in background."""
+        _seed_model(db_session, "tuning_model")
+        resp = client.post(
+            f"{BASE}/tuning/tuning_model",
+            json={
+                "model_name": "tuning_model",
+                "strategy": "random",
+                "search_space": {"dropout": {"type": "uniform", "min": 0.0, "max": "inf"}},
+            },
+        )
+        assert resp.status_code == 400
+        assert resp.json()["success"] is False
+
     def test_grid_search_invalid_search_space_validates_before_generating_combinations(
         self, client, db_session, monkeypatch
     ):
@@ -509,6 +694,92 @@ class TestStartTuning:
         assert resp.status_code == 400
 
 
+class TestListTuningSessions:
+    """Tests for GET /model/tuning?model_name=..."""
+
+    def test_lists_sessions_newest_first(self, client, db_session):
+        """GET returns summary fields for every session of the model."""
+        model = _seed_model(db_session, "tuning_model")
+        older = _seed_tuning_session(db_session, model.id, status=TuningSessionStatus.COMPLETED)
+        newer = _seed_tuning_session(db_session, model.id, status=TuningSessionStatus.RUNNING)
+        # created_at ties are broken by insertion order; force distinct timestamps.
+        older.created_at = datetime.now(UTC) - timedelta(hours=1)
+        db_session.commit()
+
+        resp = client.get(f"{BASE}/tuning", params={"model_name": "tuning_model"})
+        assert resp.status_code == 200
+        data = resp.json()["data"]
+        assert [s["tuning_id"] for s in data] == [newer.id, older.id]
+        summary = data[0]
+        assert summary["status"] == "running"
+        assert summary["strategy"] == "random"
+        assert summary["metric"] == "val_accuracy"
+        assert summary["direction"] == "maximize"
+        assert summary["total_trials"] == 10
+        assert "trials" not in summary
+
+    def test_resolves_best_hyperparams_and_metric(self, client, db_session):
+        """Completed sessions expose best hyperparams and the resolved metric value."""
+        model = _seed_model(db_session, "tuning_model")
+        job = _seed_job(
+            db_session,
+            model.id,
+            TrainingStatus.COMPLETED,
+            hyperparams={"optimizer": "adam", "lr": 0.001},
+        )
+        db_session.add(
+            TrainingMetric(job_id=job.id, epoch=1, metric_name="val_accuracy", metric_value=0.9, phase="validation")
+        )
+        db_session.commit()
+        ts = _seed_tuning_session(db_session, model.id, status=TuningSessionStatus.COMPLETED, best_job_id=job.id)
+
+        resp = client.get(f"{BASE}/tuning", params={"model_name": "tuning_model"})
+        assert resp.status_code == 200
+        (summary,) = resp.json()["data"]
+        assert summary["tuning_id"] == ts.id
+        assert summary["best_job_id"] == job.id
+        assert summary["best_hyperparams"] == {"optimizer": "adam", "lr": 0.001}
+        assert summary["best_metric_value"] == pytest.approx(0.9)
+
+    def test_scoped_to_model(self, client, db_session):
+        """Sessions of other models are not returned."""
+        model = _seed_model(db_session, "tuning_model")
+        other = _seed_model(db_session, "other_model")
+        _seed_tuning_session(db_session, model.id)
+        _seed_tuning_session(db_session, other.id)
+
+        resp = client.get(f"{BASE}/tuning", params={"model_name": "tuning_model"})
+        assert resp.status_code == 200
+        assert len(resp.json()["data"]) == 1
+
+    def test_empty_list_without_sessions(self, client, db_session):
+        """A model with no sessions returns an empty list."""
+        _seed_model(db_session, "tuning_model")
+        resp = client.get(f"{BASE}/tuning", params={"model_name": "tuning_model"})
+        assert resp.status_code == 200
+        assert resp.json()["data"] == []
+
+    def test_unknown_model_404(self, client, db_session):
+        """GET for a non-existent model returns 404."""
+        resp = client.get(f"{BASE}/tuning", params={"model_name": "nope"})
+        assert resp.status_code == 404
+
+    def test_project_id_scoped_lookup(self, client, db_session):
+        """A correct project_id returns the model's sessions just like the unscoped lookup."""
+        model = _seed_model(db_session, "tuning_model")
+        ts = _seed_tuning_session(db_session, model.id, status=TuningSessionStatus.COMPLETED)
+
+        resp = client.get(f"{BASE}/tuning", params={"model_name": "tuning_model", "project_id": str(model.project_id)})
+        assert resp.status_code == 200
+        assert [s["tuning_id"] for s in resp.json()["data"]] == [ts.id]
+
+    def test_unknown_project_id_404(self, client, db_session):
+        """GET scoped to a project without the model returns 404."""
+        _seed_model(db_session, "tuning_model")
+        resp = client.get(f"{BASE}/tuning", params={"model_name": "tuning_model", "project_id": str(uuid.uuid4())})
+        assert resp.status_code == 404
+
+
 class TestGetTuningSession:
     """Tests for GET /model/tuning/{tuning_id}."""
 
@@ -533,6 +804,15 @@ class TestGetTuningSession:
         assert data["status"] == "completed"
         assert len(data["trials"]) == 1
         assert data["trials"][0]["job_id"] == job.id
+
+    def test_get_tuning_session_serializes_timestamps_with_utc_offset(self, client, db_session):
+        """Naive ISO strings parse as local time in browsers; the API must emit the offset."""
+        model = _seed_model(db_session)
+        ts = _seed_tuning_session(db_session, model.id)
+
+        resp = client.get(f"{BASE}/tuning/{ts.id}")
+        assert resp.status_code == 200
+        assert resp.json()["data"]["created_at"].endswith("+00:00")
 
     def test_get_tuning_session_404(self, client, db_session):
         """GET for non-existent session returns 404."""

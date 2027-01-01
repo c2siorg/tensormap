@@ -16,6 +16,7 @@ class Settings(BaseSettings):
     upload_folder: str = "./data"
     max_content_length: int = 200 * 1024 * 1024
     api_base: str = "/api/v1"
+    api_key: str | None = None
     debug: bool = False
 
     # Ignore unrelated environment variables injected by CI/container runtimes.
@@ -50,6 +51,11 @@ class Settings(BaseSettings):
     def cors_allowed_origins_list(self) -> list[str]:
         """Parse the comma-separated CORS origins string into a list."""
         return [o.strip() for o in self.cors_allowed_origins.split(",") if o.strip()]
+
+    @property
+    def cors_allow_credentials(self) -> bool:
+        """Disable credentials when wildcard '*' is present to comply with the CORS spec."""
+        return "*" not in self.cors_allowed_origins_list
 
 
 @lru_cache

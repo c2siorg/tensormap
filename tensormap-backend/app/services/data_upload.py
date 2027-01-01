@@ -1,10 +1,13 @@
 import contextlib
 import csv
 import os
+import posixpath
 import shutil
+import tempfile
 import uuid as uuid_pkg
 import zipfile
 import zlib
+from pathlib import PurePosixPath
 from typing import Any
 
 import pandas as pd
@@ -16,8 +19,10 @@ from werkzeug.utils import secure_filename
 from app.config import get_settings
 from app.models import DataFile, DataProcess, ImageProperties, ModelBasic
 from app.models.project import Project
+from app.services.image_process import ALLOWED_IMAGE_EXTENSIONS
 from app.shared.csv_columns import read_csv_columns
 from app.shared.logging_config import get_logger
+from app.utils.df_cache import invalidate_csv_cache
 
 logger = get_logger(__name__)
 
@@ -25,6 +30,18 @@ logger = get_logger(__name__)
 def _resp(status_code: int, success: bool, message: str, data: Any = None) -> tuple:
     """Build a standard API response tuple of (body_dict, status_code)."""
     return {"success": success, "message": message, "data": data}, status_code
+
+
+def _wrapper_folder(members: list[str]) -> PurePosixPath | None:
+    """Return the parent folder that wraps every class folder of an image archive, if there is one."""
+    paths = [PurePosixPath(member) for member in members]
+    image_folders = {path.parent for path in paths if path.suffix.lower() in ALLOWED_IMAGE_EXTENSIONS}
+    if not image_folders:
+        return None
+    common = PurePosixPath(posixpath.commonpath(image_folders))
+    if not common.parts or common in image_folders:
+        return None
+    return common if any(folder.parent == common for folder in image_folders) else None
 
 
 def add_file_service(db: Session, file_wrapper: Any, project_id: uuid_pkg.UUID | None = None) -> tuple:
@@ -60,10 +77,19 @@ def add_file_service(db: Session, file_wrapper: Any, project_id: uuid_pkg.UUID |
         return _resp(400, False, "Invalid filename: missing file extension.")
     base_part, ext_part = raw_filename.rsplit(".", 1)
     original_name = secure_filename(base_part.lower()) or "file"
-    original_ext = ext_part.lower()
+    original_ext = secure_filename(ext_part.lower())
+    if original_ext not in {"csv", "zip"}:
+        return _resp(400, False, "Only CSV and ZIP files are supported.")
     unique_id = uuid_pkg.uuid4().hex[:8]
     safe_filename = f"{original_name}_{unique_id}.{original_ext}"
-    file_path = os.path.join(upload_folder, safe_filename)
+    upload_root = os.path.realpath(upload_folder)
+    file_path = os.path.realpath(os.path.join(upload_root, safe_filename))
+    try:
+        contained = os.path.commonpath([upload_root, file_path]) == upload_root and file_path != upload_root
+    except ValueError:
+        contained = False
+    if not contained:
+        return _resp(400, False, "Invalid filename: escapes upload directory.")
 
     file_wrapper.save(file_path)
 
@@ -79,6 +105,11 @@ def add_file_service(db: Session, file_wrapper: Any, project_id: uuid_pkg.UUID |
             with contextlib.suppress(OSError):
                 os.remove(file_path)
             return _resp(400, False, "Could not read CSV column names. Upload rejected.")
+
+        if not headers:
+            with contextlib.suppress(OSError):
+                os.remove(file_path)
+            return _resp(400, False, "CSV file is empty or has no column headers. Upload rejected.")
 
         seen_headers: set[str] = set()
         duplicate_headers: list[str] = []
@@ -114,6 +145,7 @@ def add_file_service(db: Session, file_wrapper: Any, project_id: uuid_pkg.UUID |
             os.makedirs(extract_path, exist_ok=True)
             real_extract = os.path.realpath(extract_path)
             with zipfile.ZipFile(file_path, "r") as zf:
+                members_to_extract: list[str] = []
                 for member in zf.namelist():
                     info = zf.getinfo(member)
                     ext_attr = getattr(info, "external_attr", 0)
@@ -123,11 +155,24 @@ def add_file_service(db: Session, file_wrapper: Any, project_id: uuid_pkg.UUID |
                     if member_path != real_extract and not member_path.startswith(real_extract + os.sep):
                         return _resp(400, False, "Invalid ZIP: path traversal detected")
 
+                    parts = PurePosixPath(member.replace("\\", "/")).parts
+                    if any(part.startswith(".") or part == "__MACOSX" for part in parts):
+                        continue
+
                     total_extracted += info.file_size
                     if total_extracted > max_extracted:
                         return _resp(413, False, "ZIP too large after extraction. Maximum extracted size is 2 GB.")
+                    members_to_extract.append(member)
 
-                zf.extractall(extract_path)
+                zf.extractall(extract_path, members=members_to_extract)
+
+            wrapper = _wrapper_folder(members_to_extract)
+            if wrapper is not None:
+                with tempfile.TemporaryDirectory(dir=upload_folder) as staging:
+                    class_root = os.path.join(staging, extract_dir_name)
+                    os.rename(os.path.join(extract_path, wrapper), class_root)
+                    shutil.rmtree(extract_path)
+                    os.rename(class_root, extract_path)
             success = True
         except RuntimeError as exc:
             msg = str(exc).lower()
@@ -189,7 +234,7 @@ def add_file_service(db: Session, file_wrapper: Any, project_id: uuid_pkg.UUID |
         else:
             try:
                 row_count = sum(chunk.shape[0] for chunk in pd.read_csv(file_path, chunksize=10_000))
-            except (pd.errors.ParserError, OSError, UnicodeDecodeError, MemoryError):
+            except (pd.errors.ParserError, pd.errors.EmptyDataError, OSError, UnicodeDecodeError, MemoryError):
                 logger.warning("Could not extract row_count from %s", file_path)
 
     record = DataFile(
@@ -217,6 +262,9 @@ def get_all_files_service(
     db: Session, project_id: uuid_pkg.UUID | None = None, offset: int = 0, limit: int = 50
 ) -> tuple:
     """Return a paginated list of uploaded files with their CSV column names."""
+    if offset < 0 or not (1 <= limit <= 100):
+        return _resp(400, False, "Invalid pagination parameters: offset must be >= 0 and limit between 1 and 100")
+
     if project_id is not None:
         project = db.get(Project, project_id)
         if not project:
@@ -242,7 +290,10 @@ def get_all_files_service(
             elif file.file_type == "csv":
                 # Backfill: read header + count rows, then persist the cache
                 try:
-                    file_path = f"{upload_folder}/{file.disk_name}"
+                    real_upload = os.path.realpath(upload_folder)
+                    file_path = os.path.realpath(os.path.join(real_upload, file.disk_name))
+                    if os.path.commonpath([real_upload, file_path]) != real_upload or file_path == real_upload:
+                        raise ValueError("Unsafe disk_name outside upload folder")
                     df_header = pd.read_csv(file_path, nrows=0)
                     fields = list(df_header.columns)
                     row_count = sum(chunk.shape[0] for chunk in pd.read_csv(file_path, chunksize=10_000))
@@ -250,7 +301,7 @@ def get_all_files_service(
                     file.row_count = row_count
                     db.add(file)
                     db.commit()
-                except (pd.errors.ParserError, OSError, UnicodeDecodeError, MemoryError):
+                except (ValueError, OSError, MemoryError):
                     logger.warning("Failed to read CSV for file %s (id=%s)", file.file_name, file.id)
                     fields = []
                     row_count = 0
@@ -271,7 +322,7 @@ def get_all_files_service(
         body = {"success": True, "message": "Saved files found successfully", "data": data}
         body["pagination"] = {"total": total, "offset": offset, "limit": limit}
         return body, 200
-    except pd.errors.ParserError:
+    except (pd.errors.ParserError, pd.errors.EmptyDataError):
         logger.exception("CSV parsing error")
         return _resp(500, False, "An error occurred while parsing a CSV file")
     except (SQLAlchemyError, OSError, UnicodeDecodeError, MemoryError):
@@ -326,6 +377,7 @@ def delete_one_file_by_id_service(db: Session, file_id: uuid_pkg.UUID) -> tuple:
     # Disk failures after a successful commit are logged but do not revert the
     # deletion — the record is already gone from the application's perspective.
     try:
+        invalidate_csv_cache(file_path)
         with contextlib.suppress(FileNotFoundError):
             os.remove(file_path)
 

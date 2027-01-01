@@ -60,6 +60,14 @@ def _coerce_param(node: dict, key: str, value, cast=int):
         ) from e
 
 
+def _coerce_positive_int(node: dict, key: str, value) -> int:
+    """Convert a node parameter to int and require it to be at least 1."""
+    parsed = _coerce_param(node, key, value, int)
+    if parsed < 1:
+        raise ValueError(f"Node {node.get('id', '<unknown>')}: parameter {key!r} must be >= 1, got {parsed}.")
+    return parsed
+
+
 def _apply_layer(layer, input_tensor, node_id: str, source_ids):
     """Apply a built Keras layer to its input tensor.
 
@@ -249,7 +257,7 @@ def _build_layer(node: dict, input_tensor, source_ids=()):
         _require_node_params(node, "units", "activation")
         activation = params["activation"]
         layer = tf.keras.layers.Dense(
-            units=_coerce_param(node, "units", params["units"]),
+            units=_coerce_positive_int(node, "units", params["units"]),
             activation="linear" if activation == "none" else activation,
             name=name,
         )
@@ -259,8 +267,8 @@ def _build_layer(node: dict, input_tensor, source_ids=()):
 
     elif node_type == "custommaxpool":
         layer = tf.keras.layers.MaxPooling2D(
-            pool_size=_coerce_param(node, "pool_size", params.get("pool_size", 2)),
-            strides=_coerce_param(node, "stride", params.get("stride", 2)),
+            pool_size=_coerce_positive_int(node, "pool_size", params.get("pool_size", 2)),
+            strides=_coerce_positive_int(node, "stride", params.get("stride", 2)),
             padding=params.get("padding", "valid"),
             name=name,
         )
@@ -272,14 +280,14 @@ def _build_layer(node: dict, input_tensor, source_ids=()):
         _require_node_params(node, "filter", "kernelX", "kernelY", "strideX", "strideY", "padding", "activation")
         activation = params["activation"]
         layer = tf.keras.layers.Conv2D(
-            filters=_coerce_param(node, "filter", params["filter"]),
+            filters=_coerce_positive_int(node, "filter", params["filter"]),
             kernel_size=(
-                _coerce_param(node, "kernelX", params["kernelX"]),
-                _coerce_param(node, "kernelY", params["kernelY"]),
+                _coerce_positive_int(node, "kernelX", params["kernelX"]),
+                _coerce_positive_int(node, "kernelY", params["kernelY"]),
             ),
             strides=(
-                _coerce_param(node, "strideX", params["strideX"]),
-                _coerce_param(node, "strideY", params["strideY"]),
+                _coerce_positive_int(node, "strideX", params["strideX"]),
+                _coerce_positive_int(node, "strideY", params["strideY"]),
             ),
             padding=params["padding"],
             activation="linear" if activation == "none" else activation,

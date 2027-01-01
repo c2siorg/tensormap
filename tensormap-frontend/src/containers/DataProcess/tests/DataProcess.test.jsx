@@ -43,6 +43,10 @@ vi.mock("../../../components/Process/DatasetDriftPanel", () => ({
   default: ({ fileId }) => <div data-testid="dataset-drift-panel">Dataset Drift: {fileId}</div>,
 }));
 
+vi.mock("../../../components/Process/DatasetSchemaPanel", () => ({
+  default: ({ fileId }) => <div data-testid="dataset-schema-panel">Dataset Schema: {fileId}</div>,
+}));
+
 vi.mock("../../../components/Process/VIFMulticollinearityPanel", () => ({
   default: ({ fileId }) => (
     <div data-testid="vif-multicollinearity-panel">VIF Multicollinearity: {fileId}</div>
@@ -111,6 +115,7 @@ describe("DataProcess Container", () => {
       expect(screen.getByTestId("preprocess-data")).toBeTruthy();
       expect(screen.getByTestId("column-stats-panel")).toBeTruthy();
       expect(screen.getByTestId("feature-distribution-panel")).toBeTruthy();
+      expect(screen.getByTestId("dataset-schema-panel")).toBeTruthy();
       expect(screen.getByTestId("correlation-heatmap")).toBeTruthy();
       expect(screen.getByTestId("vif-multicollinearity-panel")).toBeTruthy();
     });
@@ -148,6 +153,7 @@ describe("DataProcess Container", () => {
     // Verify tabular panels are not mounted for the zip file
     expect(screen.queryByTestId("display-dataset")).toBeNull();
     expect(screen.queryByTestId("column-stats-panel")).toBeNull();
+    expect(screen.queryByTestId("dataset-schema-panel")).toBeNull();
     expect(screen.queryByRole("button", { name: "Download CSV" })).toBeNull();
   });
 

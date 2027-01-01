@@ -73,6 +73,35 @@ class TestMinMaxNormalization:
         result_df = _run_df(df, "Min-Max Normalization", "score")
         assert (result_df["score"] == 0.0).all()
 
+    def test_constant_column_keeps_missing_values_missing(self):
+        df = pd.DataFrame({"score": [5.0, None, 5.0]})
+        result_df = _run_df(df, "Min-Max Normalization", "score")
+        assert result_df["score"].iloc[0] == 0.0
+        assert pd.isna(result_df["score"].iloc[1])
+        assert result_df["score"].iloc[2] == 0.0
+
+
+@pytest.mark.filterwarnings("ignore:overflow encountered:RuntimeWarning")
+class TestScalingOverflow:
+    def test_min_max_int64_extremes(self):
+        info = np.iinfo(np.int64)
+        df = pd.DataFrame({"score": [info.max, info.min, 0]})
+        result_df = _run_df(df, "Min-Max Normalization", "score")
+        assert result_df["score"].tolist() == pytest.approx([1.0, 0.0, 0.5])
+
+    def test_min_max_range_overflow_rejected(self):
+        df = pd.DataFrame({"score": [1e308, -1e308, 5.0]})
+        result, status_code = _run(df, "Min-Max Normalization", "score")
+        assert status_code == 422
+        assert "too large" in result["message"]
+
+    @pytest.mark.parametrize("values", [[1e308, -1e308, 5.0], [1e308, 1e308, 1e308]])
+    def test_zscore_overflow_rejected(self, values):
+        df = pd.DataFrame({"val": values})
+        result, status_code = _run(df, "Z-score Standardization", "val")
+        assert status_code == 422
+        assert "too large" in result["message"]
+
 
 class TestZscoreStandardization:
     def test_returns_200(self):
@@ -90,6 +119,13 @@ class TestZscoreStandardization:
         df = pd.DataFrame({"val": [3.0, 3.0, 3.0]})
         result_df = _run_df(df, "Z-score Standardization", "val")
         assert (result_df["val"] == 0.0).all()
+
+    def test_constant_column_keeps_missing_values_missing(self):
+        df = pd.DataFrame({"val": [3.0, None, 3.0]})
+        result_df = _run_df(df, "Z-score Standardization", "val")
+        assert result_df["val"].iloc[0] == 0.0
+        assert pd.isna(result_df["val"].iloc[1])
+        assert result_df["val"].iloc[2] == 0.0
 
 
 class TestLogTransform:
@@ -134,6 +170,13 @@ class TestLogTransform:
         assert np.isfinite(result_df["price"]).all()
         assert result_df["price"].iloc[0] == pytest.approx(np.log1p(-0.999))
 
+    @pytest.mark.parametrize("bad_val", [np.inf, -np.inf])
+    def test_rejects_infinite_values(self, bad_val):
+        df = pd.DataFrame({"price": [1.0, bad_val, 3.0]})
+        result, status_code = _run(df, "Log Transform", "price")
+        assert status_code == 422
+        assert "infinite" in result["message"]
+
 
 class TestFillMissingValues:
     def test_returns_200(self):
@@ -171,7 +214,7 @@ class TestTransformationValidation:
 
     @pytest.mark.parametrize("transformation", list(_TRANSFORMATION_REGISTRY.keys()))
     def test_valid_transformation_accepted(self, transformation):
-        df = pd.DataFrame({"col": [1.0, 2.0, 3.0]})
+        df = pd.DataFrame({"col": [1.0, 2.0, 3.0], "other": [4.0, 5.0, 6.0]})
         _, status_code = _run(df, transformation, "col")
         assert status_code != 422, f"{transformation} was rejected as unknown"
 
@@ -198,11 +241,54 @@ class TestTransformationCorrectness:
         assert result_df["col"].min() == pytest.approx(0.0)
         assert result_df["col"].max() == pytest.approx(1.0)
 
+    def test_min_max_normalize_small_scale_column(self):
+        # Values below np.isclose's default atol (1e-8) must not be treated as constant.
+        df = pd.DataFrame({"col": [1e-9, 2e-9, 3e-9]})
+        result_df = _run_df(df, "Min-Max Normalization", "col")
+        assert result_df["col"].tolist() == pytest.approx([0.0, 0.5, 1.0])
+
+    def test_zscore_small_scale_column(self):
+        df = pd.DataFrame({"col": [1e-9, 2e-9, 3e-9]})
+        result_df = _run_df(df, "Z-score Standardization", "col")
+        assert result_df["col"].tolist() == pytest.approx([-1.0, 0.0, 1.0])
+
+    def test_zscore_constant_column_still_zero(self):
+        df = pd.DataFrame({"col": [0.1, 0.1, 0.1]})
+        result_df = _run_df(df, "Z-score Standardization", "col")
+        assert result_df["col"].tolist() == [0.0, 0.0, 0.0]
+
+    @pytest.mark.parametrize("strategy", ["auto", "mean", "median"])
+    @pytest.mark.parametrize("bad_val", [np.inf, -np.inf])
+    def test_fill_missing_rejects_infinite_statistics(self, strategy, bad_val):
+        df = pd.DataFrame({"col": [10.0, np.nan, bad_val]})
+        result, status = _run(df, "Fill Missing Values", "col", params={"strategy": strategy})
+        assert status == 422
+        assert "non-finite" in result["message"]
+
+    @pytest.mark.parametrize("strategy", ["auto", "mean", "median"])
+    def test_fill_missing_allows_nan_with_finite_values(self, strategy):
+        df = pd.DataFrame({"col": [10.0, np.nan, 20.0]})
+        result = _run_df(df, "Fill Missing Values", "col", params={"strategy": strategy})
+        assert result["col"].tolist() == [10.0, 15.0, 20.0]
+
     def test_fill_missing_unknown_strategy_rejected(self):
         df = pd.DataFrame({"col": [1.0, None, 3.0]})
         result, status_code = _run(df, "Fill Missing Values", "col", params={"strategy": "interpolate"})
         assert status_code == 422
         assert "Unknown fill strategy" in result["message"]
+
+    @pytest.mark.parametrize("strategy", [["mean"], {"strategy": "mean"}, [], {}, 0, False])
+    def test_fill_missing_non_string_strategy_rejected(self, strategy):
+        df = pd.DataFrame({"col": [1.0, None, 3.0]})
+        result, status_code = _run(df, "Fill Missing Values", "col", params={"strategy": strategy})
+        assert status_code == 422
+        assert "Unknown fill strategy" in result["message"]
+
+    @pytest.mark.parametrize("strategy", [None, ""])
+    def test_fill_missing_empty_strategy_still_defaults_to_auto(self, strategy):
+        df = pd.DataFrame({"col": [1.0, None, 3.0]})
+        result_df = _run_df(df, "Fill Missing Values", "col", params={"strategy": strategy})
+        assert result_df["col"].tolist() == [1.0, 2.0, 3.0]
 
     def test_fill_missing_auto_uses_mode_for_bool_column(self):
         df = pd.DataFrame({"flag": pd.Series([True, None, True, False], dtype="boolean")})
@@ -293,6 +379,13 @@ class TestSquareRootTransform:
         assert status_code == 422
         assert "not numeric" in result["message"]
 
+    @pytest.mark.parametrize("bad_val", [np.inf, -np.inf])
+    def test_rejects_infinite_values(self, bad_val):
+        df = pd.DataFrame({"val": [4.0, bad_val, 9.0]})
+        result, status_code = _run(df, "Square Root Transform", "val")
+        assert status_code == 422
+        assert "infinite" in result["message"]
+
 
 class TestNumericAndClipGuards:
     @pytest.mark.parametrize(
@@ -318,12 +411,16 @@ class TestNumericAndClipGuards:
         [
             {"method": "iqr", "factor": -1.0},
             {"method": "iqr", "factor": "bad"},
+            {"method": "iqr", "factor": True},
             {"method": "zscore", "threshold": 0.0},
             {"method": "zscore", "threshold": -2.0},
+            {"method": "zscore", "threshold": True},
             {"method": "percentile", "lower_percentile": -1.0, "upper_percentile": 95.0},
             {"method": "percentile", "lower_percentile": 5.0, "upper_percentile": 101.0},
             {"method": "percentile", "lower_percentile": 90.0, "upper_percentile": 10.0},
             {"method": "percentile", "lower_percentile": 50.0, "upper_percentile": 50.0},
+            {"method": "percentile", "lower_percentile": False, "upper_percentile": 95.0},
+            {"method": "percentile", "lower_percentile": 5.0, "upper_percentile": True},
         ],
     )
     def test_clip_outliers_invalid_params_rejected(self, params):
@@ -331,3 +428,29 @@ class TestNumericAndClipGuards:
         result, status_code = _run(df, "Clip Outliers", "val", params=params)
         assert status_code == 422
         assert result["success"] is False
+
+
+class TestFillMissingAllMissingColumn:
+    """Mean/median imputation on an all-missing column must not fake success.
+
+    The mean/median of an all-NaN column is NaN, so fillna leaves every
+    value missing while preprocess_data reports success and rewrites the
+    CSV unchanged. Mode imputation already rejects this case.
+    """
+
+    @pytest.mark.parametrize("strategy", ["auto", "mean", "median"])
+    def test_all_missing_column_rejected(self, strategy):
+        df = pd.DataFrame({"val": [np.nan, np.nan, np.nan]})
+        result, status_code = _run(df, "Fill Missing Values", "val", params={"strategy": strategy})
+        assert status_code == 422
+        assert "only missing values" in result["message"]
+
+    def test_constant_strategy_still_fills_all_missing_column(self):
+        df = pd.DataFrame({"val": [np.nan, np.nan]})
+        out = _run_df(df, "Fill Missing Values", "val", params={"strategy": "constant", "fill_value": 7})
+        assert out["val"].tolist() == [7, 7]
+
+    def test_partially_missing_column_still_fills_with_mean(self):
+        df = pd.DataFrame({"val": [1.0, np.nan, 3.0]})
+        out = _run_df(df, "Fill Missing Values", "val", params={"strategy": "mean"})
+        assert out["val"].tolist() == [1.0, 2.0, 3.0]

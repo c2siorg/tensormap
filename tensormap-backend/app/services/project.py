@@ -5,7 +5,7 @@ import uuid as uuid_pkg
 from datetime import UTC, datetime
 from typing import Any
 
-from sqlalchemy import func
+from sqlalchemy import func, or_
 from sqlalchemy.exc import SQLAlchemyError
 from sqlmodel import Session, select
 
@@ -13,9 +13,10 @@ from app.config import get_settings
 from app.models.data import DataFile
 from app.models.ml import ModelBasic
 from app.models.project import Project
-from app.models.training_job import TrainingJob
+from app.models.training_job import TrainingJob, TrainingStatus
 from app.schemas.project import ProjectCreateRequest, ProjectUpdateRequest
 from app.shared.constants import MODEL_GENERATION_LOCATION, MODEL_GENERATION_TYPE
+from app.shared.datetimes import isoformat_utc
 from app.shared.logging_config import get_logger
 
 logger = get_logger(__name__)
@@ -52,13 +53,30 @@ def create_project_service(db: Session, data: ProjectCreateRequest) -> tuple:
         return _resp(500, False, "An error occurred while creating the project")
 
 
-def get_all_projects_service(db: Session, offset: int = 0, limit: int = 50) -> tuple:
+_PROJECT_SORT_COLUMNS = {
+    "name": Project.name,
+    "created_on": Project.created_on,
+    "updated_on": Project.updated_on,
+}
+
+
+def get_all_projects_service(
+    db: Session,
+    offset: int = 0,
+    limit: int = 50,
+    q: str | None = None,
+    sort_by: str = "updated_on",
+    order: str = "desc",
+) -> tuple:
     """Return a paginated list of projects with aggregated file and model counts."""
     if offset < 0 or not (1 <= limit <= 200):
         return _resp(400, False, "Invalid pagination parameters: offset must be >= 0 and limit between 1 and 200")
+    if sort_by not in _PROJECT_SORT_COLUMNS:
+        return _resp(400, False, f"Invalid sort_by field: {sort_by}")
+    if order not in ("asc", "desc"):
+        return _resp(400, False, f"Invalid sort order: {order}")
     try:
-        total = db.exec(select(func.count()).select_from(Project)).one()
-
+        count_stmt = select(func.count()).select_from(Project)
         stmt = (
             select(
                 Project.id,
@@ -71,11 +89,22 @@ def get_all_projects_service(db: Session, offset: int = 0, limit: int = 50) -> t
             )
             .outerjoin(DataFile, DataFile.project_id == Project.id)
             .outerjoin(ModelBasic, ModelBasic.project_id == Project.id)
-            .group_by(Project.id)
-            .order_by(Project.updated_on.desc())
-            .offset(offset)
-            .limit(limit)
         )
+
+        search_term = q.strip().lower() if q else ""
+        if search_term:
+            search_filter = or_(
+                func.lower(Project.name).contains(search_term),
+                func.lower(func.coalesce(Project.description, "")).contains(search_term),
+            )
+            count_stmt = count_stmt.where(search_filter)
+            stmt = stmt.where(search_filter)
+
+        total = db.exec(count_stmt).one()
+
+        sort_col = _PROJECT_SORT_COLUMNS[sort_by]
+        order_clause = sort_col.asc() if order == "asc" else sort_col.desc()
+        stmt = stmt.group_by(Project.id).order_by(order_clause).offset(offset).limit(limit)
         rows = db.exec(stmt).all()
         data = [
             {
@@ -118,6 +147,73 @@ def get_project_by_id_service(db: Session, project_id: uuid_pkg.UUID) -> tuple:
     except SQLAlchemyError:
         logger.exception("Error fetching project")  # Issue #2: specific exception
         return _resp(500, False, "An error occurred while fetching the project")
+
+
+def get_project_summary_service(db: Session, project_id: uuid_pkg.UUID) -> tuple:
+    """Return an aggregated summary snapshot of a project's files, models, and training jobs."""
+    try:
+        project = db.get(Project, project_id)
+        if not project:
+            return _resp(404, False, "Project not found")
+
+        file_count = db.exec(select(func.count(DataFile.id)).where(DataFile.project_id == project_id)).one()
+        model_count = db.exec(select(func.count(ModelBasic.id)).where(ModelBasic.project_id == project_id)).one()
+
+        status_rows = db.exec(
+            select(TrainingJob.status, func.count(TrainingJob.id))
+            .join(ModelBasic, ModelBasic.id == TrainingJob.model_id)
+            .where(ModelBasic.project_id == project_id)
+            .group_by(TrainingJob.status)
+        ).all()
+        training_jobs_by_status = {status.value: 0 for status in TrainingStatus}
+        total_training_jobs = 0
+        for status, count in status_rows:
+            key = status.value if isinstance(status, TrainingStatus) else str(status)
+            training_jobs_by_status[key] = int(count)
+            total_training_jobs += int(count)
+
+        latest_row = db.exec(
+            select(TrainingJob, ModelBasic.model_name)
+            .join(ModelBasic, ModelBasic.id == TrainingJob.model_id)
+            .where(ModelBasic.project_id == project_id)
+            .order_by(
+                func.coalesce(TrainingJob.started_at, TrainingJob.completed_at).desc().nulls_last(),
+                TrainingJob.id.desc(),
+            )
+            .limit(1)
+        ).first()
+        latest_training_job = None
+        if latest_row is not None:
+            job, model_name = latest_row
+            latest_training_job = {
+                "job_id": job.id,
+                "model_id": job.model_id,
+                "model_name": model_name,
+                "status": job.status.value if isinstance(job.status, TrainingStatus) else str(job.status),
+                "started_at": isoformat_utc(job.started_at),
+                "completed_at": isoformat_utc(job.completed_at),
+            }
+
+        return _resp(
+            200,
+            True,
+            "Project summary retrieved successfully",
+            {
+                "id": str(project.id),
+                "name": project.name,
+                "description": project.description,
+                "created_on": project.created_on.replace(tzinfo=UTC).isoformat() if project.created_on else None,
+                "updated_on": project.updated_on.replace(tzinfo=UTC).isoformat() if project.updated_on else None,
+                "file_count": int(file_count),
+                "model_count": int(model_count),
+                "total_training_jobs": total_training_jobs,
+                "training_jobs_by_status": training_jobs_by_status,
+                "latest_training_job": latest_training_job,
+            },
+        )
+    except SQLAlchemyError:
+        logger.exception("Error fetching project summary")
+        return _resp(500, False, "An error occurred while fetching the project summary")
 
 
 def update_project_service(db: Session, project_id: uuid_pkg.UUID, data: ProjectUpdateRequest) -> tuple:

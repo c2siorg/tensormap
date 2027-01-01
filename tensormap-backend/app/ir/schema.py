@@ -395,6 +395,23 @@ class IRValidationError(ValueError):
         }
 
 
+def parse_reshape_target_shape(raw_shape: object) -> list[int]:
+    """Parse and validate a Reshape target_shape string into integer dimensions."""
+    if not raw_shape:
+        raise ValueError("Reshape node requires a target_shape")
+    shape_str = str(raw_shape).strip().strip("()[] ")
+    parts = [p.strip() for p in shape_str.split(",") if p.strip()]
+    if not parts:
+        raise ValueError("Reshape node requires a target_shape")
+    try:
+        dims = [int(p) for p in parts]
+    except ValueError as exc:
+        raise ValueError(f"Reshape target_shape must contain integers, got {raw_shape!r}") from exc
+    if dims.count(-1) > 1 or any(d == 0 or d < -1 for d in dims):
+        raise ValueError(f"Reshape target_shape dimensions must be >= 1 (with at most one -1), got {raw_shape!r}")
+    return dims
+
+
 def validate_ir_graph(graph: IRGraph) -> list[IRValidationError]:
     """
     Validate the IR graph structure and constraints.
@@ -403,7 +420,7 @@ def validate_ir_graph(graph: IRGraph) -> list[IRValidationError]:
     1. At least one input node exists (layer_type == "input")
     2. Concatenate nodes have at least 2 incoming edges
     3. No cycles exist in the graph (DAG constraint)
-    4. All node IDs referenced in edges exist in nodes list
+    4. No duplicate node IDs and all node IDs referenced in edges exist in nodes list
     5. Reshape nodes have valid target_shape
 
     Multi-input models are fully supported by the analyzer, code
@@ -422,8 +439,14 @@ def validate_ir_graph(graph: IRGraph) -> list[IRValidationError]:
     if len(inputs) == 0:
         errors.append(IRValidationError(message="Graph must contain at least one input node (layer_type='input')"))
 
-    # Build node ID set for reference checking
-    node_ids = {node.id for node in graph.nodes}
+    # Build node ID set for reference checking, detecting duplicates
+    node_ids: set[str] = set()
+    duplicate_ids: set[str] = set()
+    for node in graph.nodes:
+        if node.id in node_ids and node.id not in duplicate_ids:
+            duplicate_ids.add(node.id)
+            errors.append(IRValidationError(message=f"Duplicate node ID: {node.id}", node_id=node.id))
+        node_ids.add(node.id)
 
     # Check 4: All edge references must point to existing nodes
     for edge in graph.edges:
@@ -491,7 +514,15 @@ def validate_ir_graph(graph: IRGraph) -> list[IRValidationError]:
     for node in graph.nodes:
         if node.node_params.layer_type == "reshape":
             shape = getattr(node.node_params, "target_shape", None)
-            if not shape:
-                errors.append(IRValidationError(message="Reshape node requires a target_shape", node_id=node.id))
+            try:
+                parse_reshape_target_shape(shape)
+            except ValueError as exc:
+                errors.append(
+                    IRValidationError(
+                        message=str(exc),
+                        node_id=node.id,
+                        field_name="target_shape",
+                    )
+                )
 
     return errors

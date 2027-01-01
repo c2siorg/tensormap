@@ -10,14 +10,18 @@ jobs; there is no per-user authorization to enforce.
 """
 
 import asyncio
+import csv
+import io
+import json
 import math
+from typing import Literal
 
 from fastapi import APIRouter, Depends, Query
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import JSONResponse, Response
 from sqlmodel import Session, select
 
-from app.database import get_db
+from app.database import get_db, get_session
 from app.exceptions import AppException
 from app.models.ml import ModelBasic
 from app.models.training_job import TrainingJob, TrainingStatus
@@ -28,11 +32,13 @@ from app.services.training_resume import mark_resume_launch_failed, prepare_resu
 from app.services.training_service import (
     check_concurrency_limit,
     create_training_job,
+    export_job_metrics,
     get_job_metrics_grouped,
     get_latest_metrics,
     launch_training_job,
     update_job_status,
 )
+from app.shared.datetimes import isoformat_utc
 from app.shared.logging_config import get_logger
 
 logger = get_logger(__name__)
@@ -95,7 +101,7 @@ async def start_training(request: TrainingStartRequest, db: Session = Depends(ge
         message = "; ".join(blocking_messages) or "Resolve the blocking dataset quality issues before training."
         raise AppException(400, f"Dataset quality checks prevent training: {message}")
 
-    shape_error = model_dataset_shape_error(model, quality_report)
+    shape_error = model_dataset_shape_error(model, quality_report, db)
     if shape_error:
         raise AppException(400, shape_error)
 
@@ -153,25 +159,25 @@ async def start_training(request: TrainingStartRequest, db: Session = Depends(ge
 @router.get("/training-jobs")
 def list_training_jobs(
     model_name: str = Query(...),
+    status: TrainingStatus | None = Query(None),
     db: Session = Depends(get_db),
 ) -> JSONResponse:
-    """List all jobs for a model, most recently started first."""
+    """List jobs for a model with optional status filtering, most recently started first."""
     model = db.exec(select(ModelBasic).where(ModelBasic.model_name == model_name)).first()
     if model is None:
         raise AppException(404, "Model not found")
 
-    jobs = db.exec(
-        select(TrainingJob)
-        .where(TrainingJob.model_id == model.id)
-        .order_by(TrainingJob.started_at.desc(), TrainingJob.id.desc())
-    ).all()
+    stmt = select(TrainingJob).where(TrainingJob.model_id == model.id)
+    if status is not None:
+        stmt = stmt.where(TrainingJob.status == status)
+    jobs = db.exec(stmt.order_by(TrainingJob.started_at.desc(), TrainingJob.id.desc())).all()
     data = [
         {
             "job_id": j.id,
             "model_id": j.model_id,
             "status": j.status.value,
-            "started_at": j.started_at.isoformat() if j.started_at else None,
-            "completed_at": j.completed_at.isoformat() if j.completed_at else None,
+            "started_at": isoformat_utc(j.started_at),
+            "completed_at": isoformat_utc(j.completed_at),
             "hyperparams": j.hyperparams or {},
             **resume_state(j),
         }
@@ -188,8 +194,8 @@ def get_training_job(job: TrainingJob = Depends(get_job_or_404), db: Session = D
         "model_id": job.model_id,
         "status": job.status.value,
         "hyperparams": job.hyperparams,
-        "started_at": job.started_at.isoformat() if job.started_at else None,
-        "completed_at": job.completed_at.isoformat() if job.completed_at else None,
+        "started_at": isoformat_utc(job.started_at),
+        "completed_at": isoformat_utc(job.completed_at),
         "error_message": job.error_message,
         "latest_metrics": get_latest_metrics(job.id, db),
         "reproducibility": job.reproducibility,
@@ -217,6 +223,21 @@ def get_job_metrics(job: TrainingJob = Depends(get_job_or_404), db: Session = De
     return JSONResponse(status_code=200, content=_envelope("Metrics retrieved", metrics))
 
 
+@router.get("/training-job/{job_id}/metrics/export")
+def export_job_metrics_endpoint(
+    format: Literal["csv", "json"] = Query("csv", description="Export format: 'csv' or 'json'"),
+    job: TrainingJob = Depends(get_job_or_404),
+    db: Session = Depends(get_db),
+) -> Response:
+    """Download a training job's per-epoch metric history as CSV or JSON."""
+    content, media_type, filename = export_job_metrics(job, format, db)
+    return Response(
+        content=content,
+        media_type=media_type,
+        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+    )
+
+
 @router.delete("/training-job/{job_id}", status_code=204)
 async def cancel_training_job(job: TrainingJob = Depends(get_job_or_404), db: Session = Depends(get_db)) -> Response:
     """Request cancellation of a job.
@@ -226,7 +247,14 @@ async def cancel_training_job(job: TrainingJob = Depends(get_job_or_404), db: Se
     already-finished job is a no-op (still 204).
     """
     if job.status in (TrainingStatus.PENDING, TrainingStatus.RUNNING):
-        update_job_status(job.id, TrainingStatus.CANCELLED, db)
+        transitioned = update_job_status(
+            job.id,
+            TrainingStatus.CANCELLED,
+            db,
+            allowed_statuses=(TrainingStatus.PENDING, TrainingStatus.RUNNING),
+        )
+        if not transitioned:
+            return Response(status_code=204)
         logger.info("Cancellation requested for job %s", job.id)
         from app.shared.constants import SOCKETIO_DL_NAMESPACE, SOCKETIO_LISTENER
         from app.shared.training_events import training_event
@@ -245,20 +273,29 @@ async def cancel_training_job(job: TrainingJob = Depends(get_job_or_404), db: Se
 
 
 @router.post("/training-job/{job_id}/resume", status_code=202)
-async def resume_training_job(job_id: str, db: Session = Depends(get_db)) -> JSONResponse:
+async def resume_training_job(job_id: str) -> JSONResponse:
     """Continue a failed or cancelled job from its latest per-epoch checkpoint.
 
     The dataset fingerprint and effective training configuration must still match
     the job's reproducibility snapshot; otherwise resuming would silently train on
     different data. The job moves back to PENDING before the worker is launched.
     """
-    prepared = await run_in_threadpool(prepare_resume, db, job_id)
+
+    def _prepare_resume_in_thread() -> dict:
+        with get_session() as worker_db:
+            return prepare_resume(worker_db, job_id)
+
+    def _mark_resume_launch_failed_in_thread(reason: str) -> None:
+        with get_session() as worker_db:
+            mark_resume_launch_failed(worker_db, job_id, reason)
+
+    prepared = await run_in_threadpool(_prepare_resume_in_thread)
     loop = asyncio.get_running_loop()
     try:
         launch_training_job(prepared["model_name"], prepared["job_id"], loop, resume=True)
     except Exception as exc:  # noqa: BLE001 - surface a failed launch as a 500
         logger.exception("Failed to launch resumed training job %s", job_id)
-        await run_in_threadpool(mark_resume_launch_failed, db, job_id, str(exc))
+        await run_in_threadpool(_mark_resume_launch_failed_in_thread, str(exc))
         raise AppException(500, "Could not start the resumed training job") from exc
 
     return JSONResponse(
@@ -273,6 +310,60 @@ async def resume_training_job(job_id: str, db: Session = Depends(get_db)) -> JSO
             },
         ),
     )
+
+
+def _build_compare_jobs_data(job_ids: str, db: Session) -> list[dict]:
+    """Validate job_ids and return ordered per-job metric histories for comparison."""
+    from app.models.training_metric import TrainingMetric
+
+    # Parse, deduplicate (preserving order), and validate job_ids
+    job_id_list = list(dict.fromkeys(jid.strip() for jid in job_ids.split(",") if jid.strip()))
+    if not job_id_list:
+        raise AppException(400, "No job IDs provided")
+    if len(job_id_list) > 5:
+        raise AppException(400, "Maximum 5 jobs allowed for comparison")
+
+    # Verify all jobs exist
+    jobs = db.exec(select(TrainingJob).where(TrainingJob.id.in_(job_id_list))).all()
+    found_job_ids = {j.id for j in jobs}
+    missing = sorted(set(job_id_list) - found_job_ids)
+    if missing:
+        raise AppException(404, f"Training jobs not found: {', '.join(missing)}")
+
+    # Create a map for quick lookup and preserve the requested order
+    jobs_map = {j.id: j for j in jobs}
+    ordered_jobs = [jobs_map[jid] for jid in job_id_list]
+
+    # Fetch metrics for all jobs in a single query and group by job_id and epoch
+    all_metrics_rows = db.exec(
+        select(TrainingMetric).where(TrainingMetric.job_id.in_(job_id_list)).order_by(TrainingMetric.epoch)
+    ).all()
+    metrics_by_job: dict[str, dict[int, dict]] = {}
+    for row in all_metrics_rows:
+        job_metrics = metrics_by_job.setdefault(row.job_id, {})
+        epoch_entry = job_metrics.setdefault(row.epoch, {"epoch": row.epoch})
+        val = row.metric_value
+        if val is not None and (math.isnan(val) or math.isinf(val)):
+            val = None
+        epoch_entry[row.metric_name] = val
+
+    result_jobs = []
+    for job in ordered_jobs:
+        job_metrics = metrics_by_job.get(job.id, {})
+        metrics_list = [job_metrics[e] for e in sorted(job_metrics.keys())]
+
+        result_jobs.append(
+            {
+                "job_id": job.id,
+                "hyperparams": job.hyperparams,
+                "status": job.status.value,
+                "started_at": isoformat_utc(job.started_at),
+                "completed_at": isoformat_utc(job.completed_at),
+                "metrics": metrics_list,
+            }
+        )
+
+    return result_jobs
 
 
 @router.get("/compare")
@@ -308,58 +399,53 @@ def compare_jobs(
             }
         }
     """
-    from app.models.training_metric import TrainingMetric
-
-    # Parse, deduplicate (preserving order), and validate job_ids
-    job_id_list = list(dict.fromkeys(jid.strip() for jid in job_ids.split(",") if jid.strip()))
-    if not job_id_list:
-        raise AppException(400, "No job IDs provided")
-    if len(job_id_list) > 5:
-        raise AppException(400, "Maximum 5 jobs allowed for comparison")
-
-    # Verify all jobs exist
-    jobs = db.exec(select(TrainingJob).where(TrainingJob.id.in_(job_id_list))).all()
-    found_job_ids = {j.id for j in jobs}
-    missing = set(job_id_list) - found_job_ids
-    if missing:
-        raise AppException(404, f"Training jobs not found: {', '.join(missing)}")
-
-    # Create a map for quick lookup and preserve the requested order
-    jobs_map = {j.id: j for j in jobs}
-    ordered_jobs = [jobs_map[jid] for jid in job_id_list]
-
-    # Fetch metrics for all jobs in the requested order
-    result_jobs = []
-    for job in ordered_jobs:
-        metrics_rows = db.exec(
-            select(TrainingMetric).where(TrainingMetric.job_id == job.id).order_by(TrainingMetric.epoch)
-        ).all()
-
-        # Group metrics by epoch
-        metrics_by_epoch = {}
-        for row in metrics_rows:
-            epoch = row.epoch
-            if epoch not in metrics_by_epoch:
-                metrics_by_epoch[epoch] = {"epoch": epoch}
-            val = row.metric_value
-            if val is not None and (math.isnan(val) or math.isinf(val)):
-                val = None
-            metrics_by_epoch[epoch][row.metric_name] = val
-
-        metrics_list = [metrics_by_epoch[e] for e in sorted(metrics_by_epoch.keys())]
-
-        result_jobs.append(
-            {
-                "job_id": job.id,
-                "hyperparams": job.hyperparams,
-                "status": job.status.value,
-                "started_at": job.started_at.isoformat() if job.started_at else None,
-                "completed_at": (job.completed_at.isoformat() if job.completed_at else None),
-                "metrics": metrics_list,
-            }
-        )
-
+    result_jobs = _build_compare_jobs_data(job_ids, db)
     return JSONResponse(
         status_code=200,
         content=_envelope("Comparison data retrieved", {"jobs": result_jobs, "metric": metric}),
+    )
+
+
+@router.get("/compare/export")
+def export_compare_jobs(
+    job_ids: str = Query(..., description="Comma-separated list of training job UUIDs"),
+    metric: str = Query("val_loss", description="Metric to compare"),
+    format: Literal["json", "csv"] = Query("json", description="Export format: json or csv"),
+    db: Session = Depends(get_db),
+) -> Response:
+    """Download multi-run comparison metrics as JSON or CSV."""
+    result_jobs = _build_compare_jobs_data(job_ids, db)
+
+    if format == "json":
+        payload = {"metric": metric, "jobs": result_jobs}
+        return Response(
+            content=json.dumps(payload, allow_nan=False),
+            media_type="application/json",
+            headers={
+                "Content-Disposition": 'attachment; filename="training-comparison.json"',
+                "Access-Control-Expose-Headers": "Content-Disposition",
+            },
+        )
+
+    metric_names = sorted({key for job in result_jobs for entry in job["metrics"] for key in entry if key != "epoch"})
+    output = io.StringIO(newline="")
+    writer = csv.writer(output)
+    writer.writerow(["epoch", "job_id", "status", *metric_names])
+    for job in result_jobs:
+        for entry in job["metrics"]:
+            writer.writerow(
+                [
+                    entry["epoch"],
+                    job["job_id"],
+                    job["status"],
+                    *(entry.get(name, "") for name in metric_names),
+                ]
+            )
+    return Response(
+        content=output.getvalue(),
+        media_type="text/csv; charset=utf-8",
+        headers={
+            "Content-Disposition": 'attachment; filename="training-comparison.csv"',
+            "Access-Control-Expose-Headers": "Content-Disposition",
+        },
     )

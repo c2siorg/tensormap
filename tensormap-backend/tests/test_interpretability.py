@@ -9,6 +9,7 @@ synthetic datasets and trained models without requiring the full data pipeline.
 """
 
 import asyncio
+import threading
 from datetime import UTC, datetime
 from pathlib import Path
 from unittest.mock import MagicMock, patch
@@ -66,6 +67,56 @@ def trained_job(db_session: Session, export_dir: Path):
         "model": model,
         "export_dir": export_dir,
     }
+
+
+@pytest.mark.asyncio
+async def test_sync_worker_uses_dedicated_session_on_same_engine(db_session: Session):
+    service = InterpretabilityService()
+    request_thread_id = threading.get_ident()
+    worker_sessions = []
+
+    def inspect_session(*, session: Session):
+        worker_sessions.append((session, threading.get_ident()))
+        return session.get_bind()
+
+    bind = service._get_session_engine(db_session)
+    worker_bind = await asyncio.to_thread(service._run_sync_with_session, inspect_session, bind)
+
+    assert worker_bind is bind
+    assert worker_sessions[0][0] is not db_session
+    assert worker_sessions[0][1] != request_thread_id
+
+
+@pytest.mark.asyncio
+async def test_compute_confusion_matrix_async_isolates_worker_session(db_session: Session):
+    service = InterpretabilityService()
+    request_thread_id = threading.get_ident()
+    observed = []
+
+    def fake_compute(job_id: str, session: Session) -> dict:
+        observed.append((job_id, session, threading.get_ident()))
+        return {"matrix": [[1]]}
+
+    # Start a read transaction on the request session to mimic get_cached().
+    db_session.get(TrainingJob, "missing-job")
+    assert db_session.in_transaction()
+
+    with (
+        patch.object(service.cache, "get_cached", return_value=None),
+        patch.object(service.cache, "set_cached") as mock_set_cached,
+        patch.object(service, "_compute_confusion_matrix_sync", side_effect=fake_compute),
+        patch.object(db_session, "commit", wraps=db_session.commit) as mock_commit,
+    ):
+        result = await service.compute_confusion_matrix_async("job-123", db_session)
+
+    assert result == {"matrix": [[1]]}
+    assert len(observed) == 1
+    job_id, worker_session, worker_thread_id = observed[0]
+    assert job_id == "job-123"
+    assert worker_session is not db_session
+    assert worker_thread_id != request_thread_id
+    mock_commit.assert_called_once()
+    mock_set_cached.assert_called_once_with("job-123", "confusion_matrix", {"matrix": [[1]]}, db_session)
 
 
 @pytest.fixture

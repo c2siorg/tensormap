@@ -1,7 +1,7 @@
-import { render, screen, waitFor } from "@testing-library/react";
+import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import { MemoryRouter, Route, Routes } from "react-router-dom";
+import { Link, MemoryRouter, Route, Routes } from "react-router-dom";
 import Analysis from "../Analysis";
 
 vi.mock("@/services/ModelServices", () => ({
@@ -39,14 +39,23 @@ vi.mock("@/components/training/ReproducibilityDetails", () => ({
 import { getTrainingHistory } from "@/services/ModelServices";
 import { getTrainingJobs } from "@/services/comparisonService";
 
-function renderAnalysis(initialUrl = "/workspace/proj-1/analysis") {
+function renderAnalysis(initialUrl = "/workspace/proj-1/analysis", links = null) {
   return render(
     <MemoryRouter initialEntries={[initialUrl]}>
+      {links}
       <Routes>
         <Route path="/workspace/:projectId/analysis" element={<Analysis />} />
       </Routes>
     </MemoryRouter>,
   );
+}
+
+function deferred() {
+  let resolve;
+  const promise = new Promise((resolvePromise) => {
+    resolve = resolvePromise;
+  });
+  return { promise, resolve };
 }
 
 describe("Analysis & Compare Container Page", () => {
@@ -222,5 +231,87 @@ describe("Analysis & Compare Container Page", () => {
     expect(screen.queryByText(/Loading models\.\.\./i)).not.toBeInTheDocument();
     expect(getTrainingHistory).toHaveBeenCalledTimes(1);
     expect(getTrainingJobs).toHaveBeenCalledWith("mnist_cnn");
+  });
+
+  it("ignores runs returned for a previously selected model", async () => {
+    const user = userEvent.setup();
+    const first = deferred();
+    const second = deferred();
+    vi.mocked(getTrainingHistory).mockResolvedValue([
+      { id: 1, model_name: "model_a" },
+      { id: 2, model_name: "model_b" },
+    ]);
+    vi.mocked(getTrainingJobs).mockImplementation((modelName) =>
+      modelName === "model_a" ? first.promise : second.promise,
+    );
+
+    renderAnalysis();
+    await waitFor(() => expect(getTrainingJobs).toHaveBeenCalledWith("model_a"));
+    await user.click(screen.getByRole("combobox", { name: /Select model for analysis/i }));
+    await user.click(await screen.findByRole("option", { name: "model_b" }));
+    await waitFor(() => expect(getTrainingJobs).toHaveBeenCalledWith("model_b"));
+
+    await act(async () => {
+      second.resolve({
+        data: { data: [{ job_id: "job-bbbb", status: "completed", started_at: null }] },
+      });
+      await second.promise;
+    });
+    expect(screen.getByTestId("analysis-dashboard")).toHaveTextContent("job-bbbb");
+
+    await act(async () => {
+      first.resolve({
+        data: { data: [{ job_id: "job-aaaa", status: "completed", started_at: null }] },
+      });
+      await first.promise;
+    });
+    expect(screen.getByTestId("analysis-dashboard")).toHaveTextContent("job-bbbb");
+    expect(screen.queryByText(/job-aaaa/i)).not.toBeInTheDocument();
+  });
+
+  it("clears an in-flight run selection when the next project has no models", async () => {
+    const user = userEvent.setup();
+    const previous = deferred();
+    const next = deferred();
+    vi.mocked(getTrainingHistory)
+      .mockResolvedValueOnce([{ id: 1, model_name: "model_a" }])
+      .mockResolvedValueOnce([])
+      .mockResolvedValueOnce([{ id: 2, model_name: "model_b" }]);
+    vi.mocked(getTrainingJobs)
+      .mockReturnValueOnce(previous.promise)
+      .mockReturnValueOnce(next.promise);
+
+    renderAnalysis(
+      "/workspace/proj-1/analysis",
+      <>
+        <Link to="/workspace/proj-empty/analysis">Empty project</Link>
+        <Link to="/workspace/proj-2/analysis">Next project</Link>
+      </>,
+    );
+    expect(await screen.findByText("Loading runs...")).toBeInTheDocument();
+
+    await user.click(screen.getByRole("link", { name: "Empty project" }));
+    expect(await screen.findByText("No models found in this project")).toBeInTheDocument();
+    expect(screen.queryByText("Loading runs...")).not.toBeInTheDocument();
+
+    await act(async () => {
+      previous.resolve({
+        data: { data: [{ job_id: "job-aaaa", status: "completed", started_at: null }] },
+      });
+      await previous.promise;
+    });
+
+    await user.click(screen.getByRole("link", { name: "Next project" }));
+    await waitFor(() => expect(getTrainingJobs).toHaveBeenLastCalledWith("model_b"));
+    expect(screen.queryByTestId("analysis-dashboard")).not.toBeInTheDocument();
+    expect(screen.getByText("Loading runs...")).toBeInTheDocument();
+
+    await act(async () => {
+      next.resolve({
+        data: { data: [{ job_id: "job-bbbb", status: "completed", started_at: null }] },
+      });
+      await next.promise;
+    });
+    expect(screen.getByTestId("analysis-dashboard")).toHaveTextContent("job-bbbb");
   });
 });

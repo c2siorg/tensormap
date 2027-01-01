@@ -38,6 +38,7 @@ services:
       args:
         VITE_API_BASE_URL: http://localhost:4300/api/v1
         VITE_WS_URL: http://localhost:4300/dl-result
+        VITE_API_KEY: ${VITE_API_KEY:-}
     restart: unless-stopped
     ports:
       - "3300:3300"

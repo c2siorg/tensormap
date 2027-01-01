@@ -208,7 +208,7 @@ export default function Tuning() {
       )}
 
       {selectedModel && hasBaselineConfig && (
-        <TuningContainer key={selectedModel} modelName={selectedModel} />
+        <TuningContainer key={selectedModel} modelName={selectedModel} projectId={projectId} />
       )}
     </div>
   );

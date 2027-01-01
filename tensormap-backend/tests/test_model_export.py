@@ -309,7 +309,7 @@ def test_export_keras_success(tmp_path):
 
 
 def test_export_keras_same_name(tmp_path):
-    """export_keras returns model.keras directly when model_name is 'model'."""
+    """export_keras uses model-export.keras when model_name sanitizes to 'model'."""
     job_id = str(uuid4())
     model_name = "model"
 
@@ -321,7 +321,8 @@ def test_export_keras_same_name(tmp_path):
     with patch("app.services.model_export.EXPORTS_BASE", tmp_path / "exports"):
         result = export_keras(job_id, model_name)
 
-        assert result == source_file
+        assert result == export_dir / "model-export.keras"
+        assert result != source_file
         assert result.read_bytes() == b"model bytes"
 
 
@@ -1464,3 +1465,68 @@ def test_delete_job_exports_blocks_traversal(tmp_path):
         with pytest.raises(ValueError, match="Invalid job_id"):
             delete_job_exports(".")
         assert outside.exists()
+
+
+def test_export_download_sanitizes_content_disposition_filename(client: TestClient, db_session: Session, tmp_path):
+    """Download endpoint sanitizes model_name in Content-Disposition across export formats."""
+    model = ModelBasic(id=99, model_name='../../evil"name\r\n', graph_ir={})
+    db_session.add(model)
+    db_session.commit()
+
+    job_id = str(uuid4())
+    job = TrainingJob(
+        id=job_id,
+        model_id=model.id,
+        status=TrainingStatus.COMPLETED,
+        hyperparams={},
+    )
+    db_session.add(job)
+    db_session.commit()
+
+    dummy_file = tmp_path / "artifact.bin"
+    dummy_file.write_bytes(b"payload")
+
+    with (
+        patch("app.routers.export.export_savedmodel", return_value=dummy_file),
+        patch("app.routers.export.export_tflite", return_value=dummy_file),
+        patch("app.routers.export.export_onnx", return_value=dummy_file),
+        patch("app.routers.export.export_keras", return_value=dummy_file),
+    ):
+        for fmt, ext in (
+            ("savedmodel", "savedmodel.zip"),
+            ("tflite", "tflite"),
+            ("onnx", "onnx"),
+            ("keras", "keras"),
+        ):
+            resp = client.get(f"/api/v1/model/export/{job_id}?format={fmt}")
+            assert resp.status_code == 200
+            cd = resp.headers["content-disposition"]
+            assert ".." not in cd
+            assert "/" not in cd
+            assert "\r" not in cd
+            assert "\n" not in cd
+            assert f"evil_name.{ext}" in cd
+
+
+def test_export_keras_avoids_source_model_keras_collision(tmp_path):
+    """When model_name sanitizes to 'model', export_keras and get_export_formats avoid model.keras."""
+    from app.services.model_export import export_keras, get_export_formats
+
+    job_id = str(uuid4())
+    exports_base = tmp_path / "exports"
+    export_dir = exports_base / job_id
+    export_dir.mkdir(parents=True)
+    source_file = export_dir / "model.keras"
+    source_file.write_bytes(b"source-model-bytes")
+
+    with patch("app.services.model_export.EXPORTS_BASE", exports_base):
+        formats_before = get_export_formats(job_id, "model", None)
+        assert formats_before["keras"]["available"] is False
+
+        exported = export_keras(job_id, "model")
+        assert exported == export_dir / "model-export.keras"
+        assert exported != source_file
+        assert exported.read_bytes() == b"source-model-bytes"
+
+        formats_after = get_export_formats(job_id, "model", None)
+        assert formats_after["keras"]["available"] is True

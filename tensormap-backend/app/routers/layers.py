@@ -1,30 +1,67 @@
 from typing import Any
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Query
 from fastapi.responses import JSONResponse
-from pydantic import ValidationError
+from pydantic import BaseModel, ValidationError
 
 from app.ir.analysis import GraphAnalysis, analyze_canvas, analyze_graph
 from app.ir.schema import IRGraph, validate_ir_graph
 from app.layers.registry import LAYER_CATEGORIES, LAYER_REGISTRY, get_layers_by_category
+from app.services.graph_comparison import compare_graph_architectures
+from app.shared.logging_config import get_logger
+
+logger = get_logger(__name__)
 
 router = APIRouter(prefix="/layers", tags=["layers"])
 
 
 @router.get("/")
-async def get_layer_registry():
+async def get_layer_registry(
+    category: str | None = Query(None, description="Optional category filter"),
+    q: str | None = Query(None, description="Case-insensitive search on layer name or description"),
+):
     """
-    Returns the complete layer registry grouped by category.
+    Returns the layer registry grouped by category, with optional filtering.
     """
     layers_by_cat = get_layers_by_category()
+    cat_filter = category.strip().lower() if category else None
+    search_term = q.strip().lower() if q else None
+
+    filtered_layers: dict[str, list[dict[str, Any]]] = {}
+    for cat, specs in layers_by_cat.items():
+        if cat_filter and cat.lower() != cat_filter:
+            continue
+        matched = []
+        for spec in specs:
+            if search_term:
+                haystack = f"{spec.type_key} {spec.display_name} {spec.description}".lower()
+                if search_term not in haystack:
+                    continue
+            matched.append(spec.to_api_dict())
+        if matched or (not search_term and cat_filter):
+            filtered_layers[cat] = matched
 
     return {
-        "categories": LAYER_CATEGORIES,
-        "layers": {cat: [spec.to_api_dict() for spec in specs] for cat, specs in layers_by_cat.items()},
+        "categories": [c for c in LAYER_CATEGORIES if c in filtered_layers]
+        if (cat_filter or search_term)
+        else LAYER_CATEGORIES,
+        "layers": filtered_layers,
     }
 
 
-@router.post("/validate-graph")
+class GraphValidationResponse(BaseModel):
+    """Typed response model for POST /layers/validate-graph."""
+
+    valid: bool
+    errors: list[dict[str, Any]] | None = None
+
+
+@router.post(
+    "/validate-graph",
+    response_model=GraphValidationResponse,
+    response_model_exclude_none=True,
+    responses={400: {"model": GraphValidationResponse}},
+)
 async def validate_graph_endpoint(body: dict[str, Any]):
     """
     Receives {"graph_ir": {...}}
@@ -42,10 +79,12 @@ async def validate_graph_endpoint(body: dict[str, Any]):
     try:
         errors = validate_ir_graph(graph)
         if errors:
-            return JSONResponse(status_code=400, content={"valid": False, "errors": [err.to_dict() for err in errors]})
-        return {"valid": True}
+            payload = GraphValidationResponse(valid=False, errors=[err.to_dict() for err in errors])
+            return JSONResponse(status_code=400, content=payload.model_dump())
+        return GraphValidationResponse(valid=True)
     except Exception as e:
-        raise HTTPException(status_code=400, detail=str(e)) from e
+        logger.exception("Unexpected error during graph validation")
+        raise HTTPException(status_code=500, detail="Graph validation failed.") from e
 
 
 @router.post("/analyze-graph", response_model=GraphAnalysis)
@@ -68,6 +107,18 @@ async def analyze_graph_endpoint(body: dict[str, Any]):
     if not isinstance(canvas, dict):
         raise HTTPException(status_code=400, detail="Provide either 'graph_ir' or 'canvas' in the request body.")
     return analyze_canvas(canvas)
+
+
+@router.post("/compare-graphs")
+async def compare_graphs_endpoint(body: dict[str, Any]):
+    """Statically compare two model architectures ('graph_a' and 'graph_b')."""
+    if "graph_a" not in body or "graph_b" not in body:
+        raise HTTPException(status_code=400, detail="Provide both 'graph_a' and 'graph_b' in the request body.")
+    try:
+        comparison = compare_graph_architectures(body["graph_a"], body["graph_b"])
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e)) from e
+    return {"success": True, "message": "Graph comparison completed successfully", "data": comparison}
 
 
 @router.get("/{type_key}")

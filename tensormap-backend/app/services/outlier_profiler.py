@@ -5,6 +5,7 @@ Computes per-column outlier diagnostics using Tukey IQR fences and Modified Z-sc
 bounds, skewness, and severity levels.
 """
 
+import math
 import uuid as uuid_pkg
 from pathlib import Path
 from typing import Any, Literal
@@ -16,6 +17,7 @@ from sqlmodel import Session, select
 from app.config import get_settings
 from app.models import DataFile
 from app.shared.logging_config import get_logger
+from app.utils.df_cache import read_csv_cached
 
 logger = get_logger(__name__)
 
@@ -62,7 +64,14 @@ def _profile_numeric_column(
 
     def original_units(value: float) -> float | None:
         result = value * scale
-        return round(result, 4) if np.isfinite(result) else None
+        if not np.isfinite(result):
+            return None
+        rounded = round(result, 4)
+        # Keep significant digits for tiny-scale columns instead of
+        # reporting zero quartiles and fences next to real counts.
+        if rounded == 0.0 and result != 0.0:
+            return float(f"{result:.6g}")
+        return rounded
 
     n = len(finite_vals)
     q1 = float(np.percentile(finite_vals, 25))
@@ -133,10 +142,10 @@ def profile_dataset_outliers(
     """Profile numeric outliers across all numeric columns of an uploaded CSV dataset."""
     if method not in ("iqr", "mad", "both"):
         return _response(400, False, "method must be one of 'iqr', 'mad', or 'both'.")
-    if iqr_multiplier <= 0.0:
-        return _response(400, False, "iqr_multiplier must be greater than 0.")
-    if z_threshold <= 0.0:
-        return _response(400, False, "z_threshold must be greater than 0.")
+    if not math.isfinite(iqr_multiplier) or iqr_multiplier <= 0.0:
+        return _response(400, False, "iqr_multiplier must be a finite number greater than 0.")
+    if not math.isfinite(z_threshold) or z_threshold <= 0.0:
+        return _response(400, False, "z_threshold must be a finite number greater than 0.")
 
     data_file = db.exec(select(DataFile).where(DataFile.id == file_id)).first()
     if data_file is None:
@@ -147,14 +156,15 @@ def profile_dataset_outliers(
 
     settings = get_settings()
     upload_folder = Path(settings.upload_folder).resolve()
-    csv_path = (upload_folder / data_file.disk_name).resolve()
-    if csv_path == upload_folder or not csv_path.is_relative_to(upload_folder):
+    raw_csv_path = upload_folder / data_file.disk_name
+    csv_path = raw_csv_path.resolve()
+    if csv_path == upload_folder or not csv_path.is_relative_to(upload_folder) or raw_csv_path.is_symlink():
         return _response(400, False, "Invalid dataset file path.")
-    if not csv_path.exists():
+    if not csv_path.is_file():
         return _response(404, False, "Dataset file not found on disk.")
 
     try:
-        frame = pd.read_csv(csv_path)
+        frame = read_csv_cached(csv_path)
     except pd.errors.EmptyDataError:
         return _response(400, False, "Dataset contains no rows.")
     except (pd.errors.ParserError, OSError, UnicodeDecodeError, MemoryError, ValueError):

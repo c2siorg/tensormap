@@ -576,3 +576,92 @@ def test_api_nonexistent_job_returns_404(db_session):
 
     res_fair = client.get(f"/api/v1/model/analysis/{fake_id}/fairness?sensitive_feature=gender")
     assert res_fair.status_code == 404
+
+
+def test_layer_diagnostics_multi_weight_layers_bias_detection(tmp_path):
+    """Layer diagnostics inspects actual bias tensors instead of assuming weights[1] is bias."""
+    from types import SimpleNamespace
+    from unittest.mock import MagicMock
+
+    class _FakeBiasVar:
+        def __init__(self, arr):
+            self._arr = arr
+
+        def numpy(self):
+            return self._arr
+
+    class BatchNormalization:
+        def __init__(self):
+            self.name = "bn_1"
+
+        def get_weights(self):
+            return [
+                np.ones(4, dtype=np.float32),
+                np.full(4, 2.0, dtype=np.float32),  # beta, NOT bias
+                np.zeros(4, dtype=np.float32),
+                np.ones(4, dtype=np.float32),
+            ]
+
+    class LSTM:
+        def __init__(self):
+            self.name = "lstm_1"
+            self.bias = None
+            self.cell = SimpleNamespace(
+                use_bias=True,
+                bias=_FakeBiasVar(np.array([3.0, 4.0], dtype=np.float32)),
+            )
+
+        def get_weights(self):
+            return [
+                np.ones((2, 2), dtype=np.float32),  # kernel
+                np.full((2, 2), 99.0, dtype=np.float32),  # recurrent_kernel (weights[1], NOT bias)
+                np.array([3.0, 4.0], dtype=np.float32),  # bias
+            ]
+
+    class Dense:
+        def __init__(self, name, use_bias, bias_arr=None):
+            self.name = name
+            self.use_bias = use_bias
+            self.bias = _FakeBiasVar(bias_arr) if bias_arr is not None else None
+
+        def get_weights(self):
+            if self.bias is not None:
+                return [np.ones((2, 2), dtype=np.float32), self.bias.numpy()]
+            return [np.ones((2, 2), dtype=np.float32)]
+
+    fake_model = SimpleNamespace(
+        layers=[
+            BatchNormalization(),
+            LSTM(),
+            Dense("dense_no_bias", use_bias=False),
+            Dense("dense_with_bias", use_bias=True, bias_arr=np.array([6.0, 8.0], dtype=np.float32)),
+        ]
+    )
+
+    job_id = "test-job-bias"
+    model_dir = tmp_path / job_id
+    model_dir.mkdir()
+    (model_dir / "model.keras").write_bytes(b"fake")
+
+    fake_tf = SimpleNamespace(keras=SimpleNamespace(models=SimpleNamespace(load_model=lambda _: fake_model)))
+    service = InterpretabilityService()
+
+    with (
+        patch("app.services.interpretability.EXPORTS_BASE", tmp_path),
+        patch.dict("sys.modules", {"tensorflow": fake_tf}),
+    ):
+        result = service._compute_layer_diagnostics_sync(job_id, MagicMock())
+
+    layers_by_name = {layer["layer_name"]: layer for layer in result["layers"]}
+
+    assert "bias_l2_norm" not in layers_by_name["bn_1"]
+    assert "bias_mean" not in layers_by_name["bn_1"]
+
+    assert layers_by_name["lstm_1"]["bias_l2_norm"] == 5.0
+    assert layers_by_name["lstm_1"]["bias_mean"] == 3.5
+
+    assert "bias_l2_norm" not in layers_by_name["dense_no_bias"]
+    assert "bias_mean" not in layers_by_name["dense_no_bias"]
+
+    assert layers_by_name["dense_with_bias"]["bias_l2_norm"] == 10.0
+    assert layers_by_name["dense_with_bias"]["bias_mean"] == 7.0

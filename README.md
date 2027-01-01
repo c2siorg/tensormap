@@ -60,6 +60,21 @@ uv run uvicorn app.main:socket_app --reload --port 4300
 
 Database migrations are applied when the server starts. `.env.example` points at a local PostgreSQL instance; to use SQLite instead, set `DATABASE_URL=sqlite:///./tensormap.db`. The server must be started as `app.main:socket_app`, because the Socket.IO server wraps the FastAPI app. See the [backend README](tensormap-backend/README.md) for configuration and architecture.
 
+#### Windows Local Setup Notes (Without Docker / PostgreSQL)
+
+If you are setting up TensorMap on Windows 11:
+
+1. **Use SQLite in `.env`:** If PostgreSQL is not installed locally, set `DATABASE_URL=sqlite:///./tensormap.db` in `tensormap-backend/.env`.
+2. **Install `tensorflow` if missing:** After `uv sync --python 3.12 --extra dev`, if starting Uvicorn fails with `ModuleNotFoundError: No module named 'tensorflow'`, install it directly into `.venv`:
+   ```powershell
+   python -m uv pip install --python .venv\Scripts\python.exe tensorflow==2.16.2
+   ```
+   On Windows this installs `tensorflow-intel==2.16.2`.
+3. **Start Uvicorn with `--no-sync`:** Prevents `uv run` from resyncing the environment and dropping the manual install:
+   ```powershell
+   python -m uv run --no-sync uvicorn app.main:socket_app --reload --port 4300
+   ```
+   
 ### Frontend
 
 ```bash

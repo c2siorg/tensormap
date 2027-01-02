@@ -22,6 +22,7 @@ import {
 } from "@/components/ui/select";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import AnalysisDashboard from "@/components/analysis/AnalysisDashboard";
+import ArchitectureComparisonPanel from "@/components/analysis/ArchitectureComparisonPanel";
 import ModelProfilePanel from "@/components/analysis/ModelProfilePanel";
 import { ComparisonDashboard } from "@/components/comparison";
 import ExportPanel from "@/components/export/ExportPanel";
@@ -44,6 +45,19 @@ const STATUS_BADGE_VARIANTS = {
  */
 export default function Analysis() {
   const { projectId } = useParams();
+  const [activeTab, setActiveTab] = useState("diagnostics");
+
+  return (
+    <ProjectAnalysis
+      key={projectId}
+      projectId={projectId}
+      activeTab={activeTab}
+      onTabChange={setActiveTab}
+    />
+  );
+}
+
+function ProjectAnalysis({ projectId, activeTab, onTabChange }) {
   const [searchParams, setSearchParams] = useSearchParams();
   const navigate = useNavigate();
 
@@ -51,7 +65,6 @@ export default function Analysis() {
   const [selectedModel, setSelectedModel] = useState("");
   const [jobs, setJobs] = useState([]);
   const [selectedJobId, setSelectedJobId] = useState("");
-  const [activeTab, setActiveTab] = useState("diagnostics");
 
   const [loadingModels, setLoadingModels] = useState(true);
   const [loadingJobs, setLoadingJobs] = useState(false);
@@ -59,37 +72,36 @@ export default function Analysis() {
 
   const searchParamsRef = useRef(searchParams);
   searchParamsRef.current = searchParams;
-  const initialModelsLoadedRef = useRef(false);
   const jobsRequestRef = useRef(0);
 
-  const loadModels = useCallback(async () => {
-    if (!initialModelsLoadedRef.current) {
-      setLoadingModels(true);
-    }
-    setError(null);
-    try {
-      const list = await getTrainingHistory(projectId);
-      const modelItems = Array.isArray(list) ? list : [];
-      setModels(modelItems);
+  useEffect(() => {
+    let cancelled = false;
 
-      const paramModel = searchParamsRef.current.get("model");
-      if (paramModel && modelItems.some((m) => m.model_name === paramModel)) {
-        setSelectedModel(paramModel);
-      } else if (modelItems.length > 0) {
-        setSelectedModel((prev) =>
-          prev && modelItems.some((m) => m.model_name === prev) ? prev : modelItems[0].model_name,
+    async function loadModels() {
+      try {
+        const list = await getTrainingHistory(projectId);
+        if (cancelled) return;
+        const modelItems = Array.isArray(list) ? list : [];
+        const paramModel = searchParamsRef.current.get("model");
+        setModels(modelItems);
+        setSelectedModel(
+          modelItems.some((model) => model.model_name === paramModel)
+            ? paramModel
+            : modelItems[0]?.model_name || "",
         );
-      } else {
-        setSelectedModel("");
+      } catch (err) {
+        if (cancelled) return;
+        logger.error("Failed to load models for analysis:", err);
+        setError("Failed to load project models.");
+      } finally {
+        if (!cancelled) setLoadingModels(false);
       }
-    } catch (err) {
-      logger.error("Failed to load models for analysis:", err);
-      setError("Failed to load project models.");
-      setModels([]);
-    } finally {
-      initialModelsLoadedRef.current = true;
-      setLoadingModels(false);
     }
+
+    loadModels();
+    return () => {
+      cancelled = true;
+    };
   }, [projectId]);
 
   const loadJobs = useCallback(async (modelName) => {
@@ -129,10 +141,6 @@ export default function Analysis() {
       if (requestId === jobsRequestRef.current) setLoadingJobs(false);
     }
   }, []);
-
-  useEffect(() => {
-    loadModels();
-  }, [loadModels]);
 
   useEffect(() => {
     loadJobs(selectedModel);
@@ -293,7 +301,7 @@ export default function Analysis() {
       </Card>
 
       {selectedModel && (
-        <Tabs value={activeTab} onValueChange={setActiveTab}>
+        <Tabs value={activeTab} onValueChange={onTabChange}>
           <TabsList>
             <TabsTrigger value="profile" className="gap-1.5">
               <Layers className="h-4 w-4" />
@@ -315,7 +323,16 @@ export default function Analysis() {
 
           <TabsContent value="profile" className="mt-4">
             {selectedModelRecord?.id ? (
-              <ModelProfilePanel modelId={selectedModelRecord.id} />
+              <div key={selectedModelRecord.id} className="space-y-6">
+                {projectId && (
+                  <ArchitectureComparisonPanel
+                    projectId={projectId}
+                    baseline={selectedModelRecord}
+                    models={models}
+                  />
+                )}
+                <ModelProfilePanel modelId={selectedModelRecord.id} />
+              </div>
             ) : (
               <Card className="border-dashed">
                 <CardContent className="py-10 text-center text-sm text-muted-foreground">

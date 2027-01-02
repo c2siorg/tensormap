@@ -218,10 +218,10 @@ def get_data_metrics(db: Session, file_id: uuid_pkg.UUID) -> tuple:
         return _resp(500, False, f"File not found: {file_path}")
     except pd.errors.ParserError as e:
         logger.exception("CSV parsing error: %s", str(e))
-        return _resp(500, False, f"Error reading CSV: {e}")
+        return _resp(400, False, "The CSV file could not be parsed. Check that the uploaded file is valid.")
     except Exception as e:
         logger.exception("Error reading file: %s", str(e))
-        return _resp(500, False, f"Error reading CSV: {e}")
+        return _resp(500, False, "Error reading the CSV file.")
 
     def _clean_str_dict(df_in: pd.DataFrame) -> dict:
         def _clean_val(v: Any) -> str | None:
@@ -258,10 +258,10 @@ def get_column_stats_service(db: Session, file_id: uuid_pkg.UUID) -> tuple:
         return _resp(500, False, f"File not found: {file_path}")
     except pd.errors.ParserError as e:
         logger.exception("CSV parsing error: %s", str(e))
-        return _resp(500, False, f"Error reading CSV: {e}")
+        return _resp(400, False, "The CSV file could not be parsed. Check that the uploaded file is valid.")
     except Exception as e:
         logger.exception("Error reading file: %s", str(e))
-        return _resp(500, False, f"Error reading CSV: {e}")
+        return _resp(500, False, "Error reading the CSV file.")
 
     total_rows = len(df)
     total_cols = len(df.columns)
@@ -303,10 +303,10 @@ def get_feature_distribution_service(db: Session, file_id: uuid_pkg.UUID) -> tup
         return _resp(500, False, f"File not found: {file_path}")
     except pd.errors.ParserError as e:
         logger.exception("CSV parsing error: %s", str(e))
-        return _resp(500, False, f"Error reading CSV: {e}")
+        return _resp(400, False, "The CSV file could not be parsed. Check that the uploaded file is valid.")
     except Exception as e:
         logger.exception("Error reading file: %s", str(e))
-        return _resp(500, False, f"Error reading CSV: {e}")
+        return _resp(500, False, "Error reading the CSV file.")
 
     total_rows = len(df)
     total_cols = len(df.columns)
@@ -503,10 +503,10 @@ def get_correlation_matrix(db: Session, file_id: uuid_pkg.UUID) -> tuple:
         return _resp(500, False, f"File not found: {file_path}")
     except pd.errors.ParserError as e:
         logger.exception("CSV parsing error: %s", str(e))
-        return _resp(500, False, f"Error reading CSV: {e}")
+        return _resp(400, False, "The CSV file could not be parsed. Check that the uploaded file is valid.")
     except Exception as e:
         logger.exception("Error reading file: %s", str(e))
-        return _resp(500, False, f"Error reading CSV: {e}")
+        return _resp(500, False, "Error reading the CSV file.")
 
     numeric_df = df.select_dtypes(include="number")
     if numeric_df.empty:
@@ -571,9 +571,12 @@ def get_vif_metrics(db: Session, file_id: uuid_pkg.UUID) -> tuple:
         df = read_csv_cached(file_path)
     except FileNotFoundError:
         return _resp(500, False, f"File not found: {file_path}")
+    except pd.errors.ParserError as e:
+        logger.exception("CSV parsing error: %s", str(e))
+        return _resp(400, False, "The CSV file could not be parsed. Check that the uploaded file is valid.")
     except Exception as e:
         logger.exception("Error reading CSV for VIF: %s", str(e))
-        return _resp(500, False, f"Error reading CSV: {e}")
+        return _resp(500, False, "Error reading the CSV file.")
 
     numeric_df = df.select_dtypes(include="number")
     if numeric_df.empty:
@@ -807,10 +810,10 @@ def get_file_data(db: Session, file_id: uuid_pkg.UUID, page: int = 1, page_size:
         return _paginated_resp([], {"page": page, "page_size": page_size, "total_rows": 0, "total_pages": 0})
     except pd.errors.ParserError as e:
         logger.exception("CSV parsing error: %s", str(e))
-        return _resp(500, False, f"Error reading CSV: {e}")
+        return _resp(400, False, "The CSV file could not be parsed. Check that the uploaded file is valid.")
     except Exception as e:
         logger.exception("Error reading file: %s", str(e))
-        return _resp(500, False, f"Error reading CSV: {e}")
+        return _resp(500, False, "Error reading the CSV file.")
 
     total_pages = (total_rows + page_size - 1) // page_size if page_size > 0 else 0
 
@@ -1246,10 +1249,10 @@ def preprocess_data(db: Session, file_id: uuid_pkg.UUID, transformations: list) 
         return _resp(422, False, str(e))
     except pd.errors.ParserError as e:
         logger.exception("CSV parsing error: %s", str(e))
-        return _resp(500, False, f"Error parsing CSV data: {e}")
+        return _resp(400, False, "The CSV file could not be parsed. Check that the uploaded file is valid.")
     except Exception as e:
         logger.exception("Error preprocessing data: %s", str(e))
-        return _resp(500, False, f"Error preprocessing data: {e}")
+        return _resp(500, False, "Error preprocessing the dataset.")
 
 
 def revert_data_process_service(db: Session, file_id: uuid_pkg.UUID) -> tuple:
@@ -1537,9 +1540,12 @@ def get_class_imbalance_service(
         return _resp(500, False, f"File not found: {file_path}")
     except pd.errors.EmptyDataError:
         return _resp(400, False, "Dataset file is empty")
+    except pd.errors.ParserError as e:
+        logger.exception("CSV parsing error: %s", str(e))
+        return _resp(400, False, "The CSV file could not be parsed. Check that the uploaded file is valid.")
     except Exception as e:
         logger.exception("Error reading CSV for class imbalance: %s", str(e))
-        return _resp(500, False, f"Error reading CSV: {e}")
+        return _resp(500, False, "Error reading the CSV file.")
 
     if target_name not in df.columns:
         return _resp(400, False, f"Target column '{target_name}' not found in dataset columns")

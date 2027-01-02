@@ -603,9 +603,10 @@ class TestGetFileData:
 
         body, status = get_file_data(mock_db, file_id, page=1, page_size=2)
 
-        assert status == 500
+        assert status == 400
         assert body["success"] is False
-        assert body["message"].startswith("Error reading CSV:")
+        assert "could not be parsed" in body["message"]
+        assert "tokenizing" not in body["message"]
 
     @patch("app.services.data_process.get_settings")
     def test_duplicate_headers_keep_pandas_names_and_missing_values(self, mock_settings, mock_db, file_id, tmp_path):

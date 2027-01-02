@@ -1398,6 +1398,8 @@ def compute_class_imbalance(series: pd.Series, target_name: str = "target") -> d
         )
 
     value_counts = valid_series.value_counts(sort=True)
+    # Categorical targets retain unused labels after filtering rows.
+    value_counts = value_counts[value_counts > 0]
     num_classes = len(value_counts)
 
     if num_classes < 2:

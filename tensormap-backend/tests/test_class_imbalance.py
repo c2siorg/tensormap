@@ -20,6 +20,20 @@ from app.services.data_process import (
 # ---------------------------------------------------------------------------
 
 
+def test_class_imbalance_ignores_unused_categories():
+    labels = pd.Series(["cat", "dog", "cat", None])
+    categorical = labels.astype("category").cat.add_categories(["bird"])
+
+    assert compute_class_imbalance(categorical) == compute_class_imbalance(labels)
+
+
+def test_class_imbalance_requires_two_observed_categories():
+    labels = pd.Series(pd.Categorical(["cat", None], categories=["cat", "dog"]))
+
+    with pytest.raises(ValueError, match="at least 2 distinct classes"):
+        compute_class_imbalance(labels)
+
+
 def test_compute_class_imbalance_balanced_binary():
     """Verify perfectly balanced binary dataset produces ratio 1.0, severity balanced, and weights 1.0."""
     series = pd.Series([0] * 50 + [1] * 50)

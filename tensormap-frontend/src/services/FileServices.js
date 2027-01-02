@@ -268,6 +268,10 @@ export const deleteFile = async (fileId) => {
     })
     .catch((error) => {
       logger.error("Error:", error);
+      const backendMessage = error.response?.data?.message;
+      if (backendMessage) {
+        throw new Error(backendMessage);
+      }
       throw error;
     });
 };

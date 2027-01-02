@@ -782,6 +782,11 @@ def get_vif_metrics(db: Session, file_id: uuid_pkg.UUID) -> tuple:
 
 def get_file_data(db: Session, file_id: uuid_pkg.UUID, page: int = 1, page_size: int = 50) -> tuple:
     """Read and return the paginated contents of a CSV file as JSON."""
+    if isinstance(page, bool) or not isinstance(page, int) or page < 1:
+        return _resp(400, False, "page must be an integer >= 1")
+    if isinstance(page_size, bool) or not isinstance(page_size, int) or not (1 <= page_size <= 1000):
+        return _resp(400, False, "page_size must be an integer between 1 and 1000")
+
     file = db.exec(select(DataFile).where(DataFile.id == file_id)).first()
     if not file:
         return _resp(400, False, "Unable to open file")
@@ -790,7 +795,10 @@ def get_file_data(db: Session, file_id: uuid_pkg.UUID, page: int = 1, page_size:
     if csv_err:
         return csv_err
 
-    file_path = _get_file_path(file)
+    try:
+        file_path = _get_file_path(file)
+    except ValueError as e:
+        return _resp(400, False, str(e))
 
     total_rows = 0
     df_page = None

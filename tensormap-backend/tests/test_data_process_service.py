@@ -1131,3 +1131,28 @@ class TestDataProcessPathAndPaginationGuards:
             body, status = get_all_targets_service(mock_db, offset=offset, limit=limit)
             assert status == 400
             assert body["success"] is False
+
+    @pytest.mark.parametrize(
+        "page,page_size",
+        [(0, 50), (-1, 50), (True, 50), (1, 0), (1, -5), (1, 1001), (1, False)],
+    )
+    def test_get_file_data_rejects_invalid_pagination(self, mock_db, page, page_size):
+        body, status = get_file_data(mock_db, uuid.uuid4(), page=page, page_size=page_size)
+        assert status == 400
+        assert body["success"] is False
+        mock_db.exec.assert_not_called()
+
+    @pytest.mark.parametrize("bad_name", ["", ".", "../escape.csv"])
+    def test_get_file_data_rejects_unsafe_disk_name(self, mock_db, tmp_path, bad_name):
+        f = MagicMock()
+        f.file_type = "csv"
+        f.disk_name = bad_name
+        mock_db.exec.return_value.first.return_value = f
+
+        with patch("app.services.data_process.get_settings") as mock_settings:
+            mock_settings.return_value.upload_folder = str(tmp_path)
+            body, status = get_file_data(mock_db, uuid.uuid4(), page=1, page_size=50)
+
+        assert status == 400
+        assert body["success"] is False
+        assert "Path traversal detected" in body["message"]

@@ -184,8 +184,8 @@ def test_image_confusion_matrix_computation(image_job_setup, db_session):
         np.array([[1.0, 0.0], [0.0, 1.0]]),
         np.array([[1.0, 0.0], [0.0, 1.0]]),
     ]
-    mock_batch1 = (MagicMock(), MagicMock(numpy=lambda: y_true_batches[0]))
-    mock_batch2 = (MagicMock(), MagicMock(numpy=lambda: y_true_batches[1]))
+    mock_batch1 = (np.zeros((2, 1)), MagicMock(numpy=lambda: y_true_batches[0]))
+    mock_batch2 = (np.zeros((2, 1)), MagicMock(numpy=lambda: y_true_batches[1]))
     mock_ds = [mock_batch1, mock_batch2]
 
     # Model predictions: 3 correct, 1 misclassified (delivered per batch)
@@ -193,7 +193,7 @@ def test_image_confusion_matrix_computation(image_job_setup, db_session):
     mock_preds_b2 = np.array([[0.3, 0.7], [0.1, 0.9]])  # daisy->1 (err), rose->1 (ok)
 
     mock_model = MagicMock()
-    mock_model.predict.side_effect = [mock_preds_b1, mock_preds_b2]
+    mock_model.predict_on_batch.side_effect = [mock_preds_b1, mock_preds_b2]
 
     with (
         patch.object(service, "_load_image_test_dataset", return_value=(mock_ds, ["daisy", "rose"])),
@@ -211,6 +211,41 @@ def test_image_confusion_matrix_computation(image_job_setup, db_session):
         assert "rose" in res["classification_report"]
 
 
+def test_image_batches_are_scored_without_restarting_predict(image_job_setup, db_session, tmp_path):
+    import tensorflow as tf
+
+    job_id = image_job_setup["job_id"]
+    model = tf.keras.Sequential(
+        [
+            tf.keras.layers.Input((2, 2, 1)),
+            tf.keras.layers.Flatten(),
+            tf.keras.layers.Dense(2, activation="softmax", use_bias=False),
+        ]
+    )
+    model.layers[-1].set_weights([np.array([[-1.0, 1.0]] * 4, dtype=np.float32)])
+    (tmp_path / job_id).mkdir()
+    model.save(tmp_path / job_id / "model.keras")
+
+    images = np.stack([np.full((2, 2, 1), value, dtype=np.float32) for value in (1, -1, 1, -1, 1) * 14])
+    dataset = tf.data.Dataset.from_tensor_slices((images, [1, 0, 0, 0, 1] * 14)).batch(40)
+    service = InterpretabilityService()
+
+    with (
+        patch.object(service, "_load_image_test_dataset", return_value=(dataset, ["daisy", "rose"])),
+        patch("app.services.interpretability.EXPORTS_BASE", tmp_path),
+        patch.object(tf.keras.Model, "predict", autospec=True, side_effect=tf.keras.Model.predict) as predict,
+        patch.object(
+            tf.keras.Model, "predict_on_batch", autospec=True, side_effect=tf.keras.Model.predict_on_batch
+        ) as predict_on_batch,
+    ):
+        result = service._compute_confusion_matrix_sync(job_id, db_session)
+
+    assert result["confusion_matrix"] == [[28, 14], [0, 28]]
+    assert result["n_samples"] == 70
+    assert predict.call_count <= 1
+    assert [len(call.args[1]) for call in predict_on_batch.call_args_list] == [32, 8, 30]
+
+
 def test_image_roc_curve_computation(image_job_setup, db_session):
     """Computes ROC and PR curves with AUC scores for image models."""
     job_id = image_job_setup["job_id"]
@@ -219,7 +254,7 @@ def test_image_roc_curve_computation(image_job_setup, db_session):
     y_true_batches = [
         np.array([[1.0, 0.0], [0.0, 1.0], [1.0, 0.0], [0.0, 1.0]]),
     ]
-    mock_ds = [(MagicMock(), MagicMock(numpy=lambda: y_true_batches[0]))]
+    mock_ds = [(np.zeros((2, 1)), MagicMock(numpy=lambda: y_true_batches[0]))]
     mock_preds = np.array(
         [
             [0.85, 0.15],
@@ -230,7 +265,7 @@ def test_image_roc_curve_computation(image_job_setup, db_session):
     )
 
     mock_model = MagicMock()
-    mock_model.predict.return_value = mock_preds
+    mock_model.predict_on_batch.return_value = mock_preds
 
     with (
         patch.object(service, "_load_image_test_dataset", return_value=(mock_ds, ["daisy", "rose"])),
@@ -255,7 +290,7 @@ def test_image_calibration_curve_computation(image_job_setup, db_session):
     y_true_batches = [
         np.array([[1.0, 0.0], [0.0, 1.0], [1.0, 0.0], [0.0, 1.0]]),
     ]
-    mock_ds = [(MagicMock(), MagicMock(numpy=lambda: y_true_batches[0]))]
+    mock_ds = [(np.zeros((2, 1)), MagicMock(numpy=lambda: y_true_batches[0]))]
     mock_preds = np.array(
         [
             [0.85, 0.15],
@@ -266,7 +301,7 @@ def test_image_calibration_curve_computation(image_job_setup, db_session):
     )
 
     mock_model = MagicMock()
-    mock_model.predict.return_value = mock_preds
+    mock_model.predict_on_batch.return_value = mock_preds
 
     with (
         patch.object(service, "_load_image_test_dataset", return_value=(mock_ds, ["daisy", "rose"])),

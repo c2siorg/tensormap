@@ -45,6 +45,13 @@ EXPORTS_BASE = Path("./exports")
 _feature_importance_tasks: set[asyncio.Task] = set()
 
 
+def _predict_in_batches(model: Any, x: Any, batch_size: int = 32) -> np.ndarray:
+    """Predict in bounded batches like ``model.predict()``, without its per-call data pipeline setup."""
+    return np.concatenate(
+        [np.asarray(model.predict_on_batch(x[i : i + batch_size])) for i in range(0, len(x), batch_size)]
+    )
+
+
 def _resolve_classification_predictions(y_pred_raw: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
     """Resolve predicted class labels and probability distribution from raw model output.
 
@@ -426,7 +433,7 @@ class InterpretabilityService:
             y_pred_batches = []
             y_true_batches = []
             for x_batch, y_batch in test_dataset:
-                y_pred_batches.append(np.asarray(model.predict(x_batch, verbose=0)))
+                y_pred_batches.append(_predict_in_batches(model, x_batch))
                 y_true_batches.append(y_batch.numpy() if hasattr(y_batch, "numpy") else np.asarray(y_batch))
             if not y_true_batches:
                 raise ValueError("Validation image dataset yielded no samples")
@@ -1124,7 +1131,7 @@ class InterpretabilityService:
                     return self  # Already trained
 
                 def predict(self, X):
-                    raw_pred = self.model.predict(X, verbose=0)
+                    raw_pred = _predict_in_batches(self.model, X)
                     if raw_pred.ndim == 2 and raw_pred.shape[1] == 1:
                         return raw_pred.flatten()
                     elif raw_pred.ndim == 2:
@@ -1149,7 +1156,7 @@ class InterpretabilityService:
                     return self  # Already trained
 
                 def predict(self, X):
-                    preds = self.model.predict(X, verbose=0)
+                    preds = _predict_in_batches(self.model, X)
                     pred_classes, _ = _resolve_classification_predictions(preds)
                     return pred_classes
 

@@ -484,7 +484,7 @@ def test_feature_importance_capped_at_1000_samples(trained_job, db_session):
 
     # Create a mock Keras model that accepts any input shape
     mock_model = MagicMock()
-    mock_model.predict = MagicMock(side_effect=lambda X, **kwargs: np.random.rand(len(X), 3).astype(np.float32))
+    mock_model.predict_on_batch = MagicMock(side_effect=lambda X: np.random.rand(len(X), 3).astype(np.float32))
 
     service = InterpretabilityService()
 
@@ -531,7 +531,7 @@ def test_feature_importance_capped_at_20_features(db_session, export_dir):
 
     # Mock Keras model that handles any input shape
     mock_model = MagicMock()
-    mock_model.predict = MagicMock(side_effect=lambda X, **kwargs: np.random.rand(len(X), 3).astype(np.float32))
+    mock_model.predict_on_batch = MagicMock(side_effect=lambda X: np.random.rand(len(X), 3).astype(np.float32))
 
     service = InterpretabilityService()
 
@@ -1098,8 +1098,8 @@ def test_feature_importance_regression_uses_mse_scoring(regression_job, db_sessi
 
     # Mock Keras regression model with continuous outputs
     mock_model = MagicMock()
-    mock_model.predict = MagicMock(
-        side_effect=lambda X, **kwargs: (12.5 + 2.0 * X[:, 0] - 1.5 * X[:, 1]).reshape(-1, 1).astype(np.float32)
+    mock_model.predict_on_batch = MagicMock(
+        side_effect=lambda X: (12.5 + 2.0 * X[:, 0] - 1.5 * X[:, 1]).reshape(-1, 1).astype(np.float32)
     )
 
     with (
@@ -1582,3 +1582,50 @@ def test_load_test_data_complete_rejects_non_csv():
     service = InterpretabilityService()
     with pytest.raises(ValueError, match="Analysis is only supported for tabular CSV datasets, but got 'zip'"):
         service._load_test_data_complete("job-123", mock_session)
+
+
+@pytest.mark.parametrize(
+    ("problem_type", "kernel", "activation", "target"),
+    [
+        (ProblemType.CLASSIFICATION, [[-10.0, 10.0], [0.0, 0.0], [0.0, 0.0]], "softmax", lambda x: (x > 0).astype(int)),
+        (ProblemType.REGRESSION, [[2.0], [0.0], [0.0]], None, lambda x: 2.0 * x),
+    ],
+    ids=["classification", "regression"],
+)
+def test_feature_importance_scores_permutations_without_restarting_predict(
+    db_session, export_dir, problem_type, kernel, activation, target
+):
+    import tensorflow as tf
+
+    model_row = ModelBasic(model_name=f"test_importance_{uuid4().hex[:8]}", model_type=problem_type, graph_ir={})
+    db_session.add(model_row)
+    db_session.commit()
+    job = TrainingJob(model_id=model_row.id, status=TrainingStatus.COMPLETED, hyperparams={})
+    db_session.add(job)
+    db_session.commit()
+
+    keras_model = tf.keras.Sequential(
+        [tf.keras.layers.Input((3,)), tf.keras.layers.Dense(len(kernel[0]), activation=activation, use_bias=False)]
+    )
+    keras_model.layers[0].set_weights([np.array(kernel, dtype=np.float32)])
+    (export_dir / job.id).mkdir(parents=True)
+    keras_model.save(export_dir / job.id / "model.keras")
+
+    X = np.random.default_rng(0).normal(size=(100, 3)).astype(np.float32)
+    y = target(X[:, 0])
+    service = InterpretabilityService()
+
+    with (
+        patch.object(service, "_load_test_data_with_features", return_value=(X, y, ["used", "unused_a", "unused_b"])),
+        patch("app.services.interpretability.EXPORTS_BASE", export_dir),
+        patch.object(tf.keras.Model, "predict", autospec=True, side_effect=tf.keras.Model.predict) as predict,
+        patch.object(
+            tf.keras.Model, "predict_on_batch", autospec=True, side_effect=tf.keras.Model.predict_on_batch
+        ) as predict_on_batch,
+    ):
+        result = service._compute_feature_importance_sync(job.id, db_session)
+
+    assert result["importances_mean"][0] > 0.1
+    assert result["importances_mean"][1:] == [0.0, 0.0]
+    assert predict.call_count <= 1
+    assert max(len(call.args[1]) for call in predict_on_batch.call_args_list) == 32

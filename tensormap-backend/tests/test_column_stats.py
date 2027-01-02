@@ -157,3 +157,22 @@ def test_column_stats_handles_infinite_values_json_compliant(tmp_path):
     assert "null" in dumped
     rendered = JSONResponse(content=body).render(body)
     assert isinstance(rendered, bytes)
+
+
+@pytest.mark.parametrize(
+    ("csv_content", "expected_mean"),
+    [
+        # A plain mean sums first: 1e308 + 1e308 overflows to inf, which
+        # was reported as null even though every value is finite.
+        ("a\n1e308\n1e308\n", 1e308),
+        ("a\n-1e308\n-1e308\n", -1e308),
+        ("a\n1e308\n1e308\n-1e308\n", 1e308 / 3),
+        ("a\n1e308\n\n1e308\n", 1e308),
+    ],
+)
+def test_column_stats_mean_extreme_finite_values(tmp_path, csv_content, expected_mean):
+    body, status = _run(tmp_path, csv_content)
+    assert status == 200
+    rows = {r["column"]: r for r in body["data"]["columns"]}
+    assert rows["a"]["mean"] == pytest.approx(expected_mean, rel=1e-12)
+    json.dumps(body, allow_nan=False)

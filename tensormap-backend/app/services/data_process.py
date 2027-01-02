@@ -68,6 +68,24 @@ def _safe_float(v: Any) -> float | None:
         return None
 
 
+def _column_mean(series: pd.Series) -> float | None:
+    """Mean of a numeric column, or None when it has no finite mean.
+
+    A plain pandas mean sums first, so finite values near the float
+    limit (e.g. two 1e308 values) overflow to inf and were reported as
+    null. Scaling by the largest magnitude first keeps the mean finite;
+    ordinary columns keep the unscaled path exactly. A column holding
+    inf/-inf still has no finite mean and reports None.
+    """
+    values = series.dropna()
+    if values.empty or np.isinf(values.to_numpy(dtype="float64")).any():
+        return None
+    peak = float(values.abs().max())
+    if peak > 1e150:
+        return _safe_float((values / peak).mean() * peak)
+    return _safe_float(values.mean())
+
+
 def _correlation_matrix(frame: pd.DataFrame) -> pd.DataFrame:
     """Pearson correlation for numeric/bool columns, safe at extreme scales.
 
@@ -276,7 +294,7 @@ def get_column_stats_service(db: Session, file_id: uuid_pkg.UUID) -> tuple:
             "dtype": str(df[col].dtype),
             "count": int(df[col].count()),
             "null_count": null_count,
-            "mean": _safe_float(df[col].mean()) if is_numeric else None,
+            "mean": _column_mean(df[col]) if is_numeric else None,
             "min": _safe_float(df[col].min()) if is_numeric else None,
             "max": _safe_float(df[col].max()) if is_numeric else None,
         }

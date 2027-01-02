@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import axios from "../shared/Axios";
 import * as urls from "../constants/Urls";
-import { downloadCsvFile, transformData, uploadFile } from "./FileServices";
+import { deleteFile, downloadCsvFile, transformData, uploadFile } from "./FileServices";
 
 vi.mock("../shared/Axios");
 
@@ -71,5 +71,33 @@ describe("uploadFile", () => {
     const file = new File(["bad"], "bad.txt", { type: "text/plain" });
 
     await expect(uploadFile(file, "proj-1")).rejects.toThrow("Unsupported file format");
+  });
+});
+
+describe("deleteFile", () => {
+  beforeEach(() => vi.clearAllMocks());
+
+  it("returns response data when axios.delete succeeds", async () => {
+    const payload = { success: true, message: "File deleted successfully" };
+    axios.delete.mockResolvedValue({ data: payload });
+
+    await expect(deleteFile("file-1")).resolves.toEqual(payload);
+    expect(axios.delete).toHaveBeenCalledWith(`${urls.BACKEND_DELETE_FILE}file-1`);
+  });
+
+  it("rejects with backend message when axios.delete fails with a 4xx/5xx response", async () => {
+    axios.delete.mockRejectedValue({
+      message: "Request failed with status code 400",
+      response: { status: 400, data: { message: "File not in the DB" } },
+    });
+
+    await expect(deleteFile("missing-file")).rejects.toThrow("File not in the DB");
+  });
+
+  it("rethrows the original error when no backend message is present", async () => {
+    const networkError = new Error("Network Error");
+    axios.delete.mockRejectedValue(networkError);
+
+    await expect(deleteFile("file-1")).rejects.toBe(networkError);
   });
 });

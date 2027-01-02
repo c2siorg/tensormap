@@ -41,8 +41,8 @@ vi.mock("../../services/graphAnalysisService", () => ({
   }),
 }));
 
-// Only `merge` matters to the connection guard; Concatenate is the one layer
-// the backend registry flags as accepting multiple inputs.
+// Keep Canvas tests independent of the live registry. Connection tests only
+// need layer lookups, including the merge flag for Concatenate.
 vi.mock("../../hooks/useLayerRegistry", async (importOriginal) => {
   const actual = await importOriginal();
   const specs = {
@@ -50,7 +50,11 @@ vi.mock("../../hooks/useLayerRegistry", async (importOriginal) => {
     dense: { type_key: "dense", display_name: "Dense", merge: false, params: {} },
     concatenate: { type_key: "concatenate", display_name: "Concatenate", merge: true, params: {} },
   };
-  return { ...actual, getLayerSpec: (typeKey) => specs[typeKey] ?? null };
+  return {
+    ...actual,
+    useLayerRegistry: () => ({ registry: null, isLoading: false, error: null }),
+    getLayerSpec: (typeKey) => specs[typeKey] ?? null,
+  };
 });
 
 // Latest props the canvas handed to <ReactFlow>, so tests can drive the

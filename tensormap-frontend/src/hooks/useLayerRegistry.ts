@@ -14,38 +14,11 @@ import type { LayerRegistryResponse, LayerSpec } from "../types/registry";
 import { base_URL } from "../constants/Urls";
 import logger from "../shared/logger";
 
-// Module-level cache - survives component unmounts
+// Share the pending request and the cached registry across consumers.
 let cachedRegistry: LayerRegistryResponse | null = null;
-let isFetching = false;
-const listeners: Array<(registry: LayerRegistryResponse | null) => void> = [];
+let registryRequest: Promise<LayerRegistryResponse> | null = null;
 
-/**
- * Fetch the layer registry from the backend API.
- * Uses module-level caching to prevent duplicate requests.
- */
 async function fetchRegistry(): Promise<LayerRegistryResponse> {
-  if (cachedRegistry) {
-    return cachedRegistry;
-  }
-
-  if (isFetching) {
-    // Wait for ongoing fetch to complete
-    return new Promise((resolve, reject) => {
-      const cleanup = () => {
-        const idx = listeners.indexOf(handler);
-        if (idx >= 0) listeners.splice(idx, 1);
-      };
-      const handler = (reg: LayerRegistryResponse | null) => {
-        cleanup();
-        if (reg) resolve(reg);
-        else reject(new Error("Failed to fetch registry"));
-      };
-      listeners.push(handler);
-    });
-  }
-
-  isFetching = true;
-
   try {
     const apiKey = import.meta.env.VITE_API_KEY;
     const response = await fetch(`${base_URL}/layers`, {
@@ -70,26 +43,14 @@ async function fetchRegistry(): Promise<LayerRegistryResponse> {
       categoriesSet.add(layer.category);
     }
 
-    const data: LayerRegistryResponse = {
+    cachedRegistry = {
       categories: Array.from(categoriesSet).sort(),
       layers: layersByCategory,
     };
-
-    cachedRegistry = data;
-
-    // Notify all waiting listeners
-    listeners.forEach((listener) => listener(data));
-    listeners.length = 0;
-
-    return data;
+    return cachedRegistry;
   } catch (error) {
     logger.error("Error fetching layer registry:", error);
-    // Notify all waiting listeners of failure
-    listeners.forEach((listener) => listener(null));
-    listeners.length = 0;
     throw error;
-  } finally {
-    isFetching = false;
   }
 }
 
@@ -113,18 +74,26 @@ export function useLayerRegistry() {
       return;
     }
 
+    let cancelled = false;
     setIsLoading(true);
-    fetchRegistry()
+    registryRequest ??= fetchRegistry().finally(() => {
+      registryRequest = null;
+    });
+    registryRequest
       .then((data) => {
+        if (cancelled) return;
         setRegistry(data);
         setError(null);
       })
       .catch((err) => {
-        setError(err);
+        if (!cancelled) setError(err);
       })
       .finally(() => {
-        setIsLoading(false);
+        if (!cancelled) setIsLoading(false);
       });
+    return () => {
+      cancelled = true;
+    };
   }, []);
 
   return { registry, isLoading, error };

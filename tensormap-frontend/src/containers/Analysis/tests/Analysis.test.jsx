@@ -1,11 +1,20 @@
-import { act, render, screen, waitFor } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { Link, MemoryRouter, Route, Routes } from "react-router-dom";
 import Analysis from "../Analysis";
 
-vi.mock("@/services/ModelServices", () => ({
+vi.mock("@/services/ModelServices", async (importOriginal) => ({
+  ...(await importOriginal()),
   getTrainingHistory: vi.fn(),
+}));
+
+vi.mock("@/shared/Axios", () => ({
+  default: { get: vi.fn(), post: vi.fn() },
+}));
+
+vi.mock("@/components/analysis/ModelProfilePanel", () => ({
+  default: ({ modelId }) => <div>Profile for model {modelId}</div>,
 }));
 
 vi.mock("@/services/comparisonService", () => ({
@@ -38,6 +47,7 @@ vi.mock("@/components/training/ReproducibilityDetails", () => ({
 
 import { getTrainingHistory } from "@/services/ModelServices";
 import { getTrainingJobs } from "@/services/comparisonService";
+import axios from "@/shared/Axios";
 
 function renderAnalysis(initialUrl = "/workspace/proj-1/analysis", links = null) {
   return render(
@@ -51,11 +61,49 @@ function renderAnalysis(initialUrl = "/workspace/proj-1/analysis", links = null)
 }
 
 function deferred() {
-  let resolve;
-  const promise = new Promise((resolvePromise) => {
+  let resolve, reject;
+  const promise = new Promise((resolvePromise, rejectPromise) => {
     resolve = resolvePromise;
+    reject = rejectPromise;
   });
-  return { promise, resolve };
+  return { promise, resolve, reject };
+}
+
+const baseline = { id: 1, model_name: "baseline_model" };
+const candidate = { id: 2, model_name: "Candidate" };
+const variant = { id: 3, model_name: "Variant" };
+const canvas = { nodes: [{ id: "input" }], edges: [] };
+const savedGraphResponse = (graph = canvas) => ({ data: { success: true, data: { graph } } });
+const comparisonResponse = (overrides) => ({
+  data: {
+    success: true,
+    data: {
+      summary: {
+        valid_a: true,
+        valid_b: true,
+        complete_a: true,
+        complete_b: true,
+        total_params_a: 0,
+        total_params_b: 100,
+        total_params_delta: 100,
+        flops_a: 20,
+        flops_b: 10,
+        flops_delta: -10,
+        size_bytes_a: 0,
+        size_bytes_b: 400,
+        size_bytes_delta: 400,
+        layer_count_a: 2,
+        layer_count_b: 2,
+        layer_count_delta: 0,
+        ...overrides,
+      },
+    },
+  },
+});
+
+async function selectComparisonModel(user, name) {
+  await user.click(screen.getByRole("combobox", { name: "Select model to compare" }));
+  await user.click(await screen.findByRole("option", { name }));
 }
 
 describe("Analysis & Compare Container Page", () => {
@@ -313,5 +361,269 @@ describe("Analysis & Compare Container Page", () => {
       await next.promise;
     });
     expect(screen.getByTestId("analysis-dashboard")).toHaveTextContent("job-bbbb");
+  });
+});
+
+describe("Saved architecture comparison", () => {
+  beforeEach(() => {
+    vi.resetAllMocks();
+    getTrainingHistory.mockResolvedValue([baseline, candidate, variant]);
+    getTrainingJobs.mockResolvedValue({ data: { data: [] } });
+    axios.get.mockResolvedValue(savedGraphResponse());
+    axios.post.mockResolvedValue(comparisonResponse());
+  });
+
+  it("compares two saved models with no training runs, using project-scoped graphs and signed deltas", async () => {
+    const user = userEvent.setup();
+    const candidateGraph = { nodes: [{ id: "input" }, { id: "dense" }], edges: [] };
+    axios.get
+      .mockResolvedValueOnce(savedGraphResponse())
+      .mockResolvedValueOnce(savedGraphResponse(candidateGraph));
+    renderAnalysis();
+    expect(await screen.findByText("No runs recorded")).toBeInTheDocument();
+    await user.click(screen.getByRole("tab", { name: "Model Profile" }));
+    expect(screen.getByText("Profile for model 1")).toBeInTheDocument();
+    expect(axios.get).not.toHaveBeenCalled();
+
+    await user.click(screen.getByRole("combobox", { name: "Select model to compare" }));
+    expect(screen.queryByRole("option", { name: baseline.model_name })).not.toBeInTheDocument();
+    await user.click(await screen.findByRole("option", { name: candidate.model_name }));
+
+    const table = await screen.findByRole("table", { name: "Architecture comparison metrics" });
+    expect(screen.getByRole("status")).toHaveTextContent("Architecture comparison ready.");
+    expect(screen.getByRole("region", { name: "Architecture comparison results" })).toHaveAttribute(
+      "tabindex",
+      "0",
+    );
+    expect(
+      within(table).getByRole("columnheader", { name: "Baseline (baseline_model)" }),
+    ).toBeInTheDocument();
+    expect(
+      within(table).getByRole("columnheader", { name: "Candidate (Candidate)" }),
+    ).toBeInTheDocument();
+    for (const [metric, values] of [
+      ["Total parameters", ["0", "100", "+100"]],
+      ["Estimated FLOPs", ["20", "10", "-10"]],
+      ["Float32 weight size (bytes)", ["0", "400", "+400"]],
+      ["Graph nodes", ["2", "2", "0"]],
+    ]) {
+      const row = within(table).getByRole("rowheader", { name: metric }).closest("tr");
+      expect(
+        within(row)
+          .getAllByRole("cell")
+          .map((cell) => cell.textContent),
+      ).toEqual(values);
+    }
+    const config = { params: { project_id: "proj-1" }, signal: expect.any(AbortSignal) };
+    expect(axios.get).toHaveBeenNthCalledWith(1, "/model/baseline_model/graph", config);
+    expect(axios.get).toHaveBeenNthCalledWith(2, "/model/Candidate/graph", config);
+    expect(axios.post).toHaveBeenCalledWith(
+      "/layers/compare-graphs",
+      { graph_a: { canvas }, graph_b: { canvas: candidateGraph } },
+      { signal: expect.any(AbortSignal) },
+    );
+  });
+
+  it("explains why comparison is unavailable when the project has one model", async () => {
+    const user = userEvent.setup();
+    getTrainingHistory.mockResolvedValue([baseline]);
+    renderAnalysis();
+    await user.click(await screen.findByRole("tab", { name: "Model Profile" }));
+
+    expect(screen.getByText(/Save another model in this project/)).toBeInTheDocument();
+    expect(
+      screen.queryByRole("combobox", { name: "Select model to compare" }),
+    ).not.toBeInTheDocument();
+    expect(axios.get).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    [404, 'No saved architecture graph is available for "Candidate".'],
+    [503, 'Could not load the architecture graph for "Candidate".'],
+  ])(
+    "handles a graph request with status %s without submitting a partial pair",
+    async (status, message) => {
+      const user = userEvent.setup();
+      const pending = deferred();
+      axios.get
+        .mockReturnValueOnce(pending.promise)
+        .mockRejectedValueOnce(
+          Object.assign(new Error("Graph request failed"), { response: { status } }),
+        );
+      renderAnalysis();
+      await user.click(await screen.findByRole("tab", { name: "Model Profile" }));
+      await selectComparisonModel(user, candidate.model_name);
+
+      expect(await screen.findByRole("alert")).toHaveTextContent(message);
+      expect(axios.get.mock.calls[0][1].signal.aborted).toBe(true);
+      await act(async () => pending.resolve(savedGraphResponse()));
+      expect(axios.post).not.toHaveBeenCalled();
+      expect(screen.queryByText("Comparing architectures...")).not.toBeInTheDocument();
+    },
+  );
+
+  it("keeps complete estimates and hides invalid or incomplete estimates and deltas", async () => {
+    const user = userEvent.setup();
+    axios.post.mockResolvedValue(comparisonResponse({ complete_a: false, valid_b: false }));
+    renderAnalysis();
+    await user.click(await screen.findByRole("tab", { name: "Model Profile" }));
+    await selectComparisonModel(user, candidate.model_name);
+
+    expect(await screen.findByRole("note")).toHaveTextContent("invalid or incomplete");
+    let row = screen.getByRole("row", { name: /Total parameters/ });
+    expect(
+      within(row)
+        .getAllByRole("cell")
+        .map((cell) => cell.textContent),
+    ).toEqual(["—", "—", "—"]);
+
+    axios.post.mockResolvedValue(comparisonResponse({ complete_b: false }));
+    await selectComparisonModel(user, variant.model_name);
+    await screen.findByRole("columnheader", { name: "Candidate (Variant)" });
+    row = screen.getByRole("row", { name: /Total parameters/ });
+    expect(
+      within(row)
+        .getAllByRole("cell")
+        .map((cell) => cell.textContent),
+    ).toEqual(["0", "—", "—"]);
+  });
+
+  it.each([
+    ["a failed request", () => axios.post.mockRejectedValueOnce(new Error("Network error"))],
+    [
+      "a malformed response",
+      () => axios.post.mockResolvedValueOnce(comparisonResponse({ total_params_b: null })),
+    ],
+  ])("retries the same pair after %s", async (_description, mockFailure) => {
+    const user = userEvent.setup();
+    mockFailure();
+    renderAnalysis();
+    await user.click(await screen.findByRole("tab", { name: "Model Profile" }));
+    await selectComparisonModel(user, candidate.model_name);
+
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "Could not compare the saved architectures.",
+    );
+    expect(screen.queryByRole("status")).not.toBeInTheDocument();
+    expect(screen.getByText("Profile for model 1")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Retry comparison" }));
+    expect(screen.getByRole("combobox", { name: "Select model to compare" })).toHaveFocus();
+    expect(
+      await screen.findByRole("columnheader", { name: "Candidate (Candidate)" }),
+    ).toBeInTheDocument();
+    expect(axios.post).toHaveBeenCalledTimes(2);
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  });
+
+  it("ignores superseded responses and discards the result when the baseline changes", async () => {
+    const user = userEvent.setup();
+    const previous = deferred();
+    axios.post.mockReturnValueOnce(previous.promise);
+    renderAnalysis();
+    await user.click(await screen.findByRole("tab", { name: "Model Profile" }));
+    await selectComparisonModel(user, candidate.model_name);
+    await waitFor(() => expect(axios.post).toHaveBeenCalledTimes(1));
+    expect(screen.getByRole("status")).toHaveTextContent("Comparing architectures...");
+    const { signal } = axios.post.mock.calls[0][2];
+
+    await selectComparisonModel(user, variant.model_name);
+    expect(signal.aborted).toBe(true);
+    expect(
+      await screen.findByRole("columnheader", { name: "Candidate (Variant)" }),
+    ).toBeInTheDocument();
+    await act(async () => {
+      previous.resolve(comparisonResponse({ total_params_b: 999 }));
+    });
+    expect(screen.queryByText("999")).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole("columnheader", { name: "Candidate (Candidate)" }),
+    ).not.toBeInTheDocument();
+
+    await user.click(screen.getByRole("combobox", { name: "Select model for analysis" }));
+    await user.click(await screen.findByRole("option", { name: variant.model_name }));
+    expect(screen.getByText("Profile for model 3")).toBeInTheDocument();
+    expect(
+      screen.queryByRole("table", { name: "Architecture comparison metrics" }),
+    ).not.toBeInTheDocument();
+    expect(axios.post).toHaveBeenCalledTimes(2);
+  });
+
+  it("clears an in-flight graph load when the candidate is deselected", async () => {
+    const user = userEvent.setup();
+    const pending = deferred();
+    getTrainingHistory.mockResolvedValue([baseline, { ...candidate, model_name: "None" }]);
+    axios.get.mockReturnValueOnce(pending.promise);
+    renderAnalysis();
+    await user.click(await screen.findByRole("tab", { name: "Model Profile" }));
+    await selectComparisonModel(user, "None");
+    expect(axios.get).toHaveBeenCalledTimes(2);
+    expect(screen.getByRole("combobox", { name: "Select model to compare" })).toHaveTextContent(
+      "None",
+    );
+    const { signal } = axios.get.mock.calls[0][1];
+
+    await user.click(screen.getByRole("button", { name: "Clear comparison" }));
+    expect(screen.getByRole("combobox", { name: "Select model to compare" })).toHaveFocus();
+    expect(signal.aborted).toBe(true);
+    await act(async () => pending.resolve(savedGraphResponse()));
+    expect(axios.post).not.toHaveBeenCalled();
+    expect(screen.queryByText("Comparing architectures...")).not.toBeInTheDocument();
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  });
+
+  it("keeps the project selection scoped and ignores a previous project's comparison failure", async () => {
+    const user = userEvent.setup();
+    const previous = deferred();
+    const nextModels = deferred();
+    axios.post.mockReturnValueOnce(previous.promise);
+    getTrainingHistory
+      .mockResolvedValueOnce([baseline, candidate])
+      .mockReturnValueOnce(nextModels.promise);
+    renderAnalysis(
+      "/workspace/proj-1/analysis",
+      <Link to="/workspace/proj-2/analysis">Switch project</Link>,
+    );
+    await user.click(await screen.findByRole("tab", { name: "Model Profile" }));
+    await selectComparisonModel(user, candidate.model_name);
+    await waitFor(() => expect(axios.post).toHaveBeenCalledTimes(1));
+    const { signal } = axios.post.mock.calls[0][2];
+
+    await user.click(screen.getByRole("link", { name: "Switch project" }));
+    expect(signal.aborted).toBe(true);
+    expect(screen.getByText("Loading models...")).toBeInTheDocument();
+    expect(screen.queryByText("Profile for model 1")).not.toBeInTheDocument();
+    await act(async () => nextModels.resolve([{ id: 4, model_name: "next_baseline" }, variant]));
+    expect(screen.getByText("Profile for model 4")).toBeInTheDocument();
+    await selectComparisonModel(user, variant.model_name);
+    expect(
+      await screen.findByRole("columnheader", { name: "Baseline (next_baseline)" }),
+    ).toBeInTheDocument();
+    expect(axios.get).toHaveBeenLastCalledWith("/model/Variant/graph", {
+      params: { project_id: "proj-2" },
+      signal: expect.any(AbortSignal),
+    });
+    await act(async () => previous.reject(new Error("Old project request failed")));
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  });
+
+  it("ignores model lists returned after leaving the project", async () => {
+    const user = userEvent.setup();
+    const previous = deferred();
+    getTrainingHistory
+      .mockReturnValueOnce(previous.promise)
+      .mockResolvedValueOnce([{ id: 4, model_name: "next_baseline" }, variant]);
+    renderAnalysis(
+      "/workspace/proj-1/analysis",
+      <Link to="/workspace/proj-2/analysis">Switch project</Link>,
+    );
+    expect(screen.getByText("Loading models...")).toBeInTheDocument();
+    await user.click(screen.getByRole("link", { name: "Switch project" }));
+    await user.click(await screen.findByRole("tab", { name: "Model Profile" }));
+    await act(async () => previous.resolve([baseline, candidate]));
+
+    expect(screen.getByText("Profile for model 4")).toBeInTheDocument();
+    await user.click(screen.getByRole("combobox", { name: "Select model to compare" }));
+    expect(await screen.findByRole("option", { name: variant.model_name })).toBeInTheDocument();
+    expect(screen.queryByRole("option", { name: candidate.model_name })).not.toBeInTheDocument();
   });
 });

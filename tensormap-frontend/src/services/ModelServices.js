@@ -160,16 +160,20 @@ export const updateTrainingConfig = async (data) =>
  *
  * @param {string} modelName
  * @param {string} [projectId]
- * @returns {Promise<{ success: boolean, data?: { model_name: string, graph: object } }>}
+ * @param {AbortSignal} [signal]
+ * @returns {Promise<{ success: boolean, status?: number, data?: { model_name: string, graph: { nodes?: unknown[], edges?: unknown[] } } }>}
  */
-export const getModelGraph = async (modelName, projectId) => {
+export const getModelGraph = async (modelName, projectId, signal) => {
   const params = projectId ? { project_id: projectId } : {};
   return axios
-    .get(`${urls.BACKEND_GET_MODEL_GRAPH}/${encodeURIComponent(modelName)}/graph`, { params })
+    .get(`${urls.BACKEND_GET_MODEL_GRAPH}/${encodeURIComponent(modelName)}/graph`, {
+      params,
+      signal,
+    })
     .then((resp) => resp.data)
     .catch((err) => {
-      logger.error(err);
-      return { success: false };
+      if (!signal?.aborted) logger.error(err);
+      return { success: false, status: err.response?.status };
     });
 };
 

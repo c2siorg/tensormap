@@ -55,7 +55,9 @@ export default function ProjectsPage() {
   };
 
   const handleProjectUpdated = (updatedProject) => {
-    setProjects((prev) => prev.map((p) => (p.id === updatedProject.id ? updatedProject : p)));
+    setProjects((prev) =>
+      prev.map((p) => (p.id === updatedProject.id ? { ...p, ...updatedProject } : p)),
+    );
   };
 
   return (

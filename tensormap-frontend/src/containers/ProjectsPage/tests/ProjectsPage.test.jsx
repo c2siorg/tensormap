@@ -1,4 +1,5 @@
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import ProjectsPage from "../ProjectsPage";
@@ -12,7 +13,7 @@ vi.mock("../../../services/ProjectServices", () => ({
 
 vi.mock("../../../shared/logger", () => ({ default: { error: vi.fn() } }));
 
-import { createProject, getAllProjects } from "../../../services/ProjectServices";
+import { createProject, getAllProjects, updateProject } from "../../../services/ProjectServices";
 
 const renderPage = () =>
   render(
@@ -111,5 +112,26 @@ describe("ProjectsPage", () => {
 
     fireEvent.click(await screen.findByRole("button", { name: "Create your first project" }));
     expect(await screen.findByRole("heading", { name: "New Project" })).toBeInTheDocument();
+  });
+
+  it("keeps the file and model counts after a project is edited", async () => {
+    const user = userEvent.setup();
+    getAllProjects.mockResolvedValue(
+      success([{ id: "p1", name: "Vision project", file_count: 2, model_count: 1 }]),
+    );
+    // the update response has no counts
+    updateProject.mockResolvedValue(success({ id: "p1", name: "Renamed project" }));
+    renderPage();
+
+    await user.click(await screen.findByRole("button", { name: "Options for Vision project" }));
+    await user.click(await screen.findByText("Edit"));
+    const nameInput = screen.getByLabelText("Project Name");
+    await user.clear(nameInput);
+    await user.type(nameInput, "Renamed project");
+    await user.click(screen.getByRole("button", { name: "Save changes" }));
+
+    expect(await screen.findByRole("link", { name: "Renamed project" })).toBeInTheDocument();
+    expect(screen.getByText("2 files")).toBeInTheDocument();
+    expect(screen.getByText("1 models")).toBeInTheDocument();
   });
 });
